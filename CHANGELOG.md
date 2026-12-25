@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## v2.0.0-rc.2 — 2026-12-25
 
 - Migrate — Fixed `kander migrate --scan` treating a workspace directory that happens to contain a plain `backlog`, `todo`, `working`, `review`, `done`, `archived`, or `trash` subfolder as a v1 board itself and missing child repositories; the scan root is now treated directly as a board only when its directory name is `kanban` (while `--from` keeps accepting direct board directories).
 - Migrate — Extended the pre-import active-card check for `--local` binding in `kander migrate` to detect both directory (`<state>/<task-id>/spec.md`) and single-file (`<state>/<task-id>.md`) cards across both `working/` and `review/` using the importer's task ID rule, updating the English, Chinese, and Japanese prompts to mention both states.
 - Migrate — Reported unreadable `.kander/share/terminals/` directories when migrating a selected project (printing the directory path, failure reason, and `kander migrate --from <project-dir>` retry command) instead of silently ignoring the error, while continuing the remaining migration steps and subsequent selected projects.
+- Migrate — The `kander migrate --from` retry commands printed when the local server does not start or the server cannot be reached now name the board directory itself when the v1 board is not at `<project-dir>/kanban`, so the retry finds that board again.
 - Rules (leader) — A project leader that takes over from another session now first removes the handover information that nobody needs any more: settled transfers, used-up authorizations, finished work, contacts of ended sessions, and archives of earlier leader state in `.kander-leader-state.md` and `.kander-leader/`. It does this only after it owns the role, keeps active authorizations, open work, pending decisions, and everything whose status is unclear, and deletes obsolete files instead of archiving them (`leader/leader.md` "Takeover cleanup").
+- Documentation — The README in every language now links the guide for upgrading from 1.x to 2.0 and names the `kander migrate` command.
 
 ## v2.0.0-rc.1 — 2026-12-24
 
