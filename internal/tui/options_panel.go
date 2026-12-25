@@ -230,6 +230,12 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		a.applyIssuesImport(result)
 	case issuesIndexResult:
 		a.applyIssuesIndex(result)
+	case importInspectResult:
+		a.applyImportInspect(result)
+	case importProgressBatch:
+		return a.applyImportProgress(result)
+	case importRunResult:
+		a.applyImportRunResult(result)
 	default:
 		if panel := a.Options; panel != nil {
 			return panel.applyOptionsWork(payload)

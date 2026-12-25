@@ -14,9 +14,18 @@ This guide walks Kander 1.x users through upgrading to Kander 2.0: upgrading the
    - See [Installation and permission boundaries](install-and-permissions.md#upgrades) for full platform details.
 3. **Your old `kanban/` folders are never deleted automatically.** Kander v2 imports a snapshot into `kander server` (`project.sqlite`) and leaves every original `kanban/` folder untouched as a local backup until you choose to archive or remove it yourself.
 
-## First Launch After Upgrading (Automatic Wizard)
+## First Launch After Upgrading (One-Key TUI Import or Automatic Wizard)
 
-When you launch bare `kander` or `kander install` for the first time after upgrading from Kander 1.x, Kander detects existing v1 traces (a v1 global `config.json` without a v2 `server` section, legacy flat rules under `~/.agents/`, legacy global agent rule injections, a retired `.kander/` project install, or an unbound v1 `kanban/` in the current directory) while no v2 installation is recorded yet.
+When you launch bare `kander` after upgrading from Kander 1.x (for example after `brew upgrade`) inside a project directory that contains an unimported 1.x `kanban/` board, Kander inspects the board automatically and opens the TUI directly into a one-key import confirmation dialog—skipping the multi-page install wizard, migration wizard, and doctor pause:
+
+- Press **`y`** to run the default installation steps (when needed), start the local server if required, import the 1.x board, bind the project, and open your imported board immediately. The completion dialog lists the imported task count, any `config.json` backup path, the rules files to commit to the start branch, any active-card `kander resume --base <SHA>` takeover commands, and any installation step failures.
+- Press **`n`** or **`Esc`** to skip for now (an unbound checkout exits cleanly with status `0` and prints `kander migrate --from <dir>`; a bound checkout opens its board and prompts again on the next launch).
+- Press **`x`** to record the board as dismissed in `host.json` so Kander does not prompt for it again.
+- Press **`o`** (available on first 1.x upgrade or while `v1_migration_pending` is set) to exit the dialog and open the full interactive install and 3-step migration wizard (for example, to connect to a remote server).
+
+Once imported (or when the bound server board already contains cards from `kanban/`), subsequent runs of `kander` open the board directly with no import prompt. If any installation step failed during one-key import, the next launch enters the install wizard without prompting to import the board again. If installation steps succeeded and import failed, re-running `kander` returns directly to the one-key confirmation dialog.
+
+When you run `kander install`, or launch bare `kander` outside a directory with an unimported 1.x board while no v2 installation is recorded yet (and v1 traces exist: a v1 global `config.json` without a v2 `server` section, legacy flat rules under `~/.agents/`, legacy global agent rule injections, or a retired `.kander/` project install), Kander runs the full interactive upgrade wizard:
 
 1. **Base installation & service setup**: You confirm interface language, server mode (a local `kander server` on this host or connecting to an existing server), and managed background services (`server` and `worker`). During a v1 upgrade, `doctor` automatically repairs global `config.json` (with a backup) and cleans legacy global agent rule injections, while deferring repository `.kander/` cleanup until you choose in the migration wizard.
 2. **Automatic handoff into the 3-step v1 -> v2 Migration Wizard** (the same wizard as `kander migrate`):

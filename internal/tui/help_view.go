@@ -86,6 +86,15 @@ func (a *App) boardHelpGroups() []helpGroup {
 			},
 		},
 		{
+			Title: t("tui.import_help_title"),
+			Entries: []helpEntry{
+				{"y", t("tui.import_help_confirm")},
+				{"n Esc", t("tui.import_help_skip")},
+				{"x", t("tui.import_help_dismiss")},
+				{"o", t("tui.import_help_options")},
+			},
+		},
+		{
 			Title:   t("tui.agent_status_title"),
 			Entries: agentStatusHelpEntries(),
 		},
@@ -134,7 +143,7 @@ func (a *App) renderHelp() (popupBox, string) {
 	}
 
 	left := joinBlocksVertical(p, rendered[0], rendered[1], rendered[2])
-	right := joinBlocksVertical(p, rendered[3], rendered[4], rendered[5])
+	right := joinBlocksVertical(p, rendered[3], rendered[4], rendered[5], rendered[6])
 	height := blockHeight(left)
 	if got := blockHeight(right); got > height {
 		height = got

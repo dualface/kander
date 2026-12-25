@@ -92,13 +92,21 @@ func Run() int {
 	if err != nil {
 		return fail(err)
 	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fail(err)
+	}
 	skipStartup := postInstall || warnOtherBinary()
 	if !skipStartup && !postCopy && configExists {
 		if handled, code := checkStartupCopy(); handled {
 			return code
 		}
 	}
+	config.BindEffectiveLanguage()
 	entered := false
+	firstUpgrade := false
+	var startupCheck menu.StartupInstall
+	var startupDecision *menu.AutoImportDecision
 	var installOutcome menu.StartupInstallOutcome
 	if !skipStartup {
 		check := checkStartupInstall()
@@ -107,28 +115,67 @@ func Run() int {
 				fmt.Fprintln(os.Stderr, notice.Text)
 			}
 		}
-		if check.Enter {
-			entered = true
-			switch {
-			case runStartupInstall != nil:
-				installOutcome.Confirmed = runStartupInstall()
-			case check.V1MigrationPending && !check.StepsPending && len(check.Upgrades) == 0 && !check.NoServices:
-				installOutcome = runPendingV1Guide()
-			default:
-				installOutcome = runStartupInstallResult()
-			}
-			if installOutcome.Confirmed && !installOutcome.V1Guided {
-				confirmDoctorContinue()
+		pendingV1 := check.V1MigrationPending || hasPendingV1Migration()
+		v1Candidate := pendingV1 || detectV1Installation(cwd).Detected
+		if v1Candidate {
+			inspectCtx, inspectCancel := context.WithTimeout(context.Background(), importInspectTimeout)
+			decision, inspectErr := inspectAutoImport(inspectCtx, menu.AutoImportInspectOptions{Dir: cwd})
+			inspectCancel()
+			if inspectErr == nil {
+				switch decision.Status {
+				case menu.AutoImportNeeded:
+					if decision.Plan != nil {
+						firstUpgrade = true
+						startupDecision = &decision
+						startupCheck = check
+						startupCheck.V1MigrationPending = pendingV1
+					}
+				case menu.AutoImportAlreadyImported:
+					if decision.AlreadyImportedByCardID {
+						backfillImportedByCardID(decision)
+					}
+				}
 			}
 		}
+		if !firstUpgrade && check.Enter {
+			entered = true
+			installOutcome = runStartupWizard(check)
+		}
 	}
-	if !skipStartup && !entered && !configExists {
+	if !skipStartup && !firstUpgrade && !entered && !configExists {
 		runStartupDoctor()
 		confirmDoctorContinue()
 	}
 	if !skipStartup {
 		recordInteractiveEnv()
 	}
+	return launchBoardSession(cwd, configExists, postInstall, firstUpgrade, startupCheck, startupDecision, installOutcome, true)
+}
+
+func runStartupWizard(check menu.StartupInstall) menu.StartupInstallOutcome {
+	var outcome menu.StartupInstallOutcome
+	switch {
+	case runStartupInstall != nil:
+		outcome.Confirmed = runStartupInstall()
+	case check.V1MigrationPending && !check.StepsPending && len(check.Upgrades) == 0 && !check.NoServices:
+		outcome = runPendingV1Guide()
+	default:
+		outcome = runStartupInstallResult()
+	}
+	if outcome.Confirmed && !outcome.V1Guided {
+		confirmDoctorContinue()
+	}
+	return outcome
+}
+
+func launchBoardSession(
+	cwd string,
+	configExists, postInstall, firstUpgrade bool,
+	startupCheck menu.StartupInstall,
+	startupDecision *menu.AutoImportDecision,
+	installOutcome menu.StartupInstallOutcome,
+	allowAutoImport bool,
+) int {
 	config.BindEffectiveLanguage()
 	ctx := tuiPageContext()
 	prefs := loadPrefs()
@@ -139,27 +186,49 @@ func Run() int {
 		return fail(fmt.Errorf("%s: %s", ctx.UnknownTheme, prefs.Theme))
 	}
 
-	cfg, err := config.Load(true)
-	if err != nil {
-		return fail(err)
+	cfg, cfgErr := config.Load(true)
+	if cfgErr != nil && !firstUpgrade {
+		return fail(cfgErr)
 	}
-	if installOutcome.V1Guided && remote.RequireBinding(cfg) != nil {
+	if installOutcome.V1Guided && cfgErr == nil && remote.RequireBinding(cfg) != nil {
 		menu.PrintV1FirstRunSummary(doctorAckOut, installOutcome.Imported, installOutcome.Cancelled)
 		return 0
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fail(err)
-	}
-	serviceCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	serverSession, err := remote.Open(serviceCtx, cfg, cwd)
-	cancel()
-	if err != nil {
-		return fail(err)
+
+	unbound := cfgErr != nil || remote.RequireBinding(cfg) != nil
+	if allowAutoImport && unbound && startupDecision == nil {
+		inspectCtx, inspectCancel := context.WithTimeout(context.Background(), importInspectTimeout)
+		decision, inspectErr := inspectAutoImport(inspectCtx, menu.AutoImportInspectOptions{Dir: cwd})
+		inspectCancel()
+		if inspectErr == nil {
+			switch decision.Status {
+			case menu.AutoImportNeeded:
+				if decision.Plan != nil {
+					startupDecision = &decision
+				}
+			case menu.AutoImportBlocked:
+				startupDecision = &decision
+			case menu.AutoImportAlreadyImported:
+				if decision.AlreadyImportedByCardID {
+					backfillImportedByCardID(decision)
+				}
+			}
+		}
 	}
 
-	restoreServerQuestions := remote.SuspendServerQuestions()
-	defer restoreServerQuestions()
+	var serverSession *remote.Session
+	if !unbound || startupDecision == nil {
+		if cfgErr != nil {
+			return fail(cfgErr)
+		}
+		serviceCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		var err error
+		serverSession, err = remote.Open(serviceCtx, cfg, cwd)
+		cancel()
+		if err != nil {
+			return fail(err)
+		}
+	}
 
 	app := newApp(prefs.Single, prefs.Refresh, ctx, nil, nil, prefs.Theme, prefs.Columns, saveColumns, copyToClipboard)
 	app.Compact = prefs.Compact
@@ -169,19 +238,42 @@ func Run() int {
 	app.ObserveAgents = observeAgentStatus
 	app.OpenProjectSession = defaultOverviewProjectOpener
 	app.ChangeWorkDir = os.Chdir
-	attachRemoteBoard(app, serverSession)
-	initial, err := app.GetBoard()
+	app.MinColumnWidth = clampMinColumnWidth(prefs.MinColumnWidth)
+
+	if serverSession != nil {
+		attachRemoteBoard(app, serverSession)
+		initial, err := app.GetBoard()
+		if err != nil {
+			return fail(err)
+		}
+		app.Model.SetBoard(initial)
+		app.showJournalWarnings(initial.Warnings)
+	}
+
+	switch {
+	case startupDecision != nil:
+		app.openImportPrompt(*startupDecision, firstUpgrade)
+	default:
+		if postInstall || !configExists {
+			app.openOptionsAt(sectionInterface)
+		}
+		if allowAutoImport && serverSession != nil {
+			app.startImportInspect(cwd)
+		}
+	}
+
+	restoreServerQuestions := remote.SuspendServerQuestions()
+	err := runBoardTUI(app)
+	restoreServerQuestions()
 	if err != nil {
 		return fail(err)
 	}
-	app.MinColumnWidth = clampMinColumnWidth(prefs.MinColumnWidth)
-	app.Model.SetBoard(initial)
-	app.showJournalWarnings(initial.Warnings)
-	if postInstall || !configExists {
-		app.openOptionsAt(sectionInterface)
+	if app.importLaunchWizard {
+		outcome := runStartupWizard(startupCheck)
+		return launchBoardSession(cwd, configExists, postInstall, false, menu.StartupInstall{}, nil, outcome, false)
 	}
-	if err := runBoardTUI(app); err != nil {
-		return fail(err)
+	if app.importExitMessage != "" {
+		fmt.Fprintln(doctorAckOut, app.importExitMessage)
 	}
 	return 0
 }

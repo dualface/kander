@@ -2,8 +2,25 @@ package menu
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
+
+type AutoImportStepError struct {
+	Step         string
+	Reason       string
+	RetryCommand string
+	Err          error
+}
+
+func (e *AutoImportStepError) Error() string {
+	if e.RetryCommand != "" {
+		return fmt.Sprintf("%s: %s (%s)", e.Step, e.Reason, e.RetryCommand)
+	}
+	return fmt.Sprintf("%s: %s", e.Step, e.Reason)
+}
+
+func (e *AutoImportStepError) Unwrap() error { return e.Err }
 
 type AutoImportStatus string
 

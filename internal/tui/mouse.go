@@ -271,6 +271,8 @@ func layoutPanelForState(layout []boardLayout, state string) *boardLayout {
 
 func (a *App) HandleMouse(x, y, bstate int) {
 	switch {
+	case a.ImportPrompt != nil:
+		a.handleImportPromptMouse(x, y, bstate)
 	case a.StartConfirmation != nil:
 		a.handleStartMouse(x, y, bstate)
 	case a.Help:

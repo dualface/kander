@@ -133,9 +133,11 @@ func InspectAuto(ctx context.Context, opts AutoInspectOptions) (AutoDecision, er
 	var serverReachable bool
 	var probeClient *client.Client
 	var boundServerProject *api.Project
-	boundProjID := boundProjectID(root)
+	alreadyBound := cand.AlreadyBound || remote.RequireBinding(candCfg) == nil
+	boundProjName := cmp.Or(cand.BoundProject, strings.TrimSpace(candCfg.Project.Name))
+	boundProjID := cmp.Or(boundProjectID(root), strings.TrimSpace(candCfg.Project.ID))
 
-	if cand.AlreadyBound {
+	if alreadyBound {
 		session, openErr := remote.OpenReadOnly(probeCtx, candCfg, root)
 		if openErr != nil {
 			switch {
@@ -149,18 +151,18 @@ func InspectAuto(ctx context.Context, opts AutoInspectOptions) (AutoDecision, er
 					Status:           AutoImportBlocked,
 					BoardDir:         boardDir,
 					ProjectRoot:      root,
-					ProjectName:      cand.BoundProject,
+					ProjectName:      boundProjName,
 					ProjectID:        boundProjID,
 					ServerURL:        targetURL,
 					Reason:           openErr.Error(),
-					SuggestedCommand: "kander project show " + shellQuote(cand.BoundProject),
+					SuggestedCommand: "kander project show " + shellQuote(boundProjName),
 				}, nil
 			default:
 				return AutoDecision{
 					Status:           AutoImportIndeterminate,
 					BoardDir:         boardDir,
 					ProjectRoot:      root,
-					ProjectName:      cand.BoundProject,
+					ProjectName:      boundProjName,
 					ProjectID:        boundProjID,
 					ServerURL:        targetURL,
 					Reason:           config.Text("migrate.auto_indeterminate_unreachable", targetURL, openErr.Error()),
@@ -209,9 +211,9 @@ func InspectAuto(ctx context.Context, opts AutoInspectOptions) (AutoDecision, er
 		return *blockedDecision, nil
 	}
 
-	projectName := cand.BoundProject
+	projectName := boundProjName
 	tentative := false
-	if !cand.AlreadyBound {
+	if !alreadyBound {
 		if !serverReachable || probeClient == nil {
 			projectName = SanitizeProjectName(filepath.Base(root))
 			tentative = true
@@ -277,7 +279,7 @@ func InspectAuto(ctx context.Context, opts AutoInspectOptions) (AutoDecision, er
 		CardIDs:               cardIDs,
 		ProjectName:           projectName,
 		ProjectNameTentative:  tentative,
-		AlreadyBound:          cand.AlreadyBound,
+		AlreadyBound:          alreadyBound,
 		BoundProjectID:        boundProjID,
 		Binding:               binding,
 		GitRemote:             gitRemote,

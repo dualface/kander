@@ -459,3 +459,34 @@ func TestInspectAutoBindingModesAndTentativeName(t *testing.T) {
 	testassert.Eq(t, dec5.Status, AutoImportBlocked)
 	testassert.True(t, slices.Contains([]AutoStatus{AutoImportBlocked}, dec5.Status))
 }
+
+func TestInspectAutoRespectsGlobalConfigProjectBinding(t *testing.T) {
+	home, cfgPath, _ := isolateMigrateEnv(t)
+	_, httpSrv := startTestServer(t, filepath.Join(home, ".local", "share", "kander-server"))
+	writeTestScopeConfig(t, cfgPath, httpSrv.URL, "")
+	cli, err := client.New(httpSrv.URL, "test-global-bind")
+	testassert.NoErr(t, err)
+	proj, err := cli.Register(t.Context(), "global-bound", "")
+	testassert.NoErr(t, err)
+
+	repo := filepath.Join(home, "works", "global-repo")
+	bdir := makeEmptyV1BoardDirs(t, repo)
+	task, err := cli.Project(proj.ID).NewTask(t.Context(), "", api.NewTask{
+		Type:     "feature",
+		Slug:     "global-card",
+		Title:    "Already on server",
+		Language: "en",
+	})
+	testassert.NoErr(t, err)
+	writeV1Card(t, bdir, "backlog", task.TaskID, "Already on server.")
+
+	raw := testkit.ReadJSON[map[string]any](t, cfgPath)
+	raw["project"] = map[string]any{"name": "global-bound"}
+	testkit.WriteConfig(t, cfgPath, raw)
+
+	dec, err := InspectAuto(t.Context(), AutoInspectOptions{Dir: repo})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, dec.Status, AutoImportAlreadyImported)
+	testassert.True(t, dec.AlreadyImportedByCardID)
+	testassert.Eq(t, dec.ProjectName, "global-bound")
+}

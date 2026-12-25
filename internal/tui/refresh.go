@@ -51,6 +51,9 @@ func (a *App) cancelOwnedReads() {
 }
 
 func (a *App) requestBoardRefresh(fresh bool) {
+	if a.GetBoard == nil && a.GetBoardCtx == nil {
+		return
+	}
 	if a.writeBlocksBoardRead() {
 		if fresh {
 			a.boardReadQueued = true
@@ -106,6 +109,10 @@ func (a *App) takeQueuedReads() tea.Cmd {
 
 func (a *App) takeBoardRead() tea.Cmd {
 	if a.writeBlocksBoardRead() || a.boardInFlightSeq != 0 || !a.boardReadQueued {
+		return nil
+	}
+	if a.GetBoard == nil && a.GetBoardCtx == nil {
+		a.boardReadQueued = false
 		return nil
 	}
 	a.boardReadQueued = false

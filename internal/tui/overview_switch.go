@@ -307,6 +307,7 @@ func (a *App) applyOverviewSwitch(result overviewSwitchResult) {
 	a.cancelBoardEvents()
 	a.cancelPolicy()
 	a.cancelOwnedReads()
+	a.cancelImportInspect()
 
 	if a.ChangeWorkDir != nil {
 		if err := a.ChangeWorkDir(result.root); err != nil {

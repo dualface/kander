@@ -91,6 +91,17 @@ type App struct {
 	Takeover    *takeoverState
 	takeoverSeq uint64
 
+	ImportPrompt        *importPromptDialog
+	importPromptSeq     uint64
+	importInspectSeq    uint64
+	importInspectQueued bool
+	importInspectDir    string
+	importInspectCancel context.CancelFunc
+	importRunCancel     context.CancelFunc
+	importFeed          *importFeed
+	importExitMessage   string
+	importLaunchWizard  bool
+
 	Searching        bool
 	Detail           *Task
 	DetailScroll     int
@@ -193,6 +204,15 @@ func (a *App) Update(msg tea.Msg) tea.Cmd {
 		a.requestQuit()
 		return nil
 	}
+	if a.ImportPrompt != nil {
+		switch event := msg.(type) {
+		case tea.KeyMsg:
+			a.HandleKey(mapKey(event))
+		case tea.MouseMsg:
+			a.HandleMouse(event.X, event.Y, a.mouse.mapButtons(event.X, event.Y, neutralButtons(event), time.Now()))
+		}
+		return nil
+	}
 	if a.TaskActions != nil {
 		return a.updateTaskActions(msg)
 	}
@@ -242,6 +262,10 @@ func (a *App) View() string {
 	h, w := a.size()
 	p := themePalette(a.themeName())
 	switch {
+	case a.ImportPrompt != nil:
+		a.ShowCursor = false
+		box, popup := a.renderImportPrompt()
+		base = overlay(base, popup, box.X, box.Y, p)
 	case a.TaskActions != nil:
 		a.ShowCursor = false
 		box, popup := a.renderTaskActions()
@@ -286,7 +310,7 @@ func (a *App) View() string {
 		box, popup := a.renderWelcome()
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
-	if a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
+	if a.ImportPrompt == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
 		box, popup := a.renderStartPopup([]string{a.startNotice.full})
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
@@ -825,6 +849,8 @@ func (a *App) handleSearchKey(key string) {
 
 func (a *App) HandleKey(key string) {
 	switch {
+	case a.ImportPrompt != nil:
+		a.handleImportPromptKey(key)
 	case a.StartConfirmation != nil:
 		a.handleStartConfirmation(key)
 	case a.Takeover != nil:

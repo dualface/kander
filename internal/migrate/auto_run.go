@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -36,21 +35,7 @@ type AutoRunOptions struct {
 	MarkGuided          func(time.Time) error
 }
 
-type AutoStepError struct {
-	Step         string
-	Reason       string
-	RetryCommand string
-	Err          error
-}
-
-func (e *AutoStepError) Error() string {
-	if e.RetryCommand != "" {
-		return fmt.Sprintf("%s: %s (%s)", e.Step, e.Reason, e.RetryCommand)
-	}
-	return fmt.Sprintf("%s: %s", e.Step, e.Reason)
-}
-
-func (e *AutoStepError) Unwrap() error { return e.Err }
+type AutoStepError = menu.AutoImportStepError
 
 type projectImportBindRequest struct {
 	Root              string

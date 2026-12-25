@@ -180,11 +180,13 @@ func (a *App) requestQuit() {
 	a.cancelOverviewSwitch()
 	a.cancelOverviewReads()
 	a.cancelAgentStatus()
+	a.cancelImportInspect()
+	a.cancelImportRun()
 	a.Running = false
 }
 
 func (a *App) confirmCapturesKeys() bool {
-	return a.StartConfirmation != nil || a.Takeover != nil || (a.Options != nil && a.Options.confirm != nil)
+	return a.ImportPrompt != nil || a.StartConfirmation != nil || a.Takeover != nil || (a.Options != nil && a.Options.confirm != nil)
 }
 
 func (a *App) activeStartNotice() bool {

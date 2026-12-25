@@ -10,7 +10,7 @@ func (a *App) shouldShowWelcome() bool {
 	if a == nil || a.welcomeDismissed || len(a.Model.Tasks) > 0 || a.boardInFlightSeq != 0 || a.boardReadQueued {
 		return false
 	}
-	return a.TaskActions == nil && a.Chat == nil && a.Options == nil &&
+	return a.ImportPrompt == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil &&
 		a.StartConfirmation == nil && a.Takeover == nil && a.Issues == nil &&
 		a.Overview == nil && a.Detail == nil && !a.Help && !a.Searching
 }
