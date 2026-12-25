@@ -9,7 +9,7 @@
 1. **停止活跃的 v1 执行 Agent**：在导入旧项目前，请先停止该仓库正在运行的 v1 Agent，避免导入过程中继续写入本地 `kanban/`。
 2. **单机全局唯一 `kander`**：安装 v2 会替换全局路径上的 1.x 可执行文件。Kander 只在发现新版本时提醒（在 v2 终端看板状态栏出现提醒后按 `u` 查看并复制指令），从不自行替换程序。
    - **Homebrew**：若 1.x 通过 Homebrew 安装，请运行 `brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r`（若要安装预发布版 `kander-beta`，请先卸载旧公式再安装 `dualface/tap/kander-beta`，避免 `PATH` 同时存在两个 `kander`）。
-   - **直接下载压缩包**：macOS 与 Linux 强烈建议改用 Homebrew（先 `kander uninstall --yes && hash -r`，再通过 `brew install dualface/tap/kander` 安装）；若需手动安装，请下载对应架构压缩包并校验 `checksums.txt` 后运行 `./kander install`。Windows 请下载对应架构的 `kander-windows-<arch>.zip` 与 `checksums.txt`，校验 SHA-256 后解压并运行 `kander.exe install`。
+   - **直接下载压缩包**：macOS 与 Linux 强烈建议改用 Homebrew（`brew update && brew trust dualface/tap && kander uninstall --yes && rm ~/.local/bin/kander && hash -r && brew install dualface/tap/kander`；若旧程序安装在其他位置，请将 `~/.local/bin/kander` 替换为实际路径）；若需手动安装，请下载对应架构压缩包并校验 `checksums.txt` 后运行 `./kander install`。Windows 请下载对应架构的 `kander-windows-<arch>.zip` 与 `checksums.txt`，校验 SHA-256 后解压并运行 `kander.exe install`。
    - 完整平台安装与权限边界见 [安装与权限边界](install-and-permissions.md#upgrades)。
 3. **绝不自动删除原 `kanban/` 目录**：Kander v2 只会读取并导入快照到 `kander server`（`project.sqlite`），原有的 `kanban/` 目录会原样保留作为本地备份，待你在 v2 核对无误后再自行归档或删除。
 

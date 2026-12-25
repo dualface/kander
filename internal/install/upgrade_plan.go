@@ -90,7 +90,7 @@ func BuildUpgradeReminder(goos, goarch string, method InstallMethod, installedFo
 	case InstallMethodDirect:
 		switch goos {
 		case "darwin", "linux":
-			cmd = fmt.Sprintf("kander uninstall --yes && hash -r && brew update && brew trust %s && brew install %s/%s", homebrewTapName, homebrewTapName, targetFormula)
+			cmd = fmt.Sprintf("brew update && brew trust %s && kander uninstall --yes && hash -r && brew install %s/%s", homebrewTapName, homebrewTapName, targetFormula)
 			notes = append(notes,
 				UpgradeNote{Key: "upgrade.note_recommend_brew", Args: []any{homebrewHomeURL}},
 				UpgradeNote{Key: "upgrade.note_manual_docs", Args: []any{upgradeDocsURL(target)}},

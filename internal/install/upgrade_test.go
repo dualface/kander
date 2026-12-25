@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -475,6 +476,7 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 		installedFormula string
 		current, target  string
 		targetPrerelease bool
+		wantCommand      string
 		wantContains     []string
 		wantNoteKeys     []string
 	}{
@@ -487,7 +489,7 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 			current:          "2.0.0",
 			target:           "2.0.1",
 			targetPrerelease: false,
-			wantContains:     []string{"brew update", "brew trust dualface/tap", "brew upgrade dualface/tap/kander", "hash -r"},
+			wantCommand:      "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r",
 			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved"},
 		},
 		{
@@ -499,7 +501,7 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 			current:          "2.0.0-rc.4",
 			target:           "2.0.0-rc.5",
 			targetPrerelease: true,
-			wantContains:     []string{"brew update", "brew trust dualface/tap", "brew upgrade dualface/tap/kander-beta", "hash -r"},
+			wantCommand:      "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander-beta && hash -r",
 			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved"},
 		},
 		{
@@ -511,7 +513,7 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 			current:          "2.0.0-rc.4",
 			target:           "2.0.0",
 			targetPrerelease: false,
-			wantContains:     []string{"brew update", "brew trust dualface/tap", "brew uninstall kander-beta", "hash -r", "brew install dualface/tap/kander"},
+			wantCommand:      "brew update && brew trust dualface/tap && brew uninstall kander-beta && hash -r && brew install dualface/tap/kander",
 			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_brew_switch"},
 		},
 		{
@@ -522,7 +524,7 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 			current:          "2.0.0-rc.4",
 			target:           "2.0.0-rc.5",
 			targetPrerelease: true,
-			wantContains:     []string{"kander uninstall --yes", "hash -r", "brew trust dualface/tap", "brew install dualface/tap/kander-beta"},
+			wantCommand:      "brew update && brew trust dualface/tap && kander uninstall --yes && hash -r && brew install dualface/tap/kander-beta",
 			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_recommend_brew", "upgrade.note_manual_docs"},
 		},
 		{
@@ -533,7 +535,7 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 			current:          "2.0.0",
 			target:           "2.0.1",
 			targetPrerelease: false,
-			wantContains:     []string{"kander uninstall --yes", "hash -r", "brew trust dualface/tap", "brew install dualface/tap/kander"},
+			wantCommand:      "brew update && brew trust dualface/tap && kander uninstall --yes && hash -r && brew install dualface/tap/kander",
 			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_recommend_brew", "upgrade.note_manual_docs"},
 		},
 		{
@@ -566,6 +568,9 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 			rem, ok := BuildUpgradeReminder(tc.goos, tc.goarch, tc.method, tc.installedFormula, tc.current, tc.target, tc.targetPrerelease)
 			if !ok || rem == nil {
 				t.Fatalf("expected reminder for %s", tc.name)
+			}
+			if tc.wantCommand != "" && rem.Command != tc.wantCommand {
+				t.Errorf("command = %q, want %q", rem.Command, tc.wantCommand)
 			}
 			for _, sub := range tc.wantContains {
 				if !strings.Contains(rem.Command, sub) {
@@ -616,5 +621,92 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 	}
 	if rem, ok := BuildUpgradeReminder("windows", "amd64", InstallMethodWinget, "", "2.0.0", "2.0.1", false); ok || rem != nil {
 		t.Fatalf("winget install should fail")
+	}
+}
+
+func TestDirectUpgradeCommandStopsOnBrewFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test")
+	}
+	rem, ok := BuildUpgradeReminder("linux", "amd64", InstallMethodDirect, "", "2.0.0-rc.4", "2.0.0-rc.5", true)
+	if !ok || rem == nil {
+		t.Fatalf("expected direct linux reminder")
+	}
+
+	cases := []struct {
+		name     string
+		hasBrew  bool
+		failStep string
+		wantErr  bool
+		wantLog  string
+	}{
+		{
+			name:    "missing_brew",
+			hasBrew: false,
+			wantErr: true,
+			wantLog: "",
+		},
+		{
+			name:     "brew_update_fails",
+			hasBrew:  true,
+			failStep: "update",
+			wantErr:  true,
+			wantLog:  "brew update\n",
+		},
+		{
+			name:     "brew_trust_fails",
+			hasBrew:  true,
+			failStep: "trust",
+			wantErr:  true,
+			wantLog:  "brew update\nbrew trust dualface/tap\n",
+		},
+		{
+			name:    "all_succeed",
+			hasBrew: true,
+			wantErr: false,
+			wantLog: "brew update\nbrew trust dualface/tap\nkander uninstall --yes\nbrew install dualface/tap/kander-beta\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			binDir := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			logFile := filepath.Join(dir, "calls.log")
+			kanderScript := "#!/bin/sh\nprintf 'kander %s\\n' \"$*\" >> \"$CALL_LOG\"\n"
+			if err := os.WriteFile(filepath.Join(binDir, "kander"), []byte(kanderScript), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.hasBrew {
+				brewScript := "#!/bin/sh\nprintf 'brew %s\\n' \"$*\" >> \"$CALL_LOG\"\nif [ \"$1\" = \"$FAIL_STEP\" ]; then exit 1; fi\n"
+				if err := os.WriteFile(filepath.Join(binDir, "brew"), []byte(brewScript), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", rem.Command)
+			cmd.Env = []string{
+				"PATH=" + binDir,
+				"CALL_LOG=" + logFile,
+				"FAIL_STEP=" + tc.failStep,
+			}
+			err := cmd.Run()
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected command to fail")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected command to succeed, got %v", err)
+			}
+			gotBytes, readErr := os.ReadFile(logFile)
+			if readErr != nil && !os.IsNotExist(readErr) {
+				t.Fatal(readErr)
+			}
+			if string(gotBytes) != tc.wantLog {
+				t.Fatalf("calls log = %q, want %q", string(gotBytes), tc.wantLog)
+			}
+		})
 	}
 }
