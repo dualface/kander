@@ -242,6 +242,7 @@ func launchBoardSession(
 	app.MinColumnWidth = clampMinColumnWidth(prefs.MinColumnWidth)
 	app.CheckUpgrade = checkUpgradeReminder
 	app.startUpgradeCheck()
+	app.whatsNewAutoArmed = true
 
 	if serverSession != nil {
 		attachRemoteBoard(app, serverSession)
@@ -262,6 +263,8 @@ func launchBoardSession(
 		}
 		if allowAutoImport && serverSession != nil {
 			app.startImportInspect(cwd)
+		} else if serverSession != nil {
+			app.maybeOpenWhatsNew()
 		}
 	}
 

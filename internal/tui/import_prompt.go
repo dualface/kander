@@ -211,6 +211,7 @@ func (a *App) applyImportInspect(res importInspectResult) {
 	switch res.decision.Status {
 	case menu.AutoImportNeeded:
 		if res.decision.Plan == nil {
+			a.maybeOpenWhatsNew()
 			return
 		}
 		a.openImportPrompt(res.decision, false)
@@ -220,6 +221,9 @@ func (a *App) applyImportInspect(res importInspectResult) {
 		if res.decision.AlreadyImportedByCardID && !res.backfilled {
 			backfillImportedByCardID(res.decision)
 		}
+		a.maybeOpenWhatsNew()
+	default:
+		a.maybeOpenWhatsNew()
 	}
 }
 
@@ -300,11 +304,19 @@ func (a *App) closeImportPrompt(dialog *importPromptDialog) {
 			a.importExitMessage = cmd
 		}
 		a.requestQuit()
+		return
 	}
+	if !dialog.blocked && dialog.failed {
+		a.suppressWhatsNew()
+		return
+	}
+	a.whatsNewAutoDone = false
+	a.maybeOpenWhatsNew()
 }
 
 func (a *App) skipImportPrompt(dialog *importPromptDialog) {
 	a.ImportPrompt = nil
+	a.suppressWhatsNew()
 	if a.remoteSession == nil {
 		a.importExitMessage = t("tui.import_exit_migrate_hint", defaultMigrateCommand(dialog.decision))
 		a.requestQuit()

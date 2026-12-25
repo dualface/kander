@@ -38,6 +38,7 @@ type HostRecord struct {
 	V1MigrationBackupPath string                  `json:"v1_migration_backup_path,omitempty"`
 	V1MigrationSummary    *config.V1ConfigSummary `json:"v1_migration_summary,omitempty"`
 	V1MigrationGuidedAt   string                  `json:"v1_migration_guided_at,omitempty"`
+	WhatsNewDismissed     string                  `json:"whats_new_dismissed,omitempty"`
 	Projects              []ProjectRegistration   `json:"projects"`
 	V1Imports             []V1ImportRecord        `json:"v1_imports,omitempty"`
 	Scan                  *HostScan               `json:"scan,omitempty"`
@@ -189,7 +190,7 @@ func (r *HostRecord) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return err
 	}
-	for _, key := range []string{"schema", "version", "installed_version", "v1_migration_pending", "v1_migration_backup_path", "v1_migration_summary", "v1_migration_guided_at", "projects", "v1_imports", "scan", "renames"} {
+	for _, key := range []string{"schema", "version", "installed_version", "v1_migration_pending", "v1_migration_backup_path", "v1_migration_summary", "v1_migration_guided_at", "whats_new_dismissed", "projects", "v1_imports", "scan", "renames"} {
 		delete(all, key)
 	}
 	*r = HostRecord(p)
@@ -369,6 +370,22 @@ func RecordV1Import(home string, entry V1ImportRecord) error {
 		slices.SortFunc(r.V1Imports, func(a, b V1ImportRecord) int {
 			return cmp.Compare(a.BoardPath, b.BoardPath)
 		})
+		return nil
+	})
+}
+
+func (r HostRecord) IsV1UpgradeUser() bool {
+	if strings.TrimSpace(r.V1MigrationGuidedAt) != "" {
+		return true
+	}
+	return slices.ContainsFunc(r.V1Imports, func(p V1ImportRecord) bool {
+		return p.Status == V1ImportStatusImported
+	})
+}
+
+func RecordWhatsNewDismissed(home, version string) error {
+	return UpdateHostRecord(home, func(r *HostRecord) error {
+		r.WhatsNewDismissed = version
 		return nil
 	})
 }

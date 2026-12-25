@@ -22,6 +22,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
@@ -290,7 +291,9 @@ func boardEnv(t *testing.T) (string, []string) {
 		testassert.NoErr(t, os.MkdirAll(filepath.Join(root, st), 0o700))
 	}
 	testassert.NoErr(t, boardtest.InitStorage(root))
-	_, env := isolatedHome(t)
+	home, env := isolatedHome(t)
+	clientHome := filepath.Join(home, ".local", "share", "kander", "client")
+	testassert.NoErr(t, remote.RecordWhatsNewDismissed(clientHome, whatsNewVersion))
 	return root, append(env, board.EnvBoardDir+"="+root)
 }
 

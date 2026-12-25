@@ -290,6 +290,7 @@ func (p *optionsPanel) close() {
 		return
 	}
 	p.app.Options = nil
+	p.app.maybeOpenWhatsNew()
 }
 
 func (p *optionsPanel) showReport(title string, lines []menu.ReportLine, extra string) {

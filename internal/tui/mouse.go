@@ -275,6 +275,8 @@ func (a *App) HandleMouse(x, y, bstate int) {
 		a.handleImportPromptMouse(x, y, bstate)
 	case a.StartConfirmation != nil:
 		a.handleStartMouse(x, y, bstate)
+	case a.WhatsNew != nil:
+		a.handleWhatsNewMouse(x, y, bstate)
 	case a.UpgradeDialog != nil:
 		a.handleUpgradeDialogMouse(x, y, bstate)
 	case a.Help:
@@ -305,4 +307,5 @@ func (a *App) HandleMouse(x, y, bstate int) {
 	default:
 		a.handleBoardMouse(x, y, bstate)
 	}
+	a.maybeOpenWhatsNew()
 }

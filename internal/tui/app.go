@@ -110,6 +110,13 @@ type App struct {
 	upgradeCheckSeq    uint64
 	upgradeCheckCancel context.CancelFunc
 
+	WhatsNew           *whatsNewDialog
+	whatsNewAutoArmed  bool
+	whatsNewAutoDone   bool
+	whatsNewSuppressed bool
+	ReadHostRecord     func() (remote.HostRecord, error)
+	DismissWhatsNew    func(string) error
+
 	Searching        bool
 	Detail           *Task
 	DetailScroll     int
@@ -222,16 +229,24 @@ func (a *App) Update(msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	if a.TaskActions != nil {
-		return a.updateTaskActions(msg)
+		cmd := a.updateTaskActions(msg)
+		a.maybeOpenWhatsNew()
+		return cmd
 	}
 	if a.Chat != nil {
-		return a.updateChat(msg)
+		cmd := a.updateChat(msg)
+		a.maybeOpenWhatsNew()
+		return cmd
 	}
 	if a.Options != nil {
+		var cmd tea.Cmd
 		if event, ok := msg.(tea.MouseMsg); ok {
-			return a.Options.HandleMouse(event.X, event.Y, a.mouse.mapButtons(event.X, event.Y, neutralButtons(event), time.Now()))
+			cmd = a.Options.HandleMouse(event.X, event.Y, a.mouse.mapButtons(event.X, event.Y, neutralButtons(event), time.Now()))
+		} else {
+			cmd = a.Options.Update(msg)
 		}
-		return a.Options.Update(msg)
+		a.maybeOpenWhatsNew()
+		return cmd
 	}
 	switch event := msg.(type) {
 	case tea.KeyMsg:
@@ -273,6 +288,10 @@ func (a *App) View() string {
 	case a.ImportPrompt != nil:
 		a.ShowCursor = false
 		box, popup := a.renderImportPrompt()
+		base = overlay(base, popup, box.X, box.Y, p)
+	case a.WhatsNew != nil:
+		a.ShowCursor = false
+		box, popup := a.renderWhatsNew()
 		base = overlay(base, popup, box.X, box.Y, p)
 	case a.TaskActions != nil:
 		a.ShowCursor = false
@@ -322,7 +341,7 @@ func (a *App) View() string {
 		box, popup := a.renderWelcome()
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
-	if a.ImportPrompt == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && a.UpgradeDialog == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
+	if a.ImportPrompt == nil && a.WhatsNew == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && a.UpgradeDialog == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
 		box, popup := a.renderStartPopup([]string{a.startNotice.full})
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
@@ -795,6 +814,8 @@ func (a *App) handleBoardKey(key string) {
 		a.openChat()
 	case "u":
 		a.openUpgradeDialog()
+	case "w":
+		a.openWhatsNew()
 	}
 }
 
@@ -871,6 +892,8 @@ func (a *App) HandleKey(key string) {
 		a.handleTakeoverKey(key)
 	case key == "ctrl-c":
 		a.requestQuit()
+	case a.WhatsNew != nil:
+		a.handleWhatsNewKey(key)
 	case a.UpgradeDialog != nil:
 		a.handleUpgradeDialogKey(key)
 	case a.Help:
@@ -881,7 +904,7 @@ func (a *App) HandleKey(key string) {
 		switch key {
 		case "esc":
 			a.dismissWelcome()
-		case "q", "Q", "c", "g", "?", "o", "O", "r", "R", "p", "P":
+		case "q", "Q", "c", "g", "?", "o", "O", "r", "R", "p", "P", "w":
 			a.handleBoardKey(key)
 		}
 	case a.Issues != nil:
@@ -893,4 +916,5 @@ func (a *App) HandleKey(key string) {
 	default:
 		a.handleBoardKey(key)
 	}
+	a.maybeOpenWhatsNew()
 }

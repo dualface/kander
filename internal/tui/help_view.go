@@ -39,6 +39,7 @@ func (a *App) boardHelpGroups() []helpGroup {
 				{"t", t("tui.cycle_theme")},
 				{"o", t("tui.options")},
 				{"u", t("upgrade.help_entry")},
+				{"w", t("whatsnew.help_entry")},
 				{"r", t("tui.refresh_now")},
 				{"? q", t("tui.help_quit")},
 			},

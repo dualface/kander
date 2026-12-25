@@ -83,6 +83,7 @@ var catalogFiles = []string{
 	"locales/overview/en.json", "locales/overview/zh-CN.json", "locales/overview/ja.json",
 	"locales/migrate/en.json", "locales/migrate/zh-CN.json", "locales/migrate/ja.json",
 	"locales/upgrade/en.json", "locales/upgrade/zh-CN.json", "locales/upgrade/ja.json",
+	"locales/whatsnew/en.json", "locales/whatsnew/zh-CN.json", "locales/whatsnew/ja.json",
 }
 
 var localizers = loadLocalizers()

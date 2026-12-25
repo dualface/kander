@@ -1,0 +1,22 @@
+{
+  "whatsnew.diff_groups": "タスクグループと orchestrate は廃止され、自動リレーに置き換わりました。",
+  "whatsnew.diff_rules": "エージェントのグローバル設定は変更せず、各プロジェクトの AGENTS.md 等に書き込みます（コミットが必要）。",
+  "whatsnew.diff_server": "ボードデータはバックグラウンドサービスで保存。旧 kanban/ は残りますが更新されません。",
+  "whatsnew.diff_title": "1.x との主な違い",
+  "whatsnew.dismiss_failed": "非表示設定の保存に失敗しました: {{.V0}}",
+  "whatsnew.docs_link": "詳細：https://github.com/dualface/kander/blob/v2/docs/whats-new-2.0-ja.md",
+  "whatsnew.help_entry": "2.0 の新機能",
+  "whatsnew.intro": "Kander 2.0：タスクが自動で進み、1つのボードで全プロジェクトと複数マシンを管理。",
+  "whatsnew.item_handoff_desc": "複数タスクをまとめて任せれば、依存順に自動起動。見守り用エージェントは不要です。",
+  "whatsnew.item_handoff_label": "自動リレー",
+  "whatsnew.item_multi_host_desc": "1つのボードを共有し、タスクの実行マシンを指定できます。",
+  "whatsnew.item_multi_host_label": "複数マシンで連携",
+  "whatsnew.item_overview_desc": "p で各プロジェクトの進行中タスクを確認し、Enter で切り替えられます。",
+  "whatsnew.item_overview_label": "全プロジェクトを一覧",
+  "whatsnew.item_token_desc": "簡単なタスクは軽量モデル、難しいタスクは高性能モデルへ。レビュー統合や自己レビューにも対応。",
+  "whatsnew.item_token_label": "トークン節約",
+  "whatsnew.item_web_desc": "kander web を実行します。",
+  "whatsnew.item_web_label": "ブラウザ版ボード",
+  "whatsnew.keys_hint": "Enter/Esc 閉じる · x 次回から表示しない · ↑↓ スクロール",
+  "whatsnew.title": "Kander 2.0 の新機能"
+}

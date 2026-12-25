@@ -1,0 +1,22 @@
+{
+  "whatsnew.diff_groups": "Task groups and orchestrate are retired, replaced by automatic handoff.",
+  "whatsnew.diff_rules": "Agent global configs are no longer edited. Rules are written into each project's AGENTS.md (commit them).",
+  "whatsnew.diff_server": "Board data now lives in a background service. Your old kanban/ folder stays untouched but is no longer updated.",
+  "whatsnew.diff_title": "What changed from 1.x",
+  "whatsnew.dismiss_failed": "Failed to save preference: {{.V0}}",
+  "whatsnew.docs_link": "Full guide: https://github.com/dualface/kander/blob/v2/docs/whats-new-2.0.md",
+  "whatsnew.help_entry": "What's new in 2.0",
+  "whatsnew.intro": "Kander 2.0: Tasks move forward on their own—one board across all projects and machines.",
+  "whatsnew.item_handoff_desc": "Queue several tasks at once; Kander starts them in order without an agent watching.",
+  "whatsnew.item_handoff_label": "Automatic handoff",
+  "whatsnew.item_multi_host_desc": "Share one board and pick which machine runs each task.",
+  "whatsnew.item_multi_host_label": "Multi-machine work",
+  "whatsnew.item_overview_desc": "Press p to view in-flight tasks across projects, and Enter to switch.",
+  "whatsnew.item_overview_label": "All projects at a glance",
+  "whatsnew.item_token_desc": "Use cheaper models for routine tasks and stronger ones for hard ones; reviews can be combined or self-reviewed.",
+  "whatsnew.item_token_label": "Save tokens",
+  "whatsnew.item_web_desc": "Run kander web.",
+  "whatsnew.item_web_label": "Browser kanban",
+  "whatsnew.keys_hint": "Enter/Esc close · x don't show again · ↑↓ scroll",
+  "whatsnew.title": "What's new in Kander 2.0"
+}
