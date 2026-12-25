@@ -48,7 +48,8 @@ Phase rules live in `snippets/`; prompts, `kander next`, and rule references nam
 | `snippets/execute-single.md` | Claiming a card yourself; prerequisites; delivery without `kander next` |
 | `snippets/decisions.md` | Applying a user decision or delegated Leader authority |
 | `snippets/failure-recovery.md` | Terminating a card; a stopped or lost executing agent; a legacy file card |
-| `snippets/review-not-applicable.md` | No review stage applies |
+| `snippets/review-not-applicable.md` | No role runs a reviewer |
+| `snippets/self-review.md` | A review role is `self` |
 | `snippets/review-run.md` | Before `kander review` runs a reviewer; sections by the triggers its first paragraph names |
 | `snippets/review-batches.md` | Read `#plan` first, full via `kander next` |
 | `snippets/review-evidence-gate.md` | On `move done` / `kander next` gate; archived review evidence |

@@ -6,7 +6,7 @@ Read this file before the card when you execute a standalone card. For that card
 
 ## Required Reading
 
-Read the rows marked `both` and the rows of the card's kind: `reviewed` when a review role applies, otherwise `no review`. Read the rows of one moment in one call. `kander next --read` prints the rows marked `next`; open one yourself only when it printed another section.
+Read the rows marked `both` and the rows of the card's kind: `reviewed` when a role runs a reviewer, otherwise `no review`. Read the rows of one moment in one call. `kander next --read` prints the rows marked `next`; open one yourself only when it printed another section.
 
 | Read | When | Card |
 | --- | --- | --- |
@@ -19,9 +19,9 @@ Read the rows marked `both` and the rows of the card's kind: `reviewed` when a r
 | `KANDER-GIT-RULES.md#Commit and Push` | Before a commit, push, or integration | both |
 | `snippets/git-sync.md` | Around each work item, before review and delivery | both |
 | `KANDER-REVIEW-RULES.md#Review Stages` | next: `implement` | both |
-| `KANDER-REVIEW-RULES.md#Review Profiles` | A review role applies | reviewed |
+| `KANDER-REVIEW-RULES.md#Review Profiles` | A role runs a reviewer | reviewed |
 | `snippets/review-run.md#Before the First Run` | next: `review-run` | reviewed |
-| `snippets/review-not-applicable.md#Standalone Cards` | No role applies | no review |
+| `snippets/review-not-applicable.md#Standalone Cards` | No role runs a reviewer | no review |
 | `snippets/commands/residual.md#Syntax` | next: `complete` | both |
 | `KANDER-REPORTING-RULES.md#Completion Report` | next: `report`, or before a blocked report | both |
 
@@ -86,6 +86,7 @@ Read the named text when its condition arrives, before acting; after a missed on
 | You write automation that calls `kander`, or a path safety check fails | `KANDER-BASE-RULES.md` |
 | A verification starts a Kander server or worker, or runs `kander` against one | `snippets/verify-kander-server.md` |
 | You need a command form that neither this file nor `kander next` shows | `snippets/commands/INDEX.md`, then the contract up to `## Output`: `snippets/commands/next.md`, `snippets/commands/show.md`, `snippets/commands/check.md`, … |
+| "Review Stages" sets a role to `self` | `snippets/self-review.md` |
 | More than one review role runs, or the reviewer is not the configured one | `KANDER-REVIEW-RULES.md` |
 | A review report arrives | `KANDER-REVIEW-RULES.md#Conclusions and Failure Handling`, `KANDER-REVIEW-RULES.md#Unresolved Items Summary` |
 | You write a review plan by hand (several batches, or `kander review open` refuses) | `snippets/review-batches.md#plan` |

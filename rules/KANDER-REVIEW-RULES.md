@@ -12,7 +12,7 @@ These rules decide when a review is triggered, which roles run, and when it has 
 
 ## Review Roles
 
-The only runnable roles are `PMQA` (stage one) and `Security` (stage two), both defaulting to `auto`. `skip` means N/A unless a higher-precedence source requires the role; `required` means the role runs once review is triggered unless a higher-precedence source skips it. New invocations and two-key batches accept only these two names and their case aliases; the command role `PMQA+Security` of a combined review is not a batch role and records one run of each (`snippets/review-run.md` "Combined Review").
+The only runnable roles are `PMQA` (stage one) and `Security` (stage two), both defaulting to `auto`; "Review Stages" defines the modes. New invocations and two-key batches accept only these two names and their case aliases; the command role `PMQA+Security` of a combined review is not a batch role and records one run of each (`snippets/review-run.md` "Combined Review").
 
 - `PMQA` first checks whether the delivery meets the confirmed commitments in the task context, including explicit performance targets and required implementation constraints. Each PM finding cites the commitment and the observable shortfall. An alternative implementation that satisfies the commitments passes PM acceptance. QA then checks architecture, correctness, regressions, testing, and code quality under "Goals and Boundaries". Finding IDs use the `PMQA-` prefix.
 - `Security` first traces untrusted inputs across trust boundaries, then verifies realistic end-to-end exploit chains, reporting each root cause once and stating explicitly when no qualifying vulnerability was found. Finding IDs use the `Security-` prefix.
@@ -68,17 +68,18 @@ A standard review has two stages. Whether each role runs is resolved per "Review
 
 ## Review Stages
 
-When no role applies, use `snippets/review-not-applicable.md#Standalone Cards`. If the automatic operation refuses, inspect the refusal and follow `snippets/review-not-applicable.md#Manual Path`.
+When no role runs a reviewer, use `snippets/review-not-applicable.md#Standalone Cards`. If the automatic operation refuses, inspect the refusal and follow `snippets/review-not-applicable.md#Manual Path`.
 
 Review triggers only on an explicit user request or a whitelist hit (actual changes and user wording, never title or labels): (1) feature/bug fix; (2) >1 code file or >10 added+deleted lines in `git diff --numstat <base>..<commit>` (code files only, excluding `*.md`/`*.markdown`/binaries); (3) security-sensitive (auth, credentials, crypto, permissions, sandbox/isolation); (4) external contract (CLI, config, persisted data, network/plugin APIs); (5) irreversible or cross-data operations; (6) build, install, release, CI, or review gate; (7) dependency changes; (8) test removal/loosening; (9) public-module delete/rename or cross-module refactor.
 
-Once triggered, `review_stages.<large|small>` (`kander config`; legacy flat `{role: mode}` applies to both; missing defaults to `auto`) sets `auto`, `skip`, or `required` for `PMQA` and `Security`. Resolve each role by first explicit match:
+Once triggered, `review_stages.<large|small>` (`kander config`; legacy flat `{role: mode}` applies to both; missing defaults to `auto`) sets `auto`, `self`, `skip`, or `required` for `PMQA` and `Security`. Resolve each role by first explicit match:
 1. Current user instruction.
 2. Nearest `AGENTS.md`/`CLAUDE.md`; else user global rules.
 3. `review_stages` for this card's `SIZE` scale.
-4. "Review Profiles" and security trigger conditions (only when tier 3 is `auto`).
+4. "Review Profiles" and security trigger conditions (only when tier 3 is `auto` or `self`).
 
 - `auto`: per "Review Profiles" and security triggers; N/A when untriggered.
+- `self`: applies like `auto`, but the executing agent reviews its own delivery instead of running a reviewer. Read `snippets/self-review.md` and do it before the review plan is opened or skipped; the plan records the role N/A.
 - `skip`: N/A unless a higher tier explicitly requires it.
 - `required`: runs once triggered unless a higher tier explicitly skips it.
 
@@ -90,7 +91,7 @@ Review profiles decide which roles run in a round and the default content of eac
 
 - The profile is derived from the whitelist entries the task's actual changes hit; the executing agent classifying or downgrading on its own is forbidden. With several hits take the union: each role starts one first round, fixes are incremental re-reviews, and the focus of each entry is merged into "Review Focus".
 - The table only suggests role combinations; whether a role actually runs is decided by "Review Stages". Entries formerly annotated "PM exempt" still run `PMQA`.
-- Security trigger conditions (in `auto` mode): `Security` runs when the change involves untrusted input, authentication and authorization, credentials, cryptography, network protocols, remote execution, file writes decided by untrusted input, install/update or release integrity. `Security` also runs when the external attack surface is added or substantively changed, when a dedicated security review is being performed, or when the user requests it. `required` overrides these triggers and `skip` still means N/A.
+- Security trigger conditions (in `auto` and `self` mode): `Security` runs when the change involves untrusted input, authentication and authorization, credentials, cryptography, network protocols, remote execution, file writes decided by untrusted input, install/update or release integrity. `Security` also runs when the external attack surface is added or substantively changed, when a dedicated security review is being performed, or when the user requests it. `required` overrides these triggers and `skip` still means N/A.
 - When the user explicitly requests a review that hits no whitelist entry, select the profile by the scope the user specified; when unspecified, use the feature development profile.
 
 | Whitelist entry             | Roles                | Review focus                                                  |

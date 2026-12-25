@@ -419,14 +419,14 @@ func deriveImplement(base Result, s Snapshot) Result {
 	if prereqs := cardPrerequisites(task.Text); len(prereqs) > 0 {
 		base.Read = readPtr(readPrerequisites)
 		base.Step = fmt.Sprintf(
-			"Card %s has no review plan yet and lists PREREQUISITES (%s). First verify every prerequisite is done and contained in %s per snippets/execute-single.md; if unmet, stop and report. Otherwise implement, verify, run kander check delivery, and check KANDER-REVIEW-RULES.md \"Review Stages\": when a role applies, %s, then rerun kander next %s for the first kander review command; when no role applies, run kander review skip (replace <reason>)%s.",
+			"Card %s has no review plan yet and lists PREREQUISITES (%s). First verify every prerequisite is done and contained in %s per snippets/execute-single.md; if unmet, stop and report. Otherwise implement, verify, run kander check delivery, and check KANDER-REVIEW-RULES.md \"Review Stages\": when a role needs a reviewer, %s, then rerun kander next %s for the first kander review command; when no role needs a reviewer, run kander review skip (replace <reason>)%s.",
 			task.TaskID, strings.Join(prereqs, ", "), s.TargetBranch, openHow, task.TaskID, skipBaseHint,
 		)
 		return base
 	}
 	base.Read = readPtr(readReviewStages)
 	base.Step = fmt.Sprintf(
-		"Card %s has no review plan yet. Implement the contract in this worktree, verify your changes, and run kander check delivery (replace <base-commit> if shown with git merge-base %s HEAD). Then check applicable roles in KANDER-REVIEW-RULES.md \"Review Stages\": when any role applies, %s, and rerun kander next %s to get the first kander review command; when no role applies, run kander review skip (replace <reason>; snippets/review-not-applicable.md \"Standalone Cards\")%s.",
+		"Card %s has no review plan yet. Implement the contract in this worktree, verify your changes, and run kander check delivery (replace <base-commit> if shown with git merge-base %s HEAD). Then check applicable roles in KANDER-REVIEW-RULES.md \"Review Stages\": when any role needs a reviewer, %s, and rerun kander next %s to get the first kander review command; when no role needs a reviewer, run kander review skip (replace <reason>; snippets/review-not-applicable.md \"Standalone Cards\")%s.",
 		task.TaskID, s.TargetBranch, openHow, task.TaskID, skipBaseHint,
 	)
 	return base

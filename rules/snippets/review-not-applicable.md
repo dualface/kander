@@ -2,7 +2,7 @@
 
 ## Standalone Cards
 
-Read this section when no review role applies to a standalone card. It replaces `snippets/commands/review.md` and the other review snippets. When `review skip` refuses, read `## Manual Path` below and "Rejections" in `snippets/commands/review.md`.
+Read this section when no role runs a reviewer for a standalone card: no role applies, or each role that applies is `self` and `snippets/self-review.md` is done. It replaces `snippets/commands/review.md` and the other review snippets. When `review skip` refuses, read `## Manual Path` below and "Rejections" in `snippets/commands/review.md`.
 
 Run one command while the card is in `working/`:
 
