@@ -1,6 +1,7 @@
 package install
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func TestParseUpgradeReleases(t *testing.T) {
 	}
 }
 
-func setupUpgradeCheckTest(t *testing.T, handler http.HandlerFunc) (clientHome string, hits *atomic.Int32, nowPtr *time.Time) {
+func setupUpgradeCheckTest(t *testing.T, handler http.HandlerFunc) (clientHome string, nowPtr *time.Time) {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
@@ -189,12 +190,12 @@ func setupUpgradeCheckTest(t *testing.T, handler http.HandlerFunc) (clientHome s
 		packaged = origPackaged
 	})
 
-	return home, new(atomic.Int32), &now
+	return home, &now
 }
 
 func TestCheckUpgradeReminderSkips(t *testing.T) {
 	var hits atomic.Int32
-	_, _, _ = setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
+	_, _ = setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]`))
@@ -252,7 +253,7 @@ func TestCheckUpgradeReminderSkips(t *testing.T) {
 func TestCheckUpgradeReminderCacheAndRecompare(t *testing.T) {
 	var hits atomic.Int32
 	var gotUA string
-	home, _, nowPtr := setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
+	home, nowPtr := setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		gotUA = r.Header.Get("User-Agent")
 		w.WriteHeader(http.StatusOK)
@@ -308,7 +309,7 @@ func TestCheckUpgradeReminderCacheAndRecompare(t *testing.T) {
 func TestCheckUpgradeReminderIOFailureAndInvalidCache(t *testing.T) {
 	var mode atomic.Int32
 	var hits atomic.Int32
-	home, _, _ := setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
+	home, _ := setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		switch mode.Load() {
 		case 0:
@@ -335,6 +336,15 @@ func TestCheckUpgradeReminderIOFailureAndInvalidCache(t *testing.T) {
 	}
 	if _, err := os.Stat(upgradeCachePath(home)); !os.IsNotExist(err) {
 		t.Fatalf("cache must not be written on decode failure")
+	}
+
+	expiredCtx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if rem, err := CheckUpgradeReminder(expiredCtx); err == nil || rem != nil {
+		t.Fatalf("timeout: got (%v, %v), want (nil, err)", rem, err)
+	}
+	if _, err := os.Stat(upgradeCachePath(home)); !os.IsNotExist(err) {
+		t.Fatalf("cache must not be written on timeout")
 	}
 
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -383,6 +393,20 @@ func TestIsAllowedUpgradeHost(t *testing.T) {
 		if isAllowedUpgradeHost(u) {
 			t.Errorf("expected denied: %s", raw)
 		}
+	}
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://evil.example.com/releases", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+	client := newUpgradeHTTPClient(time.Second)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, redirectSrv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := client.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatalf("expected untrusted redirect to fail")
 	}
 }
 
