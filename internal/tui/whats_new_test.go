@@ -83,6 +83,16 @@ func TestWhatsNewOpensAfterAsyncInspectNoPrompt(t *testing.T) {
 		testassert.NotNil(t, app.WhatsNew, "v1_migration_guided_at user must see What's new")
 	})
 
+	t.Run("upgraded_from prerelease", func(t *testing.T) {
+		rec := remote.HostRecord{Schema: 1, UpgradedFrom: "2.0.0-rc.5"}
+		app := newWhatsNewTestApp(t, rec)
+		app.applyImportInspect(importInspectResult{
+			seq:      app.importInspectSeq,
+			decision: menu.AutoImportDecision{Status: menu.AutoImportNone},
+		})
+		testassert.NotNil(t, app.WhatsNew, "upgraded_from user must see What's new")
+	})
+
 	t.Run("blocked on bound project opens after close", func(t *testing.T) {
 		app := newWhatsNewTestApp(t, upgradeHostRecord())
 		app.remoteSession = &remote.Session{}
@@ -257,6 +267,46 @@ func TestWhatsNewKeysMouseDismissAndManualOpen(t *testing.T) {
 
 		nextApp.HandleKey("w")
 		testassert.NotNil(t, nextApp.WhatsNew, "w must still open after x")
+	})
+
+	t.Run("upgraded_from_reopens_after_enter_esc_and_stays_dismissed_across_upgrades", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("KANDER_CLIENT_HOME", home)
+		testassert.NoErr(t, remote.UpdateHostRecord(home, func(r *remote.HostRecord) error {
+			r.Version = "2.0.0-rc.5"
+			r.SetVersion("2.0.0-rc.6")
+			return nil
+		}))
+
+		for _, key := range []string{"enter", "esc"} {
+			app := newApp(false, 5, tuiPageContext(), nil, nil, "dark", 3, nil, nil)
+			app.Width = 100
+			app.Height = 30
+			app.whatsNewAutoArmed = true
+			app.maybeOpenWhatsNew()
+			testassert.NotNil(t, app.WhatsNew, "upgraded_from must auto-open before %s", key)
+			app.HandleKey(key)
+			testassert.Nil(t, app.WhatsNew)
+		}
+
+		app := newApp(false, 5, tuiPageContext(), nil, nil, "dark", 3, nil, nil)
+		app.Width = 100
+		app.Height = 30
+		app.whatsNewAutoArmed = true
+		app.maybeOpenWhatsNew()
+		testassert.NotNil(t, app.WhatsNew, "must still auto-open after enter/esc closes")
+		app.HandleKey("x")
+		testassert.Nil(t, app.WhatsNew)
+
+		testassert.NoErr(t, remote.RecordHostVersion(home, "2.0.0-rc.7"))
+		testassert.NoErr(t, remote.RecordHostVersion(home, "2.0.0"))
+
+		afterUpgrade := newApp(false, 5, tuiPageContext(), nil, nil, "dark", 3, nil, nil)
+		afterUpgrade.Width = 100
+		afterUpgrade.Height = 30
+		afterUpgrade.whatsNewAutoArmed = true
+		afterUpgrade.maybeOpenWhatsNew()
+		testassert.Nil(t, afterUpgrade.WhatsNew, "dismissed user must not see What's new again after upgrading to newer rc or 2.0.0")
 	})
 
 	t.Run("x_write_failure_closes_and_shows_status_error", func(t *testing.T) {

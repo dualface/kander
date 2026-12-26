@@ -4,7 +4,7 @@ English | [简体中文](whats-new-2.0-cn.md) | [日本語](whats-new-2.0-ja.md)
 
 **Kander 2.0: Tasks move forward on their own—one board across all projects and machines.**
 
-Press `w` anytime on the terminal kanban board to reopen the in-app What's new dialog.
+When you upgrade from any version before `2.0.0` (including 1.x, `beta`, and `rc` prereleases), the terminal kanban board opens the in-app What's new dialog automatically (fresh installs and upgrades from `2.0.0` or newer do not). Press `Enter` or `Esc` to close it for this run, press `x` to stop showing it automatically across future upgrades, or press `w` anytime on the board to reopen it.
 
 ## Highlights
 

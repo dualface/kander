@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- TUI / What's new dialog — Expanded automatic display of the Kander 2.0 What's new overlay to any host upgraded from a version before `2.0.0` (including 1.x, `beta`, and `rc` prereleases), not only hosts with 1.x migration records. When version refresh, `kander install`, or `kander doctor` writes the running version to `host.json` and `upgraded_from` is still empty, it records the previous `version` in `upgraded_from` if that previous version is a valid non-dev version below both `2.0.0` and the running version (fresh installs, downgrades, re-runs, dev versions, and upgrades from `2.0.0` or newer leave `upgraded_from` unset, and existing values are preserved). Users with `upgraded_from`, an `imported` entry in `v1_imports`, or a non-empty `v1_migration_guided_at` see the dialog automatically until they press `x` (which persists `whats_new_dismissed: "2.0"` across subsequent upgrades); `Enter` and `Esc` close it for the current run only, and `w` reopens it anytime.
+
 ## v2.0.0-rc.5 — 2026-12-25
 
 - Agents / macOS tmux — Official Claude Code installs on macOS name the binary after its version (for example `2.1.358`), which tmux reports as `#{pane_current_command}`. Schema v2 agent definitions now accept an optional `process_name_pattern` regular expression (anchored to the full process name by Kander), and the built-in `claude` definition matches version-numbered process names so `kander check`, `notify`, `dismiss`, reverse lookup, startup directory checks, and worker cleanup recognize Claude in macOS tmux and dsh panes without relaxing session-marker verification. Custom terminal definitions using `{process_name}` need no changes; custom global `claude.json` overrides are not updated automatically and must add `process_name_pattern` manually if needed. Older Kander versions reject definition files containing `process_name_pattern` as an unknown field.

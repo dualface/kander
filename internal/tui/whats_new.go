@@ -70,7 +70,7 @@ func (a *App) maybeOpenWhatsNew() {
 	}
 	rec, err := readRecord()
 	a.whatsNewAutoDone = true
-	if err != nil || !rec.IsV1UpgradeUser() || rec.WhatsNewDismissed == whatsNewVersion {
+	if err != nil || !rec.IsPre2UpgradeUser() || rec.WhatsNewDismissed == whatsNewVersion {
 		return
 	}
 	a.openWhatsNew()

@@ -320,7 +320,7 @@ func (r *SetupResult) recordVersions(paths config.InstallPaths, home string, sou
 		hostOp = FileCreate
 	}
 	err = remote.UpdateHostRecord(home, func(record *remote.HostRecord) error {
-		record.Version = running
+		record.SetVersion(running)
 		if source != SetupRefresh {
 			record.InstalledVersion = running
 		}

@@ -22,6 +22,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/version"
 )
 
 const HostRecordName = "host.json"
@@ -34,6 +35,7 @@ type HostRecord struct {
 	Version string `json:"version,omitempty"`
 
 	InstalledVersion      string                  `json:"installed_version,omitempty"`
+	UpgradedFrom          string                  `json:"upgraded_from,omitempty"`
 	V1MigrationPending    bool                    `json:"v1_migration_pending,omitzero"`
 	V1MigrationBackupPath string                  `json:"v1_migration_backup_path,omitempty"`
 	V1MigrationSummary    *config.V1ConfigSummary `json:"v1_migration_summary,omitempty"`
@@ -190,7 +192,7 @@ func (r *HostRecord) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return err
 	}
-	for _, key := range []string{"schema", "version", "installed_version", "v1_migration_pending", "v1_migration_backup_path", "v1_migration_summary", "v1_migration_guided_at", "whats_new_dismissed", "projects", "v1_imports", "scan", "renames"} {
+	for _, key := range []string{"schema", "version", "installed_version", "upgraded_from", "v1_migration_pending", "v1_migration_backup_path", "v1_migration_summary", "v1_migration_guided_at", "whats_new_dismissed", "projects", "v1_imports", "scan", "renames"} {
 		delete(all, key)
 	}
 	*r = HostRecord(p)
@@ -374,8 +376,20 @@ func RecordV1Import(home string, entry V1ImportRecord) error {
 	})
 }
 
-func (r HostRecord) IsV1UpgradeUser() bool {
-	if strings.TrimSpace(r.V1MigrationGuidedAt) != "" {
+func (r *HostRecord) SetVersion(running string) {
+	old := strings.TrimSpace(r.Version)
+	if strings.TrimSpace(r.UpgradedFrom) == "" &&
+		version.Valid(old) &&
+		!version.IsDev(old) &&
+		version.Compare(old, "2.0.0") < 0 &&
+		version.Compare(old, running) < 0 {
+		r.UpgradedFrom = old
+	}
+	r.Version = running
+}
+
+func (r HostRecord) IsPre2UpgradeUser() bool {
+	if strings.TrimSpace(r.UpgradedFrom) != "" || strings.TrimSpace(r.V1MigrationGuidedAt) != "" {
 		return true
 	}
 	return slices.ContainsFunc(r.V1Imports, func(p V1ImportRecord) bool {
@@ -390,9 +404,9 @@ func RecordWhatsNewDismissed(home, version string) error {
 	})
 }
 
-func RecordHostVersion(home, version string) error {
+func RecordHostVersion(home, running string) error {
 	return UpdateHostRecord(home, func(r *HostRecord) error {
-		r.Version = version
+		r.SetVersion(running)
 		return nil
 	})
 }
