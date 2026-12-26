@@ -7,7 +7,7 @@
 {{define "expected-outcome"}}The behavior reported in issue #{{.Number}} is handled as described by the acceptance criteria below, and the implementation, verification and any deviation from the source snapshot are recorded on this card.{{end}}
 
 {{define "acceptance-criteria"}}- [ ] Confirm or reproduce the reported behavior against the current repository and record the evidence.
-- [ ] Implement the change described by the issue; record any deviation from the source snapshot in the IMPLEMENTATION section.
+- [ ] Implement the change described by the issue; record any deviation from the source snapshot in {{if .UsesReport}}report.md{{else}}the IMPLEMENTATION section{{end}}.
 - [ ] Add or update tests for the changed behavior and run the repository's test command.
 - [ ] Check the finished work against the source snapshot and note what could not be resolved.{{end}}
 
@@ -22,4 +22,4 @@
 - Snapshot: source/github-issue.json (machine-readable) and source/github-issue.md (readable).
 - Fetched at: {{.FetchedAt}}
 - Imported by `kander issue import`; the import did not decide the acceptance criteria and did not record any review conclusion.
-- Items the issue cannot determine: task TYPE ({{.TypeNote}}), task SIZE ({{.Size}}), whether the acceptance criteria are complete, and the resolution priority. Confirm or correct them before this card leaves backlog.{{end}}
+- Items the issue cannot determine: task TYPE ({{.TypeNote}}), {{if .HasAssessment}}task DIFFICULTY, RISK, and SCALE{{else}}task SIZE{{end}}, whether the acceptance criteria are complete, and the resolution priority. Confirm or correct them before this card leaves backlog.{{end}}

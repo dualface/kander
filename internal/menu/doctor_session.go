@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 
-	"github.com/dualface/kander/internal/config"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 // ApplyDoctorConfig adopts the doctor repair result while keeping edits not yet saved in the panel.
@@ -49,7 +49,7 @@ func (s *Session) ApplyDoctorConfig(before, after *config.Config, dirty bool) er
 	if s.EditingOverlay() {
 		return s.rebuildOverlayConfig()
 	}
-	s.Config = merged
+	s.setConfig(merged)
 	return nil
 }
 

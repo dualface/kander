@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "codex",
+  "display_name": "Codex",
   "path": "codex",
   "process_name": "codex",
   "args": {
@@ -43,9 +45,17 @@
     "mode": "hook:codex-rollout"
   },
   "exit_command": "/exit",
+  "rename_command": "/rename {name}",
+  "rename_delivery": {
+    "blocked": [
+      {
+        "match": "Trust this folder?",
+        "reason": "Codex is asking whether to trust the startup directory.",
+        "remedy": "Run codex once in the repository root of this project, choose \"Trust and continue\", and exit; then retry `kander start` for a new start or `kander resume` for a resume."
+      }
+    ]
+  },
   "program_status": {"reports": true, "app": "codex"},
-  "display_name": "Codex",
-  "supports_effort": true,
   "prompt_delivery": {
     "mode": "argv"
   },
@@ -66,9 +76,9 @@
       "parse": "raw"
     }
   },
-  "rules_target": {
-    "global": ".codex/AGENTS.md",
-    "project": "AGENTS.md"
+  "rules": {
+    "project": "AGENTS.md",
+    "integration": "markdown-reference"
   },
   "config_home": {
     "default": ".codex",
@@ -78,14 +88,21 @@
       }
     ]
   },
-  "rules_integration": "markdown-reference",
-  "review_windows_read_groups": [
-    "CodexSandboxUsers"
-  ],
-  "large_model": "gpt-5.6-sol",
-  "small_model": "gpt-5.6-sol",
-  "large_effort": "high",
-  "small_effort": "medium",
-  "model": "gpt-5.6-sol",
-  "effort": "high"
+  "models": {
+    "supports_effort": true,
+    "defaults": {
+      "large_model": "gpt-6.2-sol",
+      "small_model": "gpt-6.2-sol",
+      "large_effort": "high",
+      "small_effort": "medium",
+      "review_model": "gpt-6.2-sol",
+      "review_effort": "high"
+    },
+    "choices": [
+      {"id": "gpt-6.3-astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+      {"id": "gpt-6.2-sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+      {"id": "gpt-6.1-sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]}
+    ],
+    "effort_choices": ["low", "medium", "high", "xhigh", "max", "ultra"]
+  }
 }

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'sha256sum\n' >>"$FAKE_LOG"
+input="$(mktemp)"
+trap 'rm -f "$input"' EXIT
+cat "$@" >"$input"
+if [ -n "${FAKE_SHA_FAIL-}" ] && grep -aq "$FAKE_SHA_CONTENT" "$input"; then
+	printf 'sha256sum target\n' >>"$FAKE_LOG"
+	count="$(grep -c '^sha256sum target$' "$FAKE_LOG")"
+	case " $FAKE_SHA_FAIL " in *" $count "*) exit 1 ;; esac
+fi
+shasum -a 256 <"$input"

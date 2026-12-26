@@ -2,29 +2,24 @@ package menu
 
 import (
 	"errors"
-	"strconv"
-
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/install"
-	"github.com/dualface/kander/internal/terminal/builtin"
-	"github.com/dualface/kander/internal/terminal/direct"
+	"maps"
 	"strings"
+
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/terminal/builtin"
+	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
 
-// Choice is one selectable value in the options panel.
 type Choice struct {
 	Value string
 	Label string
 }
 
-// ModelField is one editable field of "model and reasoning effort".
 type ModelField struct {
-	// Label is the full label used by the line-based menu, e.g. "kanban Codex model".
 	Label string
-	// Short is the short label used when nested under an agent option, e.g. "Codex model".
+
 	Short string
-	// Agent is the object this field belongs to (an agent on the execution side, a role on the review side),
-	// and together with field it forms the deduplication key.
+
 	Agent       string
 	kind        string
 	Prompt      string
@@ -33,16 +28,18 @@ type ModelField struct {
 	get         func() string
 	set         func(string)
 	Placeholder string
+
+	reviewer string
+
+	emptyInherits bool
 }
 
-// Key uniquely identifies one config item. When two task scales or two review roles pick the same agent,
-// they point at the very same config entry, which must appear only once in the UI.
-func (f ModelField) Key() string { return f.Agent + "." + f.field }
+func (f ModelField) Key() string {
+	return f.Agent + "." + f.field
+}
 
-// FieldName is the config key this field writes (model, effort, path, ...).
 func (f ModelField) FieldName() string { return f.field }
 
-// Kind is "kanban", "review", or "chat". Empty means kanban.
 func (f ModelField) Kind() string {
 	if f.kind == "" {
 		return "kanban"
@@ -50,7 +47,6 @@ func (f ModelField) Kind() string {
 	return f.kind
 }
 
-// Value returns the current value of the field; an empty string means the CLI default is used.
 func (f ModelField) Value() string {
 	if f.get != nil {
 		return f.get()
@@ -58,7 +54,6 @@ func (f ModelField) Value() string {
 	return f.entry[f.field]
 }
 
-// Set writes the field.
 func (f ModelField) Set(value string) {
 	if f.set != nil {
 		f.set(value)
@@ -67,19 +62,15 @@ func (f ModelField) Set(value string) {
 	f.entry[f.field] = value
 }
 
-// Session carries the editable config of the options panel plus the one-shot environment probe results.
 type Session struct {
-	// Config is the config being edited; it does not reach disk before saving.
 	Config *config.Config
-	// Warnings are environment warnings raised while constructing the session; the caller decides how to display them.
+
 	Warnings []ReportLine
-	// Target is config.TargetScope (Global tab) or config.TargetOverlay (Project tab).
+
 	Target string
-	// InstallMode comes from config.CurrentInstallPaths and selects the visible tabs.
-	InstallMode config.Mode
-	// OverlayLocation is the Project-tab read/write target, including when the file does not exist.
+
 	OverlayLocation config.OverlayLocation
-	// BasePath is the actual scope file in force, including KANDER_CONFIG.
+
 	BasePath     string
 	ScopeDirty   bool
 	OverlayDirty bool
@@ -94,17 +85,21 @@ type Session struct {
 	agents          map[string]agentState
 	exec            []Choice
 	review          []Choice
+	policy          sessionPolicy
+
+	modelMemory map[modelMemoryKey]string
+
+	passing        map[positionAgent]priorModels
+	passingOverlay map[positionAgent]priorOverlay
 }
 
-// NewSession probes agents and launchers, and prepares the editable config from existing.
-// configValid means a schema-validated config already exists on disk.
 func NewSession(existing *config.Config, configValid bool) (*Session, error) {
 	session := &Session{existing: existing}
 	var err error
 	session.Warnings = CaptureReport(func() {
 		err = session.prepare(configValid)
 	})
-	// A session is returned even on error, so the caller can still display the environment warnings collected so far.
+
 	return session, err
 }
 
@@ -119,7 +114,7 @@ func (s *Session) prepare(configValid bool) error {
 		}
 	}
 	firstExecution := ""
-	for _, name := range config.AgentNames(s.existing) {
+	for _, name := range config.AgentNames() {
 		state := s.agents[name]
 		if labels[name] == "" {
 			labels[name] = name
@@ -131,13 +126,13 @@ func (s *Session) prepare(configValid bool) error {
 			}
 			label = labels[name] + " (" + state.Version + ")"
 		}
-		// Unavailable agents remain selectable so their executable can be configured.
+
 		s.exec = append(s.exec, Choice{Value: name, Label: label})
 	}
 	if firstExecution == "" && !s.existing.WelcomeComplete {
 		return errors.New(config.Text("menu.no_usable_agent_found_install_a_built_in_agent"))
 	}
-	for _, name := range config.ReviewAgentNames(s.existing) {
+	for _, name := range config.ReviewAgentNames() {
 		if reviewerUsable(s.agents[name]) {
 			s.review = append(s.review, Choice{Value: name, Label: labels[name] + " (" + reviewerState(s.agents[name]).Version + ")"})
 		}
@@ -148,54 +143,40 @@ func (s *Session) prepare(configValid bool) error {
 		))
 	}
 
-	cfg := config.DefaultConfig()
-	cfg.Agents = config.CloneAgents(s.existing.Agents)
-	cfg.Ignored = s.existing.Ignored
-	cfg.UnusableAgents = s.existing.UnusableAgents
-	cfg.UnusablePolicy = s.existing.UnusablePolicy
-	cfg.Models = copyModels(s.existing.Models)
-	cfg.KanbanAgent = s.existing.KanbanAgent
-	cfg.AgentLanguage = s.existing.AgentLanguage
-	cfg.KanbanAgents = map[string]string{}
-	for k, v := range s.existing.KanbanAgents {
-		cfg.KanbanAgents[k] = v
+	cfg := cloneSessionConfig(s.existing)
+
+	replaceable := func(name string, usable func(string) bool) bool {
+		return name == "" || (config.HasAgent(name) && !usable(name))
 	}
-	cfg.ChatAgent = s.existing.ChatAgent
-	if cfg.ChatAgent == "" {
-		cfg.ChatAgent = cfg.KanbanAgents["large"]
-		if cfg.ChatAgent == "" {
-			cfg.ChatAgent = s.existing.KanbanAgent
-		}
-	}
+	executionUsable := func(name string) bool { return agentUsable(s.agents[name]) }
+	reviewerUsableByName := func(name string) bool { return reviewerUsable(s.agents[name]) }
 	if !s.existing.WelcomeComplete {
-		if !agentUsable(s.agents[cfg.KanbanAgent]) {
+		if replaceable(cfg.KanbanAgent, executionUsable) {
 			cfg.KanbanAgent = firstExecution
 		}
-		for _, scale := range config.TaskScales {
-			if !agentUsable(s.agents[cfg.KanbanAgents[scale]]) {
-				cfg.KanbanAgents[scale] = cfg.KanbanAgent
+
+		fallback := cfg.KanbanAgent
+		if !executionUsable(fallback) {
+			fallback = firstExecution
+		}
+		for _, tier := range config.ExecutionTiers {
+			if replaceable(cfg.KanbanAgents[tier], executionUsable) {
+				cfg.KanbanAgents[tier] = fallback
 			}
 		}
 	}
-	cfg.Reviewers = cloneReviewStages(s.existing.Reviewers)
 	for _, scale := range config.TaskScales {
 		if cfg.Reviewers[scale] == nil {
 			cfg.Reviewers[scale] = map[string]string{}
 		}
 		for _, role := range config.ReviewRoles {
 			previous := cfg.Reviewers[scale][role]
-			if !s.existing.WelcomeComplete && !reviewerUsable(s.agents[previous]) {
+			if !s.existing.WelcomeComplete && replaceable(previous, reviewerUsableByName) {
 				cfg.Reviewers[scale][role] = s.review[0].Value
 			}
 		}
 	}
-	cfg.Launcher = s.existing.Launcher
 	s.normalizeLauncher(cfg)
-	cfg.ExtendedLaunchTimeouts = s.existing.ExtendedLaunchTimeouts
-	cfg.InstallRules = s.existing.InstallRules
-	cfg.TUI = s.existing.TUI
-	cfg.Rules = s.existing.Rules.Clone()
-	cfg.ReviewStages = cloneReviewStages(s.existing.ReviewStages)
 	if configValid {
 		if stored := config.ConfiguredScopeLanguage(); stored != "" {
 			cfg.Language = stored
@@ -205,42 +186,38 @@ func (s *Session) prepare(configValid bool) error {
 	} else {
 		cfg.Language = config.ResolveScopeLanguage()
 	}
-	// Build the scope buffer from its explicit language or CLI/env fallback.
-	// loadOverlayContext selects the merged buffer for a project install.
-	// Callers bind the UI language after they accept this session.
+
 	s.Config = cfg
 	s.initOverlayState()
 	return s.loadOverlayContext()
 }
 
-// RefreshCopy re-translates cached agent labels after the UI language changes.
-// Sessions built without a probe keep their existing labels.
+func agentDisplayName(labels map[string]string, name string) string {
+	if label := labels[name]; label != "" {
+		return label
+	}
+	return name
+}
+
+func execChoiceLabel(labels map[string]string, name string, state agentState) string {
+	label := agentDisplayName(labels, name)
+	if agentUsable(state) {
+		return label + " (" + state.Version + ")"
+	}
+	return label + config.Text("menu.not_currently_installed")
+}
+
 func (s *Session) RefreshCopy() {
 	if s == nil || s.agents == nil {
 		return
 	}
 	labels := agentLabels()
 	for i, choice := range s.exec {
-		name := choice.Value
-		label := labels[name]
-		if label == "" {
-			label = name
-		}
-		state := s.agents[name]
-		if agentUsable(state) {
-			s.exec[i].Label = label + " (" + state.Version + ")"
-			continue
-		}
-		s.exec[i].Label = label + config.Text("menu.not_currently_installed")
+		s.exec[i].Label = execChoiceLabel(labels, choice.Value, s.agents[choice.Value])
 	}
 	for i, choice := range s.review {
-		name := choice.Value
-		label := labels[name]
-		if label == "" {
-			label = name
-		}
-		if reviewerUsable(s.agents[name]) {
-			s.review[i].Label = label + " (" + reviewerState(s.agents[name]).Version + ")"
+		if reviewerUsable(s.agents[choice.Value]) {
+			s.review[i].Label = agentDisplayName(labels, choice.Value) + " (" + reviewerState(s.agents[choice.Value]).Version + ")"
 		}
 	}
 }
@@ -260,9 +237,7 @@ func (s *Session) normalizeLauncher(cfg *config.Config) {
 		warning(config.Text(
 			"menu.tmux_is_not_installed_using_foreground_the_launcher_menu",
 		))
-	// On POSIX auto holds as long as tmux exists, so a missing herdr must not
-	// rewrite it; on Windows auto lands only on herdr-core or herdr, so it is
-	// rewritten when both are missing.
+
 	case lookPath(builtin.HerdrExecutable) == "" && (cfg.Launcher == builtin.Herdr ||
 		(cfg.Launcher == "auto" && isWindowsOS() && !herdrCoreInstalled())):
 		switch {
@@ -279,56 +254,98 @@ func (s *Session) normalizeLauncher(cfg *config.Config) {
 	}
 }
 
-// ExecutionChoices returns the execution agents currently available.
 func (s *Session) ExecutionChoices() []Choice {
 	return append([]Choice{}, s.exec...)
 }
 
-// ExecutionChoicesFor prepends the current value to the available list, so a configured but unavailable agent is not silently replaced.
 func (s *Session) ExecutionChoicesFor(current string) []Choice {
 	return choicesWithCurrent(s.exec, current)
 }
 
-// ReviewerChoicesFor returns the candidate reviewers for one review role.
 func (s *Session) ReviewerChoicesFor(current string) []Choice {
 	return choicesWithCurrent(s.review, current)
 }
 
-// SetExecutionAgent sets the execution agent of one task scale (large/small).
-// On the Project tab the choice is written as an override and that scale's model
-// fields are copied into the overlay so they stop showing as inherited globals.
 func (s *Session) SetExecutionAgent(scale, agent string) {
 	prev := ""
 	if s.Config != nil && s.Config.KanbanAgents != nil {
 		prev = s.Config.KanbanAgents[scale]
 	}
+	beforeTiers := s.snapshotExecutionTiers()
+	position := modelPosition{kind: "kanban", scale: scale}
+	switched := prev != agent
+	var picked modelPair
+	if switched {
+		s.rememberShownModels(position, prev, s.savedModels(position, prev))
+		picked = s.switchedModels(position, agent)
+	}
 	s.Config.KanbanAgents[scale] = agent
-	// kanban_agent is the legacy mirror of the large scale: it follows an edit of the
-	// large scale only while it names a known agent and still equals the value being
-	// replaced. A value that differs, or a reference to an agent this version does
-	// not know, is not the user's edit and stays as written.
-	if scale == "large" && (s.Config.KanbanAgent == "" || s.Config.KanbanAgent == prev && config.HasAgent(s.Config, prev)) {
+
+	mirrorLegacy := scale == "hard" && (s.Config.KanbanAgent == "" || s.Config.KanbanAgent == prev && config.HasAgent(prev))
+	if mirrorLegacy {
 		s.Config.KanbanAgent = agent
 	}
 	if !s.EditingOverlay() {
 		s.noteOverride([]string{"kanban_agents", scale}, agent)
+		if mirrorLegacy {
+			s.noteOverride([]string{"kanban_agent"}, agent)
+		}
+		if !switched {
+			return
+		}
+		s.moveSelector(position, prev, agent)
+		for _, field := range s.ExecutionModelFieldsFor(scale) {
+
+			if value := picked.forField(field.field); value != field.Value() {
+				field.Set(value)
+				s.writeModelOverride(field, value)
+			}
+		}
 		return
 	}
-	_ = s.applyOverlayEdit(func(candidate map[string]any) {
-		// An agent this version does not know keeps its model overrides.
-		if prev != "" && prev != agent && config.HasAgent(s.Config, prev) {
-			deleteKanbanScaleModelKeys(candidate, prev, scale)
-		}
+	pin := func(candidate map[string]any) {
 		config.OverlaySet(candidate, agent, "kanban_agents", scale)
-	})
+		if mirrorLegacy {
+			config.OverlaySet(candidate, agent, "kanban_agent")
+		}
+		s.preserveSiblingExecutionTiers(candidate, scale, beforeTiers)
+	}
+	if !switched || !s.takeBackOverlay(position, prev, pin) {
+		leave := func(candidate map[string]any) {
+
+			if prev != "" && switched && config.HasAgent(prev) {
+				deleteKanbanScaleModelKeys(candidate, prev, scale)
+			}
+			pin(candidate)
+		}
+
+		if err := s.applyOverlayEdit(leave); err != nil {
+			s.keepOverlayDraft(leave)
+		}
+	}
+	if switched {
+		s.holdOverlay(position, agent)
+	}
 	for _, field := range s.ExecutionModelFieldsFor(scale) {
-		s.NoteModelOverride(field, field.Value())
+		value := field.Value()
+		if switched {
+			value = picked.forField(field.field)
+		}
+		s.writeModelOverride(field, value)
 	}
 }
 
-// SetReviewer changes a role's reviewer and adopts that agent's model settings.
 func (s *Session) SetReviewer(scale, role, agent string) {
-	if config.ReviewerFor(s.Config, scale, role) == agent {
+	previous := config.ReviewerFor(s.Config, scale, role)
+	if previous == agent {
+		return
+	}
+	position := modelPosition{kind: "review", scale: scale, role: role}
+	model, effort := config.ReviewModelFor(s.Config, previous, role, scale)
+	s.rememberShownModels(position, previous, modelPair{model, effort})
+	picked := s.switchedModels(position, agent)
+	if role == config.CombinedReviewRole {
+		s.setCombinedReviewSelection(scale, agent, picked.model, picked.effort)
 		return
 	}
 	if s.Config.Reviewers == nil {
@@ -339,92 +356,99 @@ func (s *Session) SetReviewer(scale, role, agent string) {
 	}
 	s.Config.Reviewers[scale][role] = agent
 	if s.EditingOverlay() {
-		s.expandOverlayReviewers()
+		expandReviewersOverlay(s.overlayRaw)
 	}
 	s.noteOverride([]string{"reviewers", scale, role}, agent)
-	s.ResetReviewRoleModel(role, scale)
+	s.setReviewRoleSelection(role, scale, agent, picked.model, picked.effort)
 }
 
-// SetReviewStage sets the stage policy of one review role for one task scale.
+func (s *Session) SetReviewMode(scale, mode string) {
+	if mode == config.ReviewModeCombined && config.ReviewModeFor(s.Config, scale) != mode && s.Config.CombinedReview[scale]["agent"] == "" {
+
+		reviewer := config.ReviewerFor(s.Config, scale, config.CombinedReviewRole)
+		model, effort := config.ReviewModelFor(s.Config, reviewer, config.CombinedReviewRole, scale)
+		s.setCombinedReviewSelection(scale, reviewer, model, effort)
+	}
+	if s.Config.ReviewMode == nil {
+		s.Config.ReviewMode = config.DefaultReviewMode()
+	}
+	s.Config.ReviewMode[scale] = mode
+	s.noteOverride([]string{"review_mode", scale}, mode)
+}
+
 func (s *Session) SetReviewStage(scale, role, mode string) {
-	if s.Config.ReviewStages == nil {
-		s.Config.ReviewStages = map[string]map[string]string{}
+	if s.policyEdit(func(cfg *config.Config) { setReviewStage(cfg, scale, role, mode) }) {
+		return
 	}
-	if s.Config.ReviewStages[scale] == nil {
-		s.Config.ReviewStages[scale] = map[string]string{}
-	}
-	s.Config.ReviewStages[scale][role] = mode
+	setReviewStage(s.Config, scale, role, mode)
 	if s.EditingOverlay() {
-		s.expandOverlayReviewStages()
+		expandReviewStagesOverlay(s.overlayRaw)
 	}
 	s.noteOverride([]string{"review_stages", scale, role}, mode)
 }
 
-// SetLanguage sets the default output language and applies it immediately.
 func (s *Session) SetLanguage(language string) {
 	s.Config.Language = language
 	s.noteOverride([]string{"language"}, language)
 	config.BindConfigLanguage(s.Config)
 }
 
-// SetAgentLanguage sets the language the agent uses when talking to the user.
 func (s *Session) SetAgentLanguage(language string) {
+	if s.policyEdit(func(cfg *config.Config) { cfg.AgentLanguage = strings.TrimSpace(language) }) {
+		return
+	}
 	s.Config.AgentLanguage = strings.TrimSpace(language)
 	s.noteOverride([]string{"agent_language"}, s.Config.AgentLanguage)
 }
 
-// SetLauncher sets the launcher.
 func (s *Session) SetLauncher(launcher string) {
 	s.Config.Launcher = launcher
 	s.noteOverride([]string{"launcher"}, launcher)
 }
 
-// SetExtendedLaunchTimeouts turns the extended launch-time waits on or off.
 func (s *Session) SetExtendedLaunchTimeouts(on bool) {
 	s.Config.ExtendedLaunchTimeouts = on
 	s.noteOverride([]string{"extended_launch_timeouts"}, on)
 }
 
-// LauncherInstallValue is the value of the "install tmux" item in the launcher list.
+func (s *Session) SetExecutorCodeMode(on bool) {
+	if s.EditingOverlay() {
+		return
+	}
+	config.SetExecutorCodeMode(s.Config, on)
+	s.noteOverride([]string{"agents", config.CodeModeAgent, "executor_code_mode"}, on)
+}
+
 const LauncherInstallValue = "install-tmux"
 
-// LauncherChoices returns the launchers available on the current platform, plus the install item when tmux is missing.
 func (s *Session) LauncherChoices() []Choice {
 	if isWindowsOS() {
 		return windowsLauncherChoices(s.Config)
 	}
 	foreground := Choice{Value: direct.Foreground, Label: config.Text("menu.foreground_in_this_terminal")}
 	choices := []Choice{autoLauncherChoice()}
-	if lookPath(builtin.TmuxExecutable) != "" {
+	hasTmux := lookPath(builtin.TmuxExecutable) != ""
+	if hasTmux {
 		choices = append(choices, tmuxLauncherChoices()...)
-		choices = append(choices, herdrLauncherChoices(s.Config)...)
-		choices = append(choices, luvusLauncherChoices(s.Config)...)
-		choices = append(choices, herdrCoreLauncherChoices(s.Config)...)
-		choices = append(choices, definitionLauncherChoices()...)
-		return append(choices, foreground)
-	}
-	unavailable := config.Text("menu.not_currently_installed")
-	for _, item := range tmuxLauncherChoices() {
-		if s.Config.Launcher == item.Value {
-			choices = append(choices, Choice{Value: item.Value, Label: item.Label + unavailable})
+	} else {
+		unavailable := config.Text("menu.not_currently_installed")
+		for _, item := range tmuxLauncherChoices() {
+			if s.Config.Launcher == item.Value {
+				choices = append(choices, Choice{Value: item.Value, Label: item.Label + unavailable})
+			}
 		}
 	}
 	choices = append(choices, herdrLauncherChoices(s.Config)...)
 	choices = append(choices, luvusLauncherChoices(s.Config)...)
 	choices = append(choices, herdrCoreLauncherChoices(s.Config)...)
 	choices = append(choices, definitionLauncherChoices()...)
-	return append(choices, foreground, Choice{
-		Value: LauncherInstallValue,
-		Label: config.Text("menu.install_tmux_and_use_a_new_window"),
-	})
+	choices = append(choices, foreground)
+	if !hasTmux {
+		choices = append(choices, Choice{Value: LauncherInstallValue, Label: config.Text("menu.install_tmux_and_use_a_new_window")})
+	}
+	return choices
 }
 
-// TmuxModeChoices returns the two tmux launchers available once tmux is installed.
-func (s *Session) TmuxModeChoices() []Choice {
-	return tmuxLauncherChoices()
-}
-
-// InstallTmux installs tmux through the system package manager. It takes over the current terminal, so the TUI must suspend the screen first.
 func (s *Session) InstallTmux() ([]ReportLine, bool) {
 	installed := false
 	lines := CaptureReport(func() {
@@ -433,28 +457,14 @@ func (s *Session) InstallTmux() ([]ReportLine, bool) {
 	return lines, installed
 }
 
-// ReviewStageChoices returns the candidate review stage policies.
-func (s *Session) ReviewStageChoices() []Choice {
-	return reviewStageChoices()
-}
-
-// LanguageChoices returns the candidate default languages.
 func (s *Session) LanguageChoices() []Choice {
 	return languageChoices()
 }
 
-// AgentLanguageChoices returns the fixed agent communication languages, plus the
-// current stored value when it is not in that list.
 func (s *Session) AgentLanguageChoices() []Choice {
 	return agentLanguageChoices(s.Config.AgentLanguage)
 }
 
-// ModelFields builds the editable model fields for the execution agents and reviewers actually in use.
-func (s *Session) ModelFields() []ModelField {
-	return append(s.ExecutionModelFields(), s.ReviewModelFields()...)
-}
-
-// kanbanModelField builds one model field on the execution side.
 func (s *Session) kanbanModelField(agent, field, label, short, prompt string) ModelField {
 	return ModelField{
 		Label:  label,
@@ -466,19 +476,13 @@ func (s *Session) kanbanModelField(agent, field, label, short, prompt string) Mo
 	}
 }
 
-// ExecutionModelFieldsFor returns the model fields of the agent currently selected for one task scale (large/small).
-// Model and reasoning effort are stored per scale, so large and small tasks each keep their own
-// independently editable values even when they select the same agent. An agent whose start template
-// takes no {model} has no model field.
 func (s *Session) ExecutionModelFieldsFor(scale string) []ModelField {
 	agent := s.Config.KanbanAgents[scale]
-	// An agent this version does not know has no model settings to edit here; its
-	// entry stays in the file as written.
-	if agent == "" || !config.HasAgent(s.Config, agent) {
+
+	if agent == "" || !config.HasAgent(agent) {
 		return nil
 	}
-	// When a legacy config only has the shared model key, the scale models are filled in with the same concrete value,
-	// so the UI never shows a field that looks empty but actually has a value.
+
 	if entry := s.Config.Models.Kanban[agent]; entry != nil {
 		if entry[scale+"_model"] == "" && entry["model"] != "" {
 			entry[scale+"_model"] = entry["model"]
@@ -491,18 +495,15 @@ func (s *Session) ExecutionModelFieldsFor(scale string) []ModelField {
 	if s.Config.Models.Kanban[agent] == nil {
 		s.Config.Models.Kanban[agent] = map[string]string{}
 	}
-	scaleLabel := config.Text("menu.large_task")
-	if scale == "small" {
-		scaleLabel = config.Text("menu.small_task")
-	}
+	scaleLabel := config.Text("tiers.model_" + scale)
 	var fields []ModelField
-	if config.ExecutionTakesModel(s.Config, agent) {
+	if config.ExecutionTakesModel(agent) {
 		fields = append(fields, s.kanbanModelField(agent, scale+"_model",
 			config.Text("menu.kanban_model", label, scaleLabel),
 			config.Text("menu.field_model"),
 			config.Text("menu.full_model_id_for_s", scaleLabel)))
 	}
-	if !config.AgentSupportsEffort(s.Config, agent) {
+	if !config.AgentSupportsEffort(agent) {
 		return fields
 	}
 	return append(fields, s.kanbanModelField(agent, scale+"_effort",
@@ -511,31 +512,37 @@ func (s *Session) ExecutionModelFieldsFor(scale string) []ModelField {
 		config.Text("menu.reasoning_effort_for_s", scaleLabel)))
 }
 
-// ExecutionModelFields is the flattened, order-preserving deduplication of the per-scale fields, for the line-based menu.
-func (s *Session) ExecutionModelFields() []ModelField {
-	var out []ModelField
-	seen := map[string]struct{}{}
-	for _, scale := range config.TaskScales {
-		for _, field := range s.ExecutionModelFieldsFor(scale) {
-			if _, ok := seen[field.Key()]; ok {
-				continue
-			}
-			seen[field.Key()] = struct{}{}
-			out = append(out, field)
-		}
-	}
-	return out
-}
-
-// SetChatAgent sets the TUI chat execution agent. Project edits write only
-// chat_agent; model fields stay inherited until the user edits them.
 func (s *Session) SetChatAgent(agent string) {
 	if s == nil || s.Config == nil {
 		return
 	}
+	previous := config.ChatAgentFor(s.Config)
+	position := modelPosition{kind: "chat"}
+	switched := previous != agent
+	if switched {
+		_, model, effort := config.ResolveChat(s.Config)
+		s.rememberShownModels(position, previous, modelPair{model, effort})
+	}
+
+	var picked modelPair
+	if switched {
+
+		if s.EditingOverlay() {
+			s.takeBackOverlay(position, previous, nil)
+		}
+		picked = s.switchedModels(position, agent)
+		if s.EditingOverlay() {
+			s.holdOverlay(position, agent)
+		} else {
+			s.moveSelector(position, previous, agent)
+		}
+	}
 	s.materializeChatEntry(agent)
 	s.Config.ChatAgent = agent
 	s.noteOverride([]string{"chat_agent"}, agent)
+	if switched {
+		s.applyChatModels(picked)
+	}
 }
 
 func (s *Session) materializeChatEntry(agent string) {
@@ -545,17 +552,15 @@ func (s *Session) materializeChatEntry(agent string) {
 	config.EnsureChatEntry(s.Config, agent)
 }
 
-// ChatModelFieldsFor returns the model fields of the current Chat Agent, without
-// the model field when its start template takes no {model}.
 func (s *Session) ChatModelFieldsFor() []ModelField {
 	if s == nil || s.Config == nil {
 		return nil
 	}
 	agent := s.Config.ChatAgent
 	if agent == "" {
-		agent = s.Config.KanbanAgents["large"]
+		agent = s.Config.KanbanAgents["hard"]
 	}
-	if agent == "" || !config.HasAgent(s.Config, agent) {
+	if agent == "" || !config.HasAgent(agent) {
 		return nil
 	}
 	s.materializeChatEntry(agent)
@@ -564,7 +569,7 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 		label = agent
 	}
 	var fields []ModelField
-	if config.ExecutionTakesModel(s.Config, agent) {
+	if config.ExecutionTakesModel(agent) {
 		fields = append(fields, ModelField{
 			Label:  config.Text("menu.chat_model"),
 			Short:  config.Text("menu.field_model"),
@@ -575,7 +580,7 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 			field:  "model",
 		})
 	}
-	if !config.AgentSupportsEffort(s.Config, agent) {
+	if !config.AgentSupportsEffort(agent) {
 		return fields
 	}
 	return append(fields, ModelField{
@@ -589,12 +594,9 @@ func (s *Session) ChatModelFieldsFor() []ModelField {
 	})
 }
 
-// ReviewModelFieldsFor returns the model fields of one review role at one task scale.
-// Fields display the runtime values for the selected reviewer. Stored overrides
-// owned by another agent remain unchanged until the selection is edited.
 func (s *Session) ReviewModelFieldsFor(role, scale string) []ModelField {
 	reviewer := config.ReviewerFor(s.Config, scale, role)
-	if reviewer == "" || !config.HasAgent(s.Config, reviewer) {
+	if reviewer == "" || !config.HasAgent(reviewer) {
 		return nil
 	}
 	entry := s.seedReviewRole(role, scale, reviewer)
@@ -603,30 +605,39 @@ func (s *Session) ReviewModelFieldsFor(role, scale string) []ModelField {
 		scaleLabel = config.Text("menu.small_task")
 	}
 	fields := []ModelField{{
-		Label:  config.Text("menu.review_model", role) + " (" + scaleLabel + ")",
-		Short:  config.Text("menu.field_model"),
-		Agent:  role,
-		kind:   "review",
-		Prompt: config.Text("menu.which_model_should_use", role),
-		entry:  entry,
-		field:  scale + "_model",
+		Label:    config.Text("menu.review_model", role) + " (" + scaleLabel + ")",
+		Short:    config.Text("menu.field_model"),
+		Agent:    role,
+		reviewer: reviewer,
+		kind:     "review",
+		Prompt:   config.Text("menu.which_model_should_use", role),
+		entry:    entry,
+		field:    scale + "_model",
+
+		emptyInherits: s.Config.Models.Review[reviewer]["model"] != "",
 	}}
 	if !config.ReviewModelSupportsEffort(s.Config, reviewer) {
 		return fields
 	}
 	return append(fields, ModelField{
-		Label:  config.Text("menu.review_reasoning_effort", role) + " (" + scaleLabel + ")",
-		Short:  config.Text("menu.field_effort"),
-		Agent:  role,
-		kind:   "review",
-		Prompt: config.Text("menu.reasoning_effort_for", role),
-		entry:  entry,
-		field:  scale + "_effort",
+		Label:    config.Text("menu.review_reasoning_effort", role) + " (" + scaleLabel + ")",
+		Short:    config.Text("menu.field_effort"),
+		Agent:    role,
+		reviewer: reviewer,
+		kind:     "review",
+		Prompt:   config.Text("menu.reasoning_effort_for", role),
+		entry:    entry,
+		field:    scale + "_effort",
+
+		emptyInherits: true,
 	})
 }
 
-// seedReviewRole presents the same effective values used by the review runner.
 func (s *Session) seedReviewRole(role, scale, reviewer string) map[string]string {
+	if role == config.CombinedReviewRole {
+		model, effort := config.ReviewModelFor(s.Config, reviewer, role, scale)
+		return map[string]string{scale + "_model": model, scale + "_effort": effort}
+	}
 	entry := s.Config.Models.ReviewRoles[role]
 	if entry == nil {
 		entry = map[string]string{}
@@ -634,7 +645,7 @@ func (s *Session) seedReviewRole(role, scale, reviewer string) map[string]string
 	}
 	model, effort := config.ReviewModelFor(s.Config, reviewer, role, scale)
 	if owner := entry[scale+"_agent"]; owner != "" && owner != reviewer {
-		// Presentation must not relabel another agent's stored values on Save.
+
 		return map[string]string{scale + "_model": model, scale + "_effort": effort}
 	}
 	entry[scale+"_model"] = model
@@ -642,35 +653,6 @@ func (s *Session) seedReviewRole(role, scale, reviewer string) map[string]string
 	return entry
 }
 
-// ResetReviewRoleModel resets the model and reasoning effort of one role at one
-// scale to the defaults of its new reviewer. Call it when a role changes
-// reviewer: the old values were configured for the old reviewer and would
-// otherwise be misattributed.
-func (s *Session) ResetReviewRoleModel(role, scale string) {
-	reviewer := config.ReviewerFor(s.Config, scale, role)
-	agentEntry := s.Config.Models.Review[reviewer]
-	s.setReviewRoleSelection(role, scale, reviewer, agentEntry["model"], agentEntry["effort"])
-}
-
-// ReviewModelFields is the flattened, order-preserving deduplication of the per-role fields, for the line-based menu.
-func (s *Session) ReviewModelFields() []ModelField {
-	var out []ModelField
-	seen := map[string]struct{}{}
-	for _, role := range config.ReviewRoles {
-		for _, scale := range config.TaskScales {
-			for _, field := range s.ReviewModelFieldsFor(role, scale) {
-				if _, ok := seen[field.Key()]; ok {
-					continue
-				}
-				seen[field.Key()] = struct{}{}
-				out = append(out, field)
-			}
-		}
-	}
-	return out
-}
-
-// Finish wraps up before saving: it reports how the rules were installed and marks initialization complete.
 func (s *Session) Finish() ([]ReportLine, error) {
 	var err error
 	lines := CaptureReport(func() {
@@ -680,142 +662,37 @@ func (s *Session) Finish() ([]ReportLine, error) {
 }
 
 func (s *Session) finish() error {
-	if err := config.ValidateRules(s.Config.Rules); err != nil {
-		return err
-	}
-	labels := agentLabels()
-	paths, err := currentPaths()
-	if err != nil {
-		return err
-	}
-	entry := rulesEntry(paths)
-	// The switches being saved decide the writes; config.json still holds the old values.
-	switches := config.InstallRulesOf(s.scopeBuffer())
-	seen := map[string]struct{}{}
-	for _, selected := range install.IntegrationAgents(paths) {
-		// A resolution error is not deduplicated: the integration call below reports it.
-		target, targetErr := install.AgentRulesTarget(selected, paths)
-		if targetErr == nil && target == "" {
-			continue
-		}
-		if _, ok := seen[target]; ok && targetErr == nil {
-			continue
-		}
-		seen[target] = struct{}{}
-		outcome, ensureErr := install.EnsureRulesIntegrationWith(selected, paths, switches)
-		if ensureErr != nil {
-			warning(config.Text("menu.is_not_connected_to_kander_rules", labels[selected], ensureErr.Error()))
-			hint(config.Text(
-				"menu.follow_the_readme_integration_section_and_point_the_rules", entry,
-			))
-			continue
-		}
-		reportIntegrationOutcome(labels[selected], outcome)
-		if outcome.Override != nil {
-			reportIntegrationOutcome(labels[selected], *outcome.Override)
-		}
-	}
-	// The rules-extension files and the leader skill converge the same way the references do.
-	reportAgentExtensions(paths, switches, true)
-	reportLeaderSkills(paths, switches, true)
 	note(config.Text(
 		"menu.note_kanban_start_uses_the_agent_s_no_confirmation",
 	))
-	note(RulesSessionNotice())
 	if !s.EditingOverlay() {
 		s.Config.WelcomeComplete = true
 	}
 	return nil
 }
 
-// Save writes the active tab: scope config.json or the project overlay.
-func (s *Session) Save() (string, error) {
+func (s *Session) Save() (path string, err error) {
+	defer func() {
+		if err == nil {
+			refreshHostScan()
+		}
+	}()
 	if s.EditingOverlay() {
 		return s.saveOverlay()
 	}
 	return s.saveScope()
 }
 
-// Summary returns the "current configuration" overview shown in the menu title and at the top of the panel.
-func (s *Session) Summary() []string {
-	cfg := s.Config
-	lines := []string{config.Text("menu.current_configuration")}
-	lines = append(lines, config.Text("rules.modules")+": "+config.FormatRulesSummary(cfg.Rules))
-	for _, agent := range config.KanbanAgentsInUse(cfg) {
-		entry := cfg.Models.Kanban[agent]
-		lines = append(lines, "  kanban "+agent+": "+config.FormatKanbanModelSummary(s.Config, agent, entry))
-	}
-	seen := map[string]struct{}{}
-	for _, scale := range config.TaskScales {
-		for _, role := range config.ReviewRoles {
-			reviewer := config.ReviewerFor(cfg, scale, role)
-			if _, ok := seen[reviewer]; ok {
-				continue
-			}
-			seen[reviewer] = struct{}{}
-			entry := cfg.Models.Review[reviewer]
-			lines = append(lines, "  review "+reviewer+": "+config.FormatReviewModelSummary(entry))
-		}
-	}
-	return lines
-}
-
-func modelFieldValueLabel(value string) string {
-	if value == "" {
-		return config.Text("config.cli_default")
-	}
-	return value
-}
-
-func choiceLabelFor(choices []Choice, value string) string {
-	for _, item := range choices {
-		if item.Value == value {
-			return item.Label
-		}
-	}
-	return value
-}
-
-func indexLabel(index int) string {
-	return strconv.Itoa(index + 1)
-}
-
-// NewSessionForTest builds a session that skips environment probing; it is for tests only.
-// The candidate agents are simply every value the schema allows, and no agent executable is invoked.
 func NewSessionForTest(existing *config.Config) (*Session, error) {
 	session := &Session{existing: existing}
 	labels := agentLabels()
-	for _, name := range config.AgentNames(existing) {
+	for _, name := range config.AgentNames() {
 		session.exec = append(session.exec, Choice{Value: name, Label: labels[name]})
 	}
-	for _, name := range config.ReviewAgentNames(existing) {
+	for _, name := range config.ReviewAgentNames() {
 		session.review = append(session.review, Choice{Value: name, Label: labels[name]})
 	}
-	cfg := config.DefaultConfig()
-	cfg.Agents = config.CloneAgents(existing.Agents)
-	cfg.Ignored = existing.Ignored
-	cfg.UnusableAgents = existing.UnusableAgents
-	cfg.UnusablePolicy = existing.UnusablePolicy
-	cfg.Models = copyModels(existing.Models)
-	cfg.KanbanAgent = existing.KanbanAgent
-	cfg.KanbanAgents = cloneStrings(existing.KanbanAgents)
-	cfg.ChatAgent = existing.ChatAgent
-	if cfg.ChatAgent == "" {
-		cfg.ChatAgent = cfg.KanbanAgents["large"]
-		if cfg.ChatAgent == "" {
-			cfg.ChatAgent = existing.KanbanAgent
-		}
-	}
-	cfg.Reviewers = cloneReviewStages(existing.Reviewers)
-	cfg.ReviewStages = cloneReviewStages(existing.ReviewStages)
-	cfg.Rules = existing.Rules.Clone()
-	cfg.Launcher = existing.Launcher
-	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts
-	cfg.InstallRules = existing.InstallRules
-	cfg.TUI = existing.TUI
-	cfg.Language = existing.Language
-	cfg.AgentLanguage = existing.AgentLanguage
-	session.Config = cfg
+	session.Config = cloneSessionConfig(existing)
 	session.initOverlayState()
 	if path, err := config.ConfigPath(); err == nil {
 		session.BasePath = path
@@ -823,12 +700,48 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 	return session, nil
 }
 
-func cloneStrings(src map[string]string) map[string]string {
-	out := make(map[string]string, len(src))
-	for k, v := range src {
-		out[k] = v
+func cloneSessionConfig(existing *config.Config) *config.Config {
+	cfg := config.DefaultConfig()
+	cfg.Agents = config.CloneAgentHostSettings(existing.Agents)
+	cfg.Ignored = existing.Ignored
+	cfg.Models = copyModels(existing.Models)
+	cfg.KanbanAgent = existing.KanbanAgent
+	cfg.KanbanAgents = cloneStrings(existing.KanbanAgents)
+	cfg.ChatAgent = existing.ChatAgent
+	if cfg.ChatAgent == "" {
+		cfg.ChatAgent = cfg.KanbanAgents["hard"]
+		if cfg.ChatAgent == "" {
+			cfg.ChatAgent = existing.KanbanAgent
+		}
 	}
-	return out
+	cfg.Reviewers = cloneReviewStages(existing.Reviewers)
+	cfg.ReviewStages = cloneReviewStages(existing.ReviewStages)
+	cfg.ReviewMode = cloneStrings(existing.ReviewMode)
+	copyScopeSections(cfg, existing)
+	cfg.Launcher = existing.Launcher
+	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts
+	cfg.TUI = existing.TUI
+	cfg.Language = existing.Language
+	cfg.AgentLanguage = existing.AgentLanguage
+	return cfg
+}
+
+func copyScopeSections(dst, src *config.Config) {
+	if src.CombinedReview != nil {
+		dst.CombinedReview = cloneReviewStages(src.CombinedReview)
+	}
+	dst.Server = src.Server
+	dst.Project = src.Project
+	dst.Host = src.Host
+	dst.Git = src.Git
+	dst.Issue = src.Issue
+}
+
+func cloneStrings(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return map[string]string{}
+	}
+	return maps.Clone(src)
 }
 
 func cloneReviewStages(src map[string]map[string]string) map[string]map[string]string {

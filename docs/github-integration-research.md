@@ -1,5 +1,7 @@
 # GitHub Issue Integration Research
 
+This document is pre-implementation Kander 1.x research kept as historical design context; several proposed APIs, flags, and storage details (`internal/board.NewTask`, `internal/board.UpdateDocument`, `internal/launch.Start`, local `kanban/` files, `gh repo view` as the primary remote resolver, and `--start`/`--duplicate`) differ from what shipped. For the implemented Kander v2 design and CLI contract, see [GitHub issue import](github-issue-import.md), [GitHub issue results](github-issue-results.md), [Distributed issue results](distributed-issue-results.md), and [kander issue](../rules/snippets/commands/issue.md).
+
 ## Executive recommendation
 
 Kander should ship its first GitHub issue integration on top of GitHub CLI (`gh`), behind a small provider interface that does not expose `gh` concepts to the board, TUI, or launch packages. This route meets all four product goals with the least new security-sensitive code:

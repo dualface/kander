@@ -1,0 +1,7 @@
+{
+  "legacy_group.convert_prompt": "在 Kander 项目 {{.V0}} 中，任务组 {{.V1}} 尚未完成。Kander v2 已不再执行旧任务组。请先阅读转换说明 {{.V2}}，按说明帮我把这些旧任务组卡转为普通单卡（或按说明结束不需要的卡）。修改或结束卡片前先征得我同意，在我确认前不要启动执行。",
+  "legacy_group.import_notice": "提示：Kander v2 已不再执行旧任务组。请将以下提示词复制给 Agent，把未完成的任务组转为普通单卡：\n\n{{.V0}}",
+  "legacy_group.prereq_unfinished": "任务 {{.V0}} 无法启动，因为前置任务组 {{.V1}} 仍有未完成的成员：{{.V2}}。\n\n{{.V3}}",
+  "legacy_group.conversion_blocked_by_dependents": "无法将旧任务组成员 {{.V0}} 移出 {{.V1}}，因为仍有未结束的普通卡在 PREREQUISITES 中引用该任务组：{{.V2}}。请先把这些普通卡的 PREREQUISITES 改为具体的成员任务 ID，再转换本成员。",
+  "legacy_group.new_group_ref_forbidden": "不能在 PREREQUISITES 中新增对任务组（{{.V0}}）的引用；旧任务组已停用。"
+}

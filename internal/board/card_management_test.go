@@ -1,0 +1,360 @@
+package board
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/cardmanagement"
+	"github.com/dualface/kander/v2/internal/testassert"
+)
+
+func projectSnapshot(t *testing.T, root, id string) (Snapshot, cardmanagement.State) {
+	t.Helper()
+	s := mustReadSnapshot(t, root, id)
+	ks, ok := projectCardManagement(s)
+	testassert.True(t, ok, "projectCardManagement(%s) failed for state %q", id, s.Entry.State)
+
+	return s, ks
+}
+
+func mustNewTaskTx(t *testing.T, root string, in NewTaskInput) string {
+	t.Helper()
+	target, err := NewTaskWithTransaction(root, in)
+	testassert.NoErr(t, err)
+
+	return filepath.Base(target)
+}
+
+func prepareConfirmableRequestCard(t *testing.T, root, slug string) (string, Snapshot) {
+	t.Helper()
+	id := mustNewTaskTx(t, root, NewTaskInput{Kind: "feature", Slug: slug, Title: "Confirmable request", Language: "en", Submitter: "Alice", Description: "Original request text"})
+	s := mustReadSnapshot(t, root, id)
+	text := strings.ReplaceAll(s.Text, "<FILL_IN>", "filled")
+	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+	testassert.NoErr(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}))
+
+	return id, mustReadSnapshot(t, root, id)
+}
+
+func TestCardManagementCreateAndRequestConfirmReconfirmRefinement(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+
+	initState := cardmanagement.Initial(cardmanagement.Params{MaxConfirm: 2, MaxDecision: 2})
+	id, s0 := prepareConfirmableRequestCard(t, root, "req-confirm")
+	_, gotCreate := projectSnapshot(t, root, id)
+	wantCreate, ok := cardmanagement.Step(initState, cardmanagement.CreateCard{SlugValid: true, TitleValid: true, KindValid: true, SubmitterValid: true, DescValid: true, IdFree: true, HasRequestDesc: true}, cardmanagement.Params{MaxConfirm: 2, MaxDecision: 2})
+	testassert.False(t, !ok || gotCreate != wantCreate, "create refinement mismatch: got %+v, want %+v (ok=%v)", gotCreate, wantCreate, ok)
+
+	requireBoardCode(t, testassert.ErrOf(MoveWithOptions(s0.Entry, root, "todo", MoveOptions{ExpectedRevision: &s0.Revision})), "board.confirmation_required")
+	_, afterPlainRefusal := projectSnapshot(t, root, id)
+	testassert.Eq(t, afterPlainRefusal, gotCreate, "refused plain move mutated projection")
+
+	confirmEv := cardmanagement.ConfirmRequest{CanonicalID: true, ExpectedRevNonZero: true, RevisionMatch: true, ActorPresent: true, HasCardReview: true}
+	wantTodo1, ok := cardManagementStep(gotCreate, confirmEv)
+	testassert.True(t, ok, "kernel refused valid first confirm")
+	testassert.NoErr(t, ConfirmRequest(root, id, ConfirmInput{ExpectedRevision: s0.Revision, ConfirmedBy: "Alice", At: time.Now().UTC()}), "first ConfirmRequest")
+
+	sTodo1, gotTodo1 := projectSnapshot(t, root, id)
+	testassert.Eq(t, gotTodo1, wantTodo1, "first confirm refinement")
+
+	wantBack, ok := cardManagementStep(gotTodo1, cardmanagement.LifecycleMove{To: cardmanagement.ColumnBacklog})
+	testassert.True(t, ok, "kernel refused todo -> backlog")
+
+	mustMove(t, root, sTodo1.Entry, "backlog", MoveOptions{ExpectedRevision: &sTodo1.Revision})
+	sBack, gotBack := projectSnapshot(t, root, id)
+	testassert.Eq(t, gotBack, wantBack, "todo -> backlog refinement")
+
+	requireBoardCode(t, testassert.ErrOf(MoveWithOptions(sBack.Entry, root, "todo", MoveOptions{ExpectedRevision: &sBack.Revision})), "board.confirmation_required")
+	wantTodo2, ok := cardManagementStep(gotBack, confirmEv)
+	testassert.True(t, ok, "kernel refused second confirm")
+	testassert.NoErr(t, ConfirmRequest(root, id, ConfirmInput{ExpectedRevision: sBack.Revision, ConfirmedBy: "Bob", At: time.Now().UTC()}), "second ConfirmRequest")
+
+	_, gotTodo2 := projectSnapshot(t, root, id)
+	testassert.False(t, gotTodo2 != wantTodo2 || gotTodo2.ConfirmCount != 2, "second confirm refinement: got %+v, want %+v", gotTodo2, wantTodo2)
+}
+
+func TestCardManagementDocumentProtectionAndErrorPriorities(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	reqID, reqSnap := prepareConfirmableRequestCard(t, root, "doc-req")
+	ordID := mustNewTaskTx(t, root, NewTaskInput{Kind: "chore", Slug: "doc-ord", Title: "Ordinary card", Language: "en"})
+	ordSnap, _ := projectSnapshot(t, root, ordID)
+
+	err := UpdateDocument(root, reqID, UpdateOptions{Document: "request.md", Text: "tamper", ExpectedRevision: reqSnap.Revision})
+	requireBoardCode(t, err, "board.transaction_managed")
+	testassert.Contains(t, err.Error(), tMessage("board.update_hint_request"), "request.md rejection missing hint: %v", err)
+	testassert.NoErr(t, UpdateDocument(root, ordID, UpdateOptions{Document: "request.md", Text: "ordinary attachment", ExpectedRevision: ordSnap.Revision}), "ordinary card request.md")
+
+	for _, path := range []string{"reviews/run.json", "decisions/d1.json", "dispatches/x.json", "manifest.json", "checkpoint.json", "index.json"} {
+		err = UpdateDocument(root, reqID, UpdateOptions{Document: path, Text: "{}", ExpectedRevision: reqSnap.Revision})
+		requireBoardCode(t, err, "board.transaction_managed")
+		testassert.Contains(t, err.Error(), tMessage("board.update_hint_managed_path"), "managed path %s missing hint: %v", path, err)
+	}
+
+	ordSnap, _ = projectSnapshot(t, root, ordID)
+	mustMove(t, root, ordSnap.Entry, "archived", MoveOptions{Result: "cancelled", Reason: "stop", Decision: "user", ExpectedRevision: &ordSnap.Revision})
+	archSnap, archState := projectSnapshot(t, root, ordID)
+	testassert.Eq(t, archState.Column, cardmanagement.ColumnArchived, "column")
+
+	requireBoardCode(t, UpdateDocument(root, ordID, UpdateOptions{Document: "notes.md", Text: "hi", ExpectedRevision: archSnap.Revision, ContractDecision: "decision-ref"}), "board.transaction_invalid")
+	requireBoardCode(t, UpdateDocument(root, ordID, UpdateOptions{Document: "notes.md", Text: "hi", ExpectedRevision: archSnap.Revision}), "board.archived_final")
+	requireBoardCode(t, WithTransaction(root, LockScope{Tasks: []string{ordID}}, func(tx *Transaction) error {
+		return tx.Put(ordID, "spec.md", "# Broken\n\n- SIZE: bogus\n")
+	}), "board.archived_final")
+
+	trashID := mustNewTaskTx(t, root, NewTaskInput{Kind: "chore", Slug: "doc-trash", Title: "Trash card", Language: "en"})
+	trashSnap, _ := projectSnapshot(t, root, trashID)
+	mustMove(t, root, trashSnap.Entry, "trash", MoveOptions{Result: "trashed", Reason: "discard", Decision: "user", ExpectedRevision: &trashSnap.Revision})
+	trashSnap, _ = projectSnapshot(t, root, trashID)
+	testassert.NoErr(t, UpdateDocument(root, trashID, UpdateOptions{Document: "notes.md", Text: "still writable in trash", ExpectedRevision: trashSnap.Revision}), "trash attachment update")
+}
+
+func tMessage(key string) string { return t(key) }
+
+func TestCardManagementAssignDecisionsAndDuplicateModeThreeWayCompat(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	id := mustNewTaskTx(t, root, NewTaskInput{Kind: "feature", Slug: "dec-card", Title: "Decision card", Language: "en"})
+	setMode := func(taskID string, mode DecisionMode) error {
+		return WithTransaction(root, LockScope{Tasks: []string{taskID}}, func(tx *Transaction) error {
+			return tx.SetDecisionMode(taskID, mode)
+		})
+	}
+	recordDec := func(taskID string, kind DecisionKind, in DecisionInput) error {
+		return WithTransaction(root, LockScope{Tasks: []string{taskID}}, func(tx *Transaction) error {
+			_, err := tx.RecordDecision(taskID, kind, in, time.Now().UTC())
+			return err
+		})
+	}
+
+	_, before := projectSnapshot(t, root, id)
+	wantAssignee, ok := cardManagementStep(before, cardmanagement.SetDecisionMode{CanonicalID: true, ModeValid: true, Mode: cardmanagement.DecisionModeAssignee})
+	testassert.True(t, ok, "kernel refused SetDecisionMode(assignee)")
+	testassert.NoErr(t, setMode(id, DecisionModeAssignee), "SetDecisionMode(assignee)")
+
+	_, afterAssignee := projectSnapshot(t, root, id)
+	testassert.Eq(t, afterAssignee, wantAssignee, "SetDecisionMode refinement")
+
+	leaderIn := DecisionInput{Question: "Pick?", Options: []DecisionOption{{Key: "a", Label: "A"}}, Answer: "a", RecordedBy: "leader", Channel: "cli", Authorization: &DecisionAuthorization{GrantedBy: "Alice", Wording: "Go ahead", Date: "2026-12-10"}}
+	humanIn := DecisionInput{Question: "Pick?", Options: []DecisionOption{{Key: "a", Label: "A"}}, Answer: "a", RecordedBy: "Alice", Channel: "web"}
+	requireBoardCode(t, recordDec(id, DecisionLeader, leaderIn), "board.decision_reserved")
+
+	wantHuman1, ok := cardManagementStep(afterAssignee, cardmanagement.RecordDecision{CanonicalID: true, Kind: cardmanagement.DecisionKindHuman, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true})
+	testassert.True(t, ok, "kernel refused human decision in assignee mode")
+	testassert.NoErr(t, recordDec(id, DecisionHuman, humanIn), "human decision in assignee mode")
+
+	_, afterHuman1 := projectSnapshot(t, root, id)
+	testassert.Eq(t, afterHuman1, wantHuman1, "human decision refinement")
+
+	sDup, _ := projectSnapshot(t, root, id)
+	boardWritePath(t, filepath.Join(root, sDup.Entry.Document), strings.Replace(sDup.Text, "- DECISION_MODE: assignee", "- DECISION_MODE: leader\n- DECISION_MODE: leader", 1))
+	requireBoardCode(t, setMode(id, DecisionModeLeader), "board.transaction_invalid")
+	requireBoardCode(t, recordDec(id, DecisionLeader, leaderIn), "board.decision_reserved")
+
+	_, beforeDupHuman := projectSnapshot(t, root, id)
+	wantDupHuman, ok := cardManagementStep(beforeDupHuman, cardmanagement.RecordDecision{CanonicalID: true, Kind: cardmanagement.DecisionKindHuman, DupDecisionMode: true, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true})
+	testassert.True(t, ok, "kernel refused human decision on duplicate DECISION_MODE")
+	testassert.NoErr(t, recordDec(id, DecisionHuman, humanIn), "human decision on duplicate DECISION_MODE")
+
+	_, afterDupHuman := projectSnapshot(t, root, id)
+	testassert.False(t, afterDupHuman != wantDupHuman || afterDupHuman.DecisionCount != 2, "dup human decision refinement: got %+v, want %+v", afterDupHuman, wantDupHuman)
+
+	for _, tc := range []struct {
+		state, result, assignCode, decCode string
+	}{{"archived", "cancelled", "board.archived_final", "board.archived_final"}, {"trash", "trashed", "board.assign_trash", "board.decision_trash"}} {
+		fid := mustNewTaskTx(t, root, NewTaskInput{Kind: "chore", Slug: "fin-" + tc.state, Title: "Final " + tc.state, Language: "en"})
+		fsnap, _ := projectSnapshot(t, root, fid)
+		mustMove(t, root, fsnap.Entry, tc.state, MoveOptions{Result: tc.result, Reason: "end", Decision: "user", ExpectedRevision: &fsnap.Revision})
+		requireBoardCode(t, Assign(root, fid, "Alice", nil, TransactionExtension{}), tc.assignCode)
+		requireBoardCode(t, setMode(fid, DecisionModeAssignee), tc.decCode)
+		requireBoardCode(t, recordDec(fid, DecisionHuman, humanIn), tc.decCode)
+	}
+}
+
+func TestCardManagementKernelNegativeControls(t *testing.T) {
+	t.Parallel()
+	p := cardmanagement.Params{MaxConfirm: 2, MaxDecision: 2}
+
+	reqBacklog := cardmanagement.State{Exists: true, Column: cardmanagement.ColumnBacklog, IsRequest: true}
+	testassert.False(t, testassert.OkOf(cardmanagement.Step(reqBacklog, cardmanagement.LifecycleMove{To: cardmanagement.ColumnTodo}, p)), "negative control 1a: request card entered todo without confirm")
+
+	reqTodo := cardmanagement.State{Exists: true, Column: cardmanagement.ColumnTodo, IsRequest: true, ConfirmCount: 1}
+	testassert.False(t, testassert.OkOf(cardmanagement.Step(reqTodo, cardmanagement.CheckMoveAppliedToTodo{RevAdvanced: true}, p)), "negative control 1b: plain move applied() accepted request card in todo")
+
+	basePut := cardmanagement.PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, SpecContentOk: true}
+
+	badManaged := basePut
+	badManaged.PathKind = cardmanagement.DocPathKindProducerManaged
+	testassert.False(t, testassert.OkOf(cardmanagement.Step(reqBacklog, badManaged, p)), "negative control 2a: producer-owned path accepted via PutDocument")
+
+	badReqMd := basePut
+	badReqMd.PathKind = cardmanagement.DocPathKindRequestMd
+	testassert.False(t, testassert.OkOf(cardmanagement.Step(reqBacklog, badReqMd, p)), "negative control 2b: request.md accepted on request card")
+
+	archived := cardmanagement.State{Exists: true, Column: cardmanagement.ColumnArchived}
+	okOrdinary := basePut
+	okOrdinary.PathKind = cardmanagement.DocPathKindOrdinary
+	testassert.False(t, testassert.OkOf(cardmanagement.Step(archived, okOrdinary, p)), "negative control 2c: archived card accepted PutDocument")
+
+	activeLeader := cardmanagement.State{Exists: true, Column: cardmanagement.ColumnWorking, DecisionMode: cardmanagement.DecisionModeLeader}
+	leaderBase := cardmanagement.RecordDecision{CanonicalID: true, Kind: cardmanagement.DecisionKindLeader, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: true, AuthFieldsValid: true}
+
+	dupLeader := leaderBase
+	dupLeader.DupDecisionMode = true
+	testassert.False(t, testassert.OkOf(cardmanagement.Step(activeLeader, dupLeader, p)), "negative control 3a: leader decision accepted with duplicate DECISION_MODE")
+
+	noAuthLeader := leaderBase
+	noAuthLeader.HasAuthorization = false
+	testassert.False(t, testassert.OkOf(cardmanagement.Step(activeLeader, noAuthLeader, p)), "negative control 3b: leader decision accepted without authorization")
+
+	humanWithAuth := leaderBase
+	humanWithAuth.Kind = cardmanagement.DecisionKindHuman
+	testassert.False(t, testassert.OkOf(cardmanagement.Step(activeLeader, humanWithAuth, p)), "negative control 3c: human decision accepted with authorization")
+
+	for _, col := range []cardmanagement.Column{cardmanagement.ColumnArchived, cardmanagement.ColumnTrash} {
+		fin := cardmanagement.State{Exists: true, Column: col}
+		testassert.False(t, testassert.OkOf(cardmanagement.Step(fin, cardmanagement.AssignCard{CanonicalID: true, AssigneeValid: true, AuthAllowed: true, RevisionMatch: true}, p)), "negative control 4a: column %d accepted AssignCard", col)
+		testassert.False(t, testassert.OkOf(cardmanagement.Step(fin, cardmanagement.SetDecisionMode{CanonicalID: true, ModeValid: true, Mode: cardmanagement.DecisionModeAssignee}, p)), "negative control 4b: column %d accepted SetDecisionMode", col)
+
+		humanOk := cardmanagement.RecordDecision{CanonicalID: true, Kind: cardmanagement.DecisionKindHuman, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true}
+		testassert.False(t, testassert.OkOf(cardmanagement.Step(fin, humanOk, p)), "negative control 4c: column %d accepted RecordDecision", col)
+	}
+}
+
+func TestCardManagementProductionEntryNegativeControls(t *testing.T) {
+	withWeakenedKernel := func(t *testing.T, fn func(cardmanagement.State, cardmanagement.Event) (cardmanagement.State, bool)) {
+		t.Helper()
+		orig := cardManagementStep
+		cardManagementStep = fn
+		t.Cleanup(func() { cardManagementStep = orig })
+	}
+
+	t.Run("create_title_guard", func(t *testing.T) {
+		root := memBoard(t)
+		in := NewTaskInput{Kind: "feature", Slug: "bad-title", Title: "line1\nline2", Language: "en"}
+		requireBoardCode(t, testassert.ErrOf(NewTaskWithTransaction(root, in)), "board.title_must_not_be_empty_or_contain_newlines")
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.CreateCard); ok {
+				ev.TitleValid = true
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		testassert.NoErr(t, testassert.ErrOf(NewTaskWithTransaction(root, in)), "dropping TitleValid did not bypass NewTaskWithTransaction guard")
+	})
+
+	t.Run("update_managed_field_guard", func(t *testing.T) {
+		root := memBoard(t)
+		id := mustNewTaskTx(t, root, NewTaskInput{Kind: "feature", Slug: "managed-owner", Title: "Managed", Language: "en"})
+		snap, _ := projectSnapshot(t, root, id)
+		opts := UpdateOptions{Document: "spec.md", Text: strings.Replace(snap.Text, "- OWNER:", "- OWNER: spoofed-agent", 1), ExpectedRevision: snap.Revision}
+		requireBoardCode(t, UpdateDocument(root, id, opts), "board.transaction_managed")
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.PutDocument); ok {
+				ev.SpecContentOk = true
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		testassert.NoErr(t, UpdateDocument(root, id, opts), "dropping SpecContentOk did not bypass managed-field guard")
+	})
+
+	t.Run("update_checkpointed_regroup_guard", func(t *testing.T) {
+		root := memBoard(t)
+		const groupID = "20261210-cp-group"
+		id := mustNewTaskTx(t, root, NewTaskInput{Kind: "feature", Slug: "regroup-card", Title: "Grouped", Language: "en"})
+		snap, _ := projectSnapshot(t, root, id)
+		boardWritePath(t, control(root, "groups", groupID, "checkpoint.json"), `{"schema":1}`)
+		opts := UpdateOptions{Document: "spec.md", Text: strings.Replace(snap.Text, "- LANGUAGE:", "- TASK_GROUP: "+groupID+"\n- LANGUAGE:", 1), ExpectedRevision: snap.Revision}
+		testassert.Err(t, UpdateDocument(root, id, opts))
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.PutDocument); ok {
+				ev.SpecContentOk = true
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		testassert.NoErr(t, UpdateDocument(root, id, opts), "dropping SpecContentOk did not bypass checkpointed regroup guard")
+	})
+
+	t.Run("update_producer_path_guard", func(t *testing.T) {
+		root := memBoard(t)
+		id := mustNewTaskTx(t, root, NewTaskInput{Kind: "feature", Slug: "prod-path", Title: "Prod", Language: "en", Large: true})
+		snap, _ := projectSnapshot(t, root, id)
+		opts := UpdateOptions{Document: "reviews/r1.json", Text: "{}", ExpectedRevision: snap.Revision}
+		requireBoardCode(t, UpdateDocument(root, id, opts), "board.transaction_managed")
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.PutDocument); ok {
+				ev.PathKind = cardmanagement.DocPathKindOrdinary
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		testassert.NoErr(t, UpdateDocument(root, id, opts), "dropping PathKind did not bypass producer-owned path guard")
+	})
+
+	t.Run("assign_input_guard", func(t *testing.T) {
+		root := memBoard(t)
+		id := mustNewTaskTx(t, root, NewTaskInput{Kind: "feature", Slug: "assign-ctl", Title: "Assign", Language: "en"})
+		requireBoardCode(t, Assign(root, id, "bad\nname", nil, TransactionExtension{}), "board.person_field_invalid")
+		withWeakenedKernel(t, func(s cardmanagement.State, e cardmanagement.Event) (cardmanagement.State, bool) {
+			if ev, ok := e.(cardmanagement.AssignCard); ok {
+				ev.AssigneeValid = true
+				return defaultCardManagementStep(s, ev)
+			}
+			return defaultCardManagementStep(s, e)
+		})
+		testassert.NoErr(t, Assign(root, id, "bad\nname", nil, TransactionExtension{}), "dropping AssigneeValid did not bypass Assign input guard")
+	})
+}
+
+const membershipTargetGroup = "20260920-target-group"
+
+func writeGroupCard(t *testing.T, root, state, id, metadata, discussion string) {
+	t.Helper()
+	text := "# " + id + "\n\n- TYPE: Chore\n- SIZE: small\n" + metadata + "\n## GOAL\n\ngoal\n\n## DISCUSSION\n\n" + discussion + "\n"
+	boardWritePath(t, filepath.Join(root, state, id, "spec.md"), text)
+}
+
+func memberOfTarget(t *testing.T, root, id string) {
+	t.Helper()
+	writeGroupCard(t, root, "todo", id, "- TASK_GROUP: "+membershipTargetGroup+"\n", "notes")
+}
+
+func TestErrForRulesOutCardsOfOtherGroups(t *testing.T) {
+	resetLang(t)
+	cases := []struct {
+		name, metadata, discussion string
+		blocks                     bool
+	}{
+		{"invalid syntax cannot name a legal group", "- TASK_GROUP: not a group id\n", "notes", false},
+		{"duplicate lines naming other groups", "- TASK_GROUP: 20260920-other-group\n- TASK_GROUP: 20260920-third-group\n", "notes", false},
+		{"duplicate lines naming the target group", "- TASK_GROUP: 20260920-other-group\n- TASK_GROUP: " + membershipTargetGroup + "\n", "notes", true},
+
+		{"duplicate empty lines with a legacy discussion group", "- TASK_GROUP:\n- TASK_GROUP:\n", "TASK_GROUP: " + membershipTargetGroup, true},
+		{"duplicate empty lines with a legacy value of another group", "- TASK_GROUP:\n- TASK_GROUP:\n", "TASK_GROUP: 20260920-other-group", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tempBoard(t)
+			memberOfTarget(t, root, "20260920-member-one-task")
+			memberOfTarget(t, root, "20260920-member-two-task")
+			writeGroupCard(t, root, "backlog", "20260920-broken-task", tc.metadata, tc.discussion)
+
+			membership := mustScan(t, root).GroupMembership()
+			testassert.NotNil(t, membership.ErrFor(), "unscoped check lost the problem")
+
+			err := membership.ErrFor(membershipTargetGroup)
+			if tc.blocks {
+				testassert.Err(t, err, "ownership that could hide a member did not block")
+
+				return
+			}
+			testassert.NoErr(t, err, "unrelated card blocked the expansion")
+			testassert.DeepEq(t, membership.Groups[membershipTargetGroup], []string{"20260920-member-one-task", "20260920-member-two-task"}, "members changed under narrowing")
+		})
+	}
+}

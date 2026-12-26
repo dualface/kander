@@ -1,0 +1,280 @@
+package server_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/statemachine/serverrequest"
+	"github.com/dualface/kander/v2/internal/testassert"
+)
+
+type requestProbe struct {
+	t    *testing.T
+	f    *fixture
+	p    *client.Project
+	task string
+}
+
+func (r requestProbe) revision(id string) uint64 {
+	r.t.Helper()
+	requests, err := r.p.Requests(r.t.Context(), r.task)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, request := range requests {
+		if request.ID == id {
+			return request.Revision
+		}
+	}
+	return 0
+}
+
+func (r requestProbe) state(id string, gen, card, rev uint64) (serverrequest.State, serverrequest.Params) {
+	r.t.Helper()
+	st, params, err := r.f.srv.RequestState(r.p.ID(), r.task, id, server.NewRequestFrame(gen, card, rev))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return st, params
+}
+
+func (r requestProbe) refines(id string, gen, card uint64, e serverrequest.Event, code string, fn func() error) {
+	r.t.Helper()
+	rev := r.revision(id)
+	before, params := r.state(id, gen, card, rev)
+	err := fn()
+	after, _ := r.state(id, gen, card, rev)
+	want, ok := serverrequest.Step(before, e, params)
+	switch {
+	case ok != (code == ""):
+		r.t.Fatalf("kernel acceptance of %T on %+v: %v, want %v", e, before, ok, code == "")
+	case code == "" && err != nil:
+		r.t.Fatalf("%T: %v", e, err)
+	case code == "" && after != want:
+		r.t.Fatalf("%T: projection %+v, kernel %+v", e, after, want)
+	case code != "" && !api.IsCode(err, code):
+		r.t.Fatalf("%T on %+v: error %v, want %s", e, before, err, code)
+	case code != "" && after != before:
+		r.t.Fatalf("refused %T changed the projection: %+v -> %+v", e, before, after)
+	}
+}
+
+func (r requestProbe) returns(id string, gen, card uint64, e serverrequest.Event, fn func() (api.CollabRequest, error)) {
+	r.t.Helper()
+	rev := r.revision(id)
+	before, params := r.state(id, gen, card, rev)
+	got, err := fn()
+	after, _ := r.state(id, gen, card, rev)
+	want, ok := serverrequest.Step(before, e, params)
+	if err != nil || !ok || got.ID != id || after != want || after != before {
+		r.t.Fatalf("%T on %+v: accepted %v, returned %q, after %+v, error %v", e, before, ok, got.ID, after, err)
+	}
+}
+
+type kernelFixture struct {
+	f              *fixture
+	holder, sender *client.Project
+	grant          api.ClaimGrant
+	proof          client.Claim
+	task           string
+	probe          requestProbe
+}
+
+func newKernelFixture(t *testing.T, slug string) *kernelFixture {
+	return newKernelFixtureWith(t, slug, nil)
+}
+
+func newKernelFixtureWith(t *testing.T, slug string, start *api.StartInput) *kernelFixture {
+	t.Helper()
+	f := newFixture(t)
+	k := &kernelFixture{f: f, holder: f.project("host-a"), sender: f.project("host-b")}
+	card := todoTask(t, k.holder, slug)
+	var err error
+	if k.grant, err = k.holder.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-host-a", Owner: "claude", Start: start}); err != nil {
+		t.Fatal(err)
+	}
+	k.proof = client.Claim{Token: k.grant.Token, Generation: k.grant.Claim.Generation}
+	k.task = card.TaskID
+	k.probe = requestProbe{t: t, f: f, p: k.holder, task: k.task}
+	return k
+}
+
+func (k *kernelFixture) create(t *testing.T, key string, input api.NewCollabRequest) api.CollabRequest {
+	t.Helper()
+	request, err := k.sender.CreateRequest(t.Context(), key, k.task, input)
+	testassert.NoErr(t, err)
+
+	return request
+}
+
+func (k *kernelFixture) answer(key, id string, answer api.CollabAnswer) (api.CollabRequest, error) {
+	return k.holder.AnswerRequest(k.f.t.Context(), key, k.task, id, answer, k.proof)
+}
+
+func TestRequestCreationRefinesTheKernel(t *testing.T) {
+	t.Parallel()
+	k := newKernelFixture(t, "request-kernel-create")
+	gen := k.grant.Claim.Generation
+	claimed := serverrequest.Create{Held: true, Standing: true, Target: 1}
+
+	plain := api.CollaborationRequestID("plain")
+	k.probe.refines(plain, gen, 0, claimed, "", func() error {
+		_, err := k.sender.CreateRequest(t.Context(), "plain", k.task, api.NewCollabRequest{Kind: api.RequestReview, Message: "fix", TargetGeneration: gen})
+		return err
+	})
+	wrong := claimed
+	wrong.Standing, wrong.Target = false, 2
+	k.probe.refines(api.CollaborationRequestID("other-generation"), gen, 0, wrong, api.CodeLeaseInvalid, func() error {
+		_, err := k.sender.CreateRequest(t.Context(), "other-generation", k.task, api.NewCollabRequest{Kind: api.RequestReview, Message: "fix", TargetGeneration: gen + 1})
+		return err
+	})
+
+	idle := todoTask(t, k.holder, "request-kernel-idle")
+	idleProbe := requestProbe{t: t, f: k.f, p: k.holder, task: idle.TaskID}
+	idleProbe.refines(api.CollaborationRequestID("idle"), 0, 0, serverrequest.Create{Target: 2}, api.CodeClaimRequired, func() error {
+		_, err := k.sender.CreateRequest(t.Context(), "idle", idle.TaskID, api.NewCollabRequest{Kind: api.RequestReview, Message: "fix", TargetGeneration: 1})
+		return err
+	})
+
+	k.f.clock.advance(91 * time.Second)
+	k.probe.refines(api.CollaborationRequestID("other"), gen, 0, serverrequest.Create{Held: true, Target: 2}, api.CodeLeaseInvalid, func() error {
+		_, err := k.sender.CreateRequest(t.Context(), "other", k.task, api.NewCollabRequest{Kind: api.RequestReview, Message: "fix", TargetGeneration: gen + 1})
+		return err
+	})
+	k.probe.refines(api.CollaborationRequestID("lapsed"), gen, 0, serverrequest.Create{Held: true, Standing: true, Target: 1}, "", func() error {
+		_, err := k.sender.CreateRequest(t.Context(), "lapsed", k.task, api.NewCollabRequest{Kind: api.RequestReview, Message: "fix", TargetGeneration: gen})
+		return err
+	})
+	if requests, err := k.holder.Requests(t.Context(), k.task); err != nil || len(requests) != 2 {
+		t.Fatalf("lapsed creation was not kept beside the earlier requests: %+v %v", requests, err)
+	}
+}
+
+func TestRequestAnswersRefineTheKernel(t *testing.T) {
+	t.Parallel()
+	k := newKernelFixture(t, "request-kernel-answer")
+	gen := k.grant.Claim.Generation
+	first := k.create(t, "first", api.NewCollabRequest{Kind: api.RequestReview, Message: "fix the failing case", TargetGeneration: gen})
+	id := first.ID
+	holder := serverrequest.Answer{Holder: true, Cgen: 1, Ans: serverrequest.StatusAccepted, SameNote: false, Window: true}
+	on := func(id, key string, status, note string, expected uint64) func() error {
+		return func() error {
+			_, err := k.answer(key, id, api.CollabAnswer{Status: status, Note: note, ExpectedRevision: expected})
+			return err
+		}
+	}
+	answer := func(key string, status, note string, expected uint64) func() error {
+		return on(id, key, status, note, expected)
+	}
+
+	stale := holder
+	stale.Ans, stale.Expected = serverrequest.StatusDone, 2
+	k.probe.refines(id, gen, 0, stale, api.CodeRevisionConflict, answer("stale", api.RequestDone, "", 7))
+	accepted := holder
+	accepted.Expected = 1
+	k.probe.refines(id, gen, 0, accepted, "", answer("accept", api.RequestAccepted, "first", first.Revision))
+	repeated := serverrequest.AnswerSame{Holder: true, Cgen: 1, Ans: serverrequest.StatusAccepted, SameNote: true, Window: true}
+	k.probe.returns(id, gen, 0, repeated, func() (api.CollabRequest, error) {
+		return k.answer("repeat", id, api.CollabAnswer{Status: api.RequestAccepted, Note: "first"})
+	})
+	renote := holder
+	k.probe.refines(id, gen, 0, renote, "", answer("renote", api.RequestAccepted, "second", 0))
+	done := holder
+	done.Ans = serverrequest.StatusDone
+	k.probe.refines(id, gen, 0, done, "", answer("done", api.RequestDone, "done", 0))
+
+	reopen := holder
+	reopen.Ans, reopen.SameNote = serverrequest.StatusRejected, true
+	k.probe.refines(id, gen, 0, reopen, api.CodeRevisionConflict, answer("reject", api.RequestRejected, "done", 0))
+	again := done
+	again.SameNote = true
+	k.probe.returns(id, gen, 0, serverrequest.AnswerSame(again), func() (api.CollabRequest, error) {
+		return k.answer("repeat-done", id, api.CollabAnswer{Status: api.RequestDone, Note: "done"})
+	})
+	rename := done
+	k.probe.refines(id, gen, 0, rename, api.CodeRevisionConflict, answer("rename", api.RequestDone, "other note", 0))
+
+	intruder := holder
+	intruder.Holder = false
+	fresh := k.create(t, "intruder", api.NewCollabRequest{Kind: api.RequestReview, Message: "not for strangers", TargetGeneration: gen})
+	k.probe.refines(fresh.ID, gen, 0, intruder, api.CodeHeldByOther, func() error {
+		_, err := k.holder.AnswerRequest(t.Context(), "forged", k.task, fresh.ID, api.CollabAnswer{Status: api.RequestAccepted}, client.Claim{Token: "forged", Generation: gen})
+		return err
+	})
+
+	for i, rev := range []uint64{1 << 31, 1 << 40, ^uint64(0) - 1} {
+		big := api.CollabRequest{Revision: rev, ID: "req-big-" + string(rune('a'+i)), TaskID: k.task, Kind: api.RequestReview, Message: "big", FromClient: "host-b", TargetGeneration: gen, Status: api.RequestOpen, CreatedAt: k.f.clock.now(), UpdatedAt: k.f.clock.now()}
+		testassert.NoErr(t, k.f.srv.SeedRequest(k.holder.ID(), big))
+
+		expected := serverrequest.Answer{Holder: true, Cgen: 1, Ans: serverrequest.StatusDone, Expected: 1, Window: true}
+		k.probe.refines(big.ID, gen, 0, expected, "", on(big.ID, "answer-"+big.ID, api.RequestDone, "", rev))
+		wrong := expected
+		wrong.Expected = 2
+		k.probe.refines(big.ID, gen, 0, wrong, api.CodeRevisionConflict, on(big.ID, "wrong-"+big.ID, api.RequestRejected, "", rev-1))
+	}
+
+	old := api.CollabRequest{Revision: 1, ID: "req-old-generation", TaskID: k.task, Kind: api.RequestReview, Message: "old", FromClient: "host-b", TargetGeneration: 0, Status: api.RequestOpen, CreatedAt: k.f.clock.now(), UpdatedAt: k.f.clock.now()}
+	testassert.NoErr(t, k.f.srv.SeedRequest(k.holder.ID(), old))
+
+	k.probe.refines(old.ID, gen, 0, holder, api.CodeLeaseInvalid, func() error {
+		_, err := k.answer("old-generation", old.ID, api.CollabAnswer{Status: api.RequestAccepted})
+		return err
+	})
+}
+
+func TestHandoffSupersedesRequestsThroughTheKernel(t *testing.T) {
+	t.Parallel()
+	k := newKernelFixture(t, "request-kernel-handoff")
+	gen := k.grant.Claim.Generation
+	open := k.create(t, "open", api.NewCollabRequest{Kind: api.RequestReview, Message: "open one", TargetGeneration: gen})
+	accepted := k.create(t, "accepted", api.NewCollabRequest{Kind: api.RequestNote, Message: "accepted one", TargetGeneration: gen})
+	settled := k.create(t, "settled", api.NewCollabRequest{Kind: api.RequestReview, Message: "settled one", TargetGeneration: gen})
+	for id, status := range map[string]string{accepted.ID: api.RequestAccepted, settled.ID: api.RequestRejected} {
+		testassert.NoErr(t, testassert.ErrOf(k.answer("answer-"+id, id, api.CollabAnswer{Status: status})))
+	}
+	next := gen + 1
+	type frozen struct {
+		id     string
+		rev    uint64
+		state  serverrequest.State
+		params serverrequest.Params
+	}
+	var before []frozen
+	for _, id := range []string{open.ID, accepted.ID, settled.ID} {
+		rev := k.probe.revision(id)
+		state, params := k.probe.state(id, next, 0, rev)
+		before = append(before, frozen{id, rev, state, params})
+	}
+	k.f.clock.advance(91 * time.Second)
+	successor, err := k.sender.Takeover(t.Context(), "", k.task, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "successor", Owner: "codex", Decision: "test explicit handoff", ExpectedGeneration: gen})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, successor.Claim.Generation, next, "successor generation %d, want %d", successor.Claim.Generation, next)
+
+	for i, want := range []bool{true, true, false} {
+		b := before[i]
+		after, _ := k.probe.state(b.id, next, 0, b.rev)
+		stepped, ok := serverrequest.Step(b.state, serverrequest.Supersede{Ngen: 1}, b.params)
+		switch {
+		case ok != want:
+			t.Fatalf("request %d: kernel accepted the handoff %v, want %v", i, ok, want)
+		case after != stepped:
+			t.Fatalf("request %d: projection %+v, kernel %+v", i, after, stepped)
+		}
+	}
+
+	successorProof := client.Claim{Token: successor.Token, Generation: next}
+	successorAnswer := serverrequest.Answer{Holder: true, Cgen: 1, Ans: serverrequest.StatusAccepted}
+	for _, id := range []string{open.ID, accepted.ID} {
+		k.probe.refines(id, next, 0, successorAnswer, api.CodeLeaseInvalid, func() error {
+			_, err := k.holder.AnswerRequest(t.Context(), "late-"+id, k.task, id, api.CollabAnswer{Status: api.RequestAccepted}, successorProof)
+			return err
+		})
+	}
+	k.probe.refines(settled.ID, next, 0, successorAnswer, api.CodeLeaseInvalid, func() error {
+		_, err := k.holder.AnswerRequest(t.Context(), "late-settled", k.task, settled.ID, api.CollabAnswer{Status: api.RequestAccepted}, successorProof)
+		return err
+	})
+}

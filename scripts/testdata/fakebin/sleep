@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'sleep %s\n' "$*" >>"$FAKE_LOG"
+if [ -d "$FAKE_STATE/after-sleep" ]; then
+	cp "$FAKE_STATE/after-sleep/"* "$FAKE_STATE/"
+fi

@@ -9,50 +9,44 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
-func TestParseOptionsErrors(t *testing.T) {
+func TestOptionValidation(t *testing.T) {
 	setupCheckLang(t)
-	_, err := parseOptions(checkDelivery, nil)
-	if err == nil || err.Code != errCodeUsage {
-		t.Fatalf("missing base: %+v", err)
+	for _, test := range []struct {
+		mode string
+		opt  options
+		want bool
+	}{
+		{checkDelivery, options{commit: "HEAD"}, false},
+		{checkDelivery, options{base: " ", commit: "HEAD"}, false},
+		{checkDelivery, options{base: "HEAD", commit: " "}, false},
+		{checkDelivery, options{base: "HEAD", commit: "HEAD"}, true},
+		{checkOverlap, options{head: "HEAD"}, false},
+		{checkOverlap, options{source: "HEAD", head: ""}, false},
+		{checkOverlap, options{source: "HEAD", head: "HEAD"}, true},
+	} {
+		err := test.opt.validate(test.mode)
+		if (err == nil) != test.want || err != nil && err.Code != errCodeUsage {
+			t.Fatalf("%s %+v: %+v", test.mode, test.opt, err)
+		}
 	}
-	_, err = parseOptions(checkDelivery, []string{"--base"})
-	if err == nil || err.Code != errCodeUsage {
-		t.Fatalf("missing value: %+v", err)
-	}
-	_, err = parseOptions(checkDelivery, []string{"--source", "HEAD"})
-	if err == nil || !strings.Contains(err.Message, "--source") {
-		t.Fatalf("unknown for delivery: %+v", err)
-	}
-	_, err = parseOptions(checkOverlap, []string{"--json", "--json", "--source", "HEAD"})
-	if err == nil || err.Code != errCodeUsage {
-		t.Fatalf("duplicate json: %+v", err)
-	}
-	opt, err := parseOptions(checkDelivery, []string{"--json", "--base", "--all"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if opt.base != "--all" || !opt.json {
-		t.Fatalf("option-looking ref: %+v", opt)
-	}
-	opt, err = parseOptions(checkDelivery, []string{"--base", "--json"})
-	if err == nil || err.Code != errCodeUsage || !opt.json {
-		t.Fatalf("reserved value with json: opt=%+v err=%+v", opt, err)
-	}
-	opt, err = parseOptions(checkDelivery, []string{"--unknown", "--json"})
-	if err == nil || err.Code != errCodeUsage || !opt.json {
-		t.Fatalf("unknown option with trailing json: opt=%+v err=%+v", opt, err)
-	}
-	opt, err = parseOptions(checkDelivery, []string{"--base", "--commit=HEAD", "--json"})
-	if err == nil || err.Code != errCodeUsage || !opt.json {
-		t.Fatalf("equals reserved value with json: opt=%+v err=%+v", opt, err)
-	}
-	opt, err = parseOptions(checkDelivery, []string{"--base", "HEAD", "--json=false"})
-	if err == nil || err.Code != errCodeUsage || !opt.json || !strings.Contains(err.Message, "does not take a value") {
-		t.Fatalf("valued json: opt=%+v err=%+v", opt, err)
+}
+
+func TestArgumentErrorsExitUsage(t *testing.T) {
+	setupCheckLang(t)
+	for _, args := range [][]string{
+		{"delivery", "--base"},
+		{"delivery", "--source", "HEAD"},
+		{"delivery", "--base", "HEAD", "--base", "HEAD"},
+		{"delivery", "--base", "HEAD", "extra"},
+	} {
+		code, out, errb := captureRun(t, args)
+		if code != exitUsage || out != "" || !strings.Contains(errb, "kander check delivery") {
+			t.Fatalf("%v code=%d stdout=%q stderr=%q", args, code, out, errb)
+		}
 	}
 }
 
@@ -288,34 +282,15 @@ func TestDeliveryInvalidRefAndNotAncestor(t *testing.T) {
 	second := git(t, dir, "rev-parse", "HEAD")
 	t.Chdir(dir)
 	code, out, errb := captureRun(t, []string{"delivery", "--base", "--upload-pack=evil", "--json"})
-	if code != exitExec {
-		t.Fatalf("inject code=%d stderr=%s stdout=%s", code, errb, out)
-	}
-	if errb != "" {
-		t.Fatalf("json stderr=%q", errb)
-	}
-	var result DeliveryResult
-	mustDeliveryJSON(t, out, &result)
-	if result.Status != statusError || result.Error == nil || result.Error.Code != errCodeInvalidRef {
-		t.Fatalf("%+v", result)
-	}
+	requireCheckError(t, code, out, errb, exitExec, "check_invalid_ref")
 	absoluteRef := filepath.Join(dir, "private", "missing-ref")
 	code, out, errb = captureRun(t, []string{"delivery", "--base", absoluteRef, "--json"})
-	if code != exitExec || errb != "" {
-		t.Fatalf("absolute ref code=%d stderr=%s stdout=%s", code, errb, out)
-	}
-	mustDeliveryJSON(t, out, &result)
-	if result.Error == nil || result.Error.Code != errCodeInvalidRef || strings.Contains(out, absoluteRef) {
-		t.Fatalf("absolute ref leaked: %+v output=%s", result, out)
+	requireCheckError(t, code, out, errb, exitExec, "check_invalid_ref")
+	if strings.Contains(errb, absoluteRef) {
+		t.Fatalf("absolute ref leaked: %s", errb)
 	}
 	code, out, errb = captureRun(t, []string{"delivery", "--base", second, "--commit", first, "--json"})
-	if code != exitExec {
-		t.Fatalf("ancestor code=%d stderr=%s stdout=%s", code, errb, out)
-	}
-	mustDeliveryJSON(t, out, &result)
-	if result.Error == nil || result.Error.Code != errCodeNotAncestor {
-		t.Fatalf("%+v", result)
-	}
+	requireCheckError(t, code, out, errb, exitExec, "check_not_ancestor")
 }
 
 func TestDeliveryHumanEscapesControls(t *testing.T) {
@@ -354,7 +329,7 @@ func TestDeliveryHumanEscapesControls(t *testing.T) {
 
 func TestUsageHumanEscapesControls(t *testing.T) {
 	setupCheckLang(t)
-	argument := "bad" + string(rune(0x1b)) + "[31m\ninjected" + string(rune(0x9b))
+	argument := "--bad" + string(rune(0x1b)) + "[31m\ninjected" + string(rune(0x9b))
 	code, out, errb := captureRun(t, []string{"delivery", argument})
 	if code != exitUsage || out != "" {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errb)
@@ -499,58 +474,32 @@ func TestUsageJSON(t *testing.T) {
 	setupCheckLang(t)
 	cases := [][]string{
 		{"delivery", "--json"},
-		{"delivery", "--unknown", "--json"},
-		{"delivery", "--base", "--json"},
-		{"delivery", "--base", "--commit=HEAD", "--json"},
-		{"delivery", "--base", "HEAD", "--json=garbage"},
+		{"delivery", "--base", " ", "--json"},
 	}
 	for _, args := range cases {
 		code, out, errb := captureRun(t, args)
-		if code != exitUsage {
-			t.Fatalf("%v code=%d stderr=%s stdout=%s", args, code, errb, out)
-		}
-		if errb != "" {
-			t.Fatalf("%v stderr=%q", args, errb)
-		}
-		var result DeliveryResult
-		mustDeliveryJSON(t, out, &result)
-		if result.Status != statusError || result.Error == nil || result.Error.Code != errCodeUsage {
-			t.Fatalf("%v %+v", args, result)
-		}
+		requireCheckError(t, code, out, errb, exitUsage, "usage")
 	}
 }
 
-func TestHelpAndLegacyUnknownStayCompatible(t *testing.T) {
-	setupCheckLang(t)
-	code, out, errb := captureRun(t, []string{"--help"})
-	if code != 0 || !strings.Contains(out, "kander check delivery") {
-		t.Fatalf("help code=%d out=%s err=%s", code, out, errb)
+// requireCheckError checks the failure of an analysis that could not finish with --json: the
+// exit status, nothing on stdout, and one error object with the code on stderr.
+func requireCheckError(t *testing.T, code int, out, errb string, status int, want string) {
+	t.Helper()
+	if code != status || out != "" {
+		t.Fatalf("code=%d (want %d) stdout=%q stderr=%s", code, status, out, errb)
 	}
-	t.Setenv(board.EnvBoardDir, filepath.Join(t.TempDir(), "missing-board"))
-	// Without a config the delegate stops at "config does not exist" before it
-	// ever reaches the board, so write one the runner can load.
-	// macOS puts TempDir under a /var symlink, which config.Save rejects.
-	configDir, symErr := filepath.EvalSymlinks(t.TempDir())
-	if symErr != nil {
-		t.Fatal(symErr)
+	var object struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
-	t.Setenv(config.EnvConfig, filepath.Join(configDir, "config.json"))
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
+	if !strings.HasSuffix(errb, "\n") || strings.Count(errb, "\n") != 1 || json.Unmarshal([]byte(errb), &object) != nil {
+		t.Fatalf("stderr is not one error object: %q", errb)
 	}
-	t.Chdir(t.TempDir())
-	code, out, errb = captureRun(t, []string{"not-a-delivery-mode"})
-	if code == 0 {
-		t.Fatalf("legacy unknown should delegate, code=0 out=%s err=%s", out, errb)
-	}
-	combined := out + errb
-	if strings.Contains(combined, "kander check delivery") || strings.Contains(combined, `"check":"delivery"`) {
-		t.Fatalf("unknown mode must not use delivery usage: %q", combined)
-	}
-	if !strings.Contains(errb, "kander:") {
-		t.Fatalf("expected liveness/board error, got %q", errb)
+	if object.Error.Code != want || object.Error.Message == "" {
+		t.Fatalf("error=%+v, want code %q", object.Error, want)
 	}
 }
 
@@ -593,14 +542,7 @@ func TestNotRepositoryJSON(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	code, out, errb := captureRun(t, []string{"delivery", "--base", "HEAD", "--json"})
-	if code != exitExec {
-		t.Fatalf("code=%d stderr=%s stdout=%s", code, errb, out)
-	}
-	var result DeliveryResult
-	mustDeliveryJSON(t, out, &result)
-	if result.Error == nil || result.Error.Code != errCodeNotRepository {
-		t.Fatalf("%+v", result)
-	}
+	requireCheckError(t, code, out, errb, exitExec, "check_not_repository")
 }
 
 // Usage text comes from the English command contract in every locale.

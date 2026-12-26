@@ -3,10 +3,9 @@ package tui
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	tea "github.com/charmbracelet/bubbletea"
-
-	"github.com/dualface/kander/internal/board"
 )
 
 type boardReadResult struct {
@@ -34,18 +33,6 @@ func (a *App) invalidateBoardReads() {
 	a.boardInFlightSeq = 0
 }
 
-func (a *App) invalidateSummaries(ids ...string) {
-	if a.summaries != nil {
-		a.summaries.Invalidate(ids...)
-	}
-}
-
-func (a *App) syncSummaryStrongInterval() {
-	if a.summaries != nil {
-		a.summaries.SetStrongEvery(board.StrongInterval(a.RefreshSecs))
-	}
-}
-
 func (a *App) invalidateDetailReads() {
 	if a.detailReadCancel != nil {
 		a.detailReadCancel()
@@ -63,9 +50,10 @@ func (a *App) cancelOwnedReads() {
 	a.detailReadSeq++
 }
 
-// requestBoardRefresh schedules a board snapshot. fresh=true coalesces onto an
-// in-flight read so the later result is used; periodic ticks do not.
 func (a *App) requestBoardRefresh(fresh bool) {
+	if a.GetBoard == nil && a.GetBoardCtx == nil {
+		return
+	}
 	if a.writeBlocksBoardRead() {
 		if fresh {
 			a.boardReadQueued = true
@@ -103,6 +91,9 @@ func (a *App) takeQueuedReads() tea.Cmd {
 	if cmd := a.takeDetailRead(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
+	if cmd := a.takeOverviewRead(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	if cmd := a.takeAgentStatus(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -118,6 +109,10 @@ func (a *App) takeQueuedReads() tea.Cmd {
 
 func (a *App) takeBoardRead() tea.Cmd {
 	if a.writeBlocksBoardRead() || a.boardInFlightSeq != 0 || !a.boardReadQueued {
+		return nil
+	}
+	if a.GetBoard == nil && a.GetBoardCtx == nil {
+		a.boardReadQueued = false
 		return nil
 	}
 	a.boardReadQueued = false
@@ -184,6 +179,7 @@ func (a *App) applyBoardRead(result boardReadResult) {
 }
 
 func (a *App) applyBoardPayload(payload BoardPayload, err error) bool {
+	a.boardEventsSnapshot(payload, err)
 	previous := a.Model.RefreshError
 	a.LastRefresh = a.Now()
 	if err != nil {
@@ -221,14 +217,20 @@ func (a *App) applyDetailTask(next Task, err error) bool {
 		return a.Model.DetailError != previous
 	}
 	a.Model.DetailError = ""
+	if next.Kind == "" && a.Detail != nil && a.Detail.TaskID == next.TaskID {
+		next.Kind = a.Detail.Kind
+	}
 	changed := a.Detail == nil ||
 		a.Detail.Document != next.Document ||
+		a.Detail.HandoffReport != next.HandoffReport || !reflect.DeepEqual(a.Detail.Flow, next.Flow) ||
 		a.Detail.Title != next.Title ||
 		a.Detail.Time != next.Time ||
 		a.Detail.State != next.State ||
-		a.Detail.Assignee != next.Assignee ||
+		a.Detail.Owner != next.Owner ||
 		a.Detail.Kind != next.Kind ||
-		a.Detail.TaskGroup != next.TaskGroup ||
+		a.Detail.Difficulty != next.Difficulty ||
+		a.Detail.Risk != next.Risk ||
+		a.Detail.Scale != next.Scale ||
 		a.Detail.Type != next.Type
 	a.Detail = &next
 	a.showJournalWarnings(next.Warnings)

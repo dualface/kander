@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dualface/kander/internal/issue"
-	"github.com/dualface/kander/internal/launch"
+	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/launch"
 )
 
 // takeoverState confirms investigation or completed-result reconciliation.
@@ -37,9 +37,6 @@ func (a *App) issuesTakeover() {
 	repository := a.issuesRepository()
 	if number <= 0 || repository == nil {
 		a.issuesSetNotice(a.Context.IssuesNoTarget)
-		return
-	}
-	if a.offerBoardInit(boardInitTakeover) {
 		return
 	}
 	if card, ok := a.issuesLocalCard(number); ok {

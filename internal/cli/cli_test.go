@@ -3,11 +3,13 @@ package cli
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/version"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/version"
 )
 
 func resetLang(t *testing.T) {
@@ -19,34 +21,67 @@ func resetLang(t *testing.T) {
 	t.Setenv("LANG", "")
 	config.ApplyLanguageArgument(nil)
 	config.BindConfigLanguage(nil)
+	isolateCLIConfig(t)
+}
+
+func isolateCLIConfig(t *testing.T) {
+	t.Helper()
+	if os.Getenv(config.EnvConfig) == "" {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
+	}
+	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 }
 
 func captureRun(t *testing.T, args []string) (int, string, string) {
 	t.Helper()
+	isolateCLIConfig(t)
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		t.Fatal(err)
 	}
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = stdoutW, stderrW
-	code := Run(args)
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	os.Stdout, os.Stderr = oldOut, oldErr
-	out, err := io.ReadAll(stdoutR)
-	if err != nil {
-		t.Fatal(err)
+
+	var (
+		out, errb       []byte
+		outErr, errbErr error
+		wg              sync.WaitGroup
+	)
+	wg.Go(func() {
+		out, outErr = io.ReadAll(stdoutR)
+	})
+	wg.Go(func() {
+		errb, errbErr = io.ReadAll(stderrR)
+	})
+
+	var code int
+	func() {
+		defer func() {
+			os.Stdout, os.Stderr = oldOut, oldErr
+			_ = stdoutW.Close()
+			_ = stderrW.Close()
+			wg.Wait()
+			_ = stdoutR.Close()
+			_ = stderrR.Close()
+		}()
+		code = Run(args)
+	}()
+
+	if outErr != nil {
+		t.Fatal(outErr)
 	}
-	errb, err := io.ReadAll(stderrR)
-	if err != nil {
-		t.Fatal(err)
+	if errbErr != nil {
+		t.Fatal(errbErr)
 	}
-	_ = stdoutR.Close()
-	_ = stderrR.Close()
 	return code, string(out), string(errb)
 }
 
@@ -57,12 +92,11 @@ func TestHelpListsAllCommandsAndLang(t *testing.T) {
 		t.Fatalf("code=%d err=%s", code, err)
 	}
 	required := []string{
-		"doctor", "config", "review", "init",
+		"doctor", "config", "init",
 		"version",
 		"install",
 		"issue",
-		"list / ls", "show", "new", "move", "pick", "start", "orchestrate", "resume",
-		"notify", "dismiss", "check", "subscribe",
+		"show", "new", "move", "pick", "request",
 		"--lang {cn,en,ja}",
 	}
 	for _, item := range required {
@@ -70,45 +104,33 @@ func TestHelpListsAllCommandsAndLang(t *testing.T) {
 			t.Fatalf("help missing %q\n%s", item, out)
 		}
 	}
+	if strings.Contains(out, "worker") {
+		t.Fatalf("help lists the internal worker command\n%s", out)
+	}
+	if strings.Contains(out, "kander service run") {
+		t.Fatalf("help lists the internal service run command\n%s", out)
+	}
+	code, svcHelp, svcErr := captureRun(t, []string{"kander", "service", "--help"})
+	if code != 0 || !onlyFallbackHint(svcErr) {
+		t.Fatalf("service --help code=%d err=%q", code, svcErr)
+	}
+	if strings.Contains(svcHelp, "kander service run") {
+		t.Fatalf("service help lists internal service run command\n%s", svcHelp)
+	}
 }
 
-func TestHelpEnglish(t *testing.T) {
+func TestHelpIgnoresLang(t *testing.T) {
 	resetLang(t)
-	code, out, err := captureRun(t, []string{"kander", "--lang", "en", "--help"})
-	if code != 0 {
-		t.Fatalf("code=%d err=%s", code, err)
+	var outputs []string
+	for _, language := range []string{"cn", "en", "ja"} {
+		code, out, err := captureRun(t, []string{"kander", "--lang", language, "--help"})
+		if code != 0 || err != "" || !strings.HasPrefix(out, "Kander: a kanban board for coding agents.\n") {
+			t.Fatalf("--lang %s: code=%d stdout=%q stderr=%q", language, code, out, err)
+		}
+		outputs = append(outputs, out)
 	}
-	if !strings.Contains(out, "usage: kander") {
-		t.Fatalf("expected english help: %s", out)
-	}
-}
-
-func TestUnimplementedCommands(t *testing.T) {
-	resetLang(t)
-	implemented := map[string]struct{}{
-		"init": {}, "list": {}, "ls": {}, "show": {},
-		"new": {}, "move": {}, "pick": {},
-		"guard-write": {}, "update": {}, "dispatch": {},
-		"doctor": {}, "config": {},
-		"version": {}, "install": {}, "uninstall": {}, "issue": {}, "terminal": {},
-	}
-	names := append([]string{"ls"}, commandNames...)
-	for _, name := range names {
-		if _, ok := implemented[name]; ok {
-			continue
-		}
-		code, _, err := captureRun(t, []string{"kander", name})
-		if code == 0 {
-			t.Fatalf("%s exited 0", name)
-		}
-		canonical := name
-		if name == "ls" {
-			canonical = "list"
-		}
-		want := "子命令尚未实现: " + canonical
-		if !strings.Contains(err, want) {
-			t.Fatalf("%s stderr=%q want %q", name, err, want)
-		}
+	if outputs[0] != outputs[1] || outputs[1] != outputs[2] {
+		t.Fatal("the top-level help differs between languages")
 	}
 }
 
@@ -130,17 +152,6 @@ func TestVersionCommand(t *testing.T) {
 	code, _, err = captureRun(t, []string{"kander", "version", "extra"})
 	if code != 2 || !strings.Contains(err, "kander version") {
 		t.Fatalf("code=%d stderr=%q", code, err)
-	}
-}
-
-func TestUnimplementedEnglish(t *testing.T) {
-	resetLang(t)
-	code, _, err := captureRun(t, []string{"kander", "--lang=en", "start"})
-	if code == 0 {
-		t.Fatal("expected non-zero")
-	}
-	if !strings.Contains(err, "subcommand is not implemented: start") {
-		t.Fatalf("stderr=%q", err)
 	}
 }
 
@@ -180,7 +191,7 @@ func TestInstallRejectsNonInteractiveFlags(t *testing.T) {
 		}
 	}
 	code, out, err := captureRun(t, []string{"kander", "install", "--help"})
-	if code != 0 || !strings.Contains(out, "kander install") || err != "" {
+	if code != 0 || !strings.Contains(out, "kander install") || !onlyFallbackHint(err) {
 		t.Fatalf("help code=%d out=%q err=%q", code, out, err)
 	}
 }
@@ -190,11 +201,8 @@ func TestDefaultRunner(t *testing.T) {
 	old := DefaultRunner
 	t.Cleanup(func() { DefaultRunner = old })
 	called := false
-	DefaultRunner = func(args []string) int {
+	DefaultRunner = func() int {
 		called = true
-		if len(args) != 0 {
-			t.Fatalf("args=%v", args)
-		}
 		return 7
 	}
 	if code := Run([]string{"kander"}); code != 7 || !called {
@@ -209,7 +217,7 @@ func TestUninstallCommandRegistered(t *testing.T) {
 		t.Fatalf("code=%d out=%q err=%q", code, out, diagnostic)
 	}
 	code, out, _ = captureRun(t, []string{"kander", "--lang", "en", "help"})
-	if code != 0 || !strings.Contains(out, "  uninstall\n") {
+	if code != 0 || !strings.Contains(out, "  uninstall ") {
 		t.Fatalf("help does not list uninstall: code=%d out=%q", code, out)
 	}
 }
@@ -224,8 +232,29 @@ func TestTerminalCommandRegistered(t *testing.T) {
 	}
 }
 
-// onlyFallbackHint accepts an empty stderr, or the once-per-file hint that the installed
-// contract is missing (printed on a machine whose rules root predates snippets/commands).
+func TestCaptureRunLargeOutput(t *testing.T) {
+	resetLang(t)
+	old := DefaultRunner
+	t.Cleanup(func() { DefaultRunner = old })
+	wantOut := strings.Repeat("o", 64*1024+137)
+	wantErr := strings.Repeat("e", 64*1024+251)
+	DefaultRunner = func() int {
+		_, _ = os.Stdout.WriteString(wantOut)
+		_, _ = os.Stderr.WriteString(wantErr)
+		return 0
+	}
+	code, out, errb := captureRun(t, []string{"kander"})
+	if code != 0 {
+		t.Fatalf("code=%d, want 0", code)
+	}
+	if out != wantOut {
+		t.Fatalf("stdout len=%d, want %d", len(out), len(wantOut))
+	}
+	if errb != wantErr {
+		t.Fatalf("stderr len=%d, want %d", len(errb), len(wantErr))
+	}
+}
+
 func onlyFallbackHint(stderr string) bool {
 	return stderr == "" || strings.Contains(stderr, "kander doctor")
 }

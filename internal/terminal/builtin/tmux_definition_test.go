@@ -5,14 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"reflect"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/terminal"
-	"github.com/dualface/kander/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testtemp"
 )
 
 // recorder is a fake tmux: it records every argv and answers by a reply
@@ -48,9 +53,7 @@ func envOf(values map[string]string) func(string) string {
 
 func assertCalls(t *testing.T, got, want [][]string) {
 	t.Helper()
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("argv mismatch\n got=%q\nwant=%q", got, want)
-	}
+	testassert.DeepEq(t, got, want, "argv mismatch\n got=%q\nwant=%q", got, want)
 }
 
 // The argv below is copied from the Go tmux backend this definition replaced
@@ -197,15 +200,11 @@ func TestTmuxDefinitionArgvMatchesGoBackend(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{reply: tc.reply}
-			if err := tc.run(rec.conn()); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, tc.run(rec.conn()))
 			assertCalls(t, rec.calls, tc.want)
 		})
 	}
-	if got := backend.VersionArgs(); !reflect.DeepEqual(got, []string{"-V"}) {
-		t.Fatalf("version args=%q", got)
-	}
+	testassert.DeepEq(t, backend.VersionArgs(), []string{"-V"}, "version args")
 }
 
 // Codex drops an Enter that arrives right after typed text, so tmux waits
@@ -218,9 +217,7 @@ func TestTmuxDefinitionDeliverTextWaitsBeforeEnter(t *testing.T) {
 		times = append(times, time.Now())
 		return probe.Result{}
 	}}
-	if err := backend.DeliverText(context.Background(), rec.conn(), "%9", "hello"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, backend.DeliverText(context.Background(), rec.conn(), "%9", "hello"))
 	assertCalls(t, rec.calls, [][]string{{"send-keys", "-t", "%9", "-l", "hello"}, {"send-keys", "-t", "%9", "Enter"}})
 	if gap := times[1].Sub(times[0]); gap < 500*time.Millisecond {
 		t.Fatalf("Enter sent %s after the text, want at least 500ms", gap)
@@ -230,7 +227,7 @@ func TestTmuxDefinitionDeliverTextWaitsBeforeEnter(t *testing.T) {
 func TestMain(m *testing.M) {
 	terminaltest.Main()
 	terminaltest.ClearEnv()
-	os.Exit(m.Run())
+	os.Exit(testtemp.Run(m))
 }
 
 func prepareRequest(fake *terminaltest.Fake, project string, env map[string]string) terminal.PrepareRequest {
@@ -247,9 +244,7 @@ func TestTmuxDefinitionPrepareReadsCurrentSession(t *testing.T) {
 	inside := map[string]string{"TMUX": "/tmp/tmux,1,0", "TMUX_PANE": "%7"}
 	fake := terminaltest.New(t, terminaltest.Reply{Args: []string{"display-message"}, Stdout: "$42\n"})
 	target, err := backend.Prepare(prepareRequest(fake, "/p", inside))
-	if err != nil || target.Session != "$42" || target.Program != fake.Program {
-		t.Fatalf("target=%+v err=%v", target, err)
-	}
+	testassert.False(t, err != nil || target.Session != "$42" || target.Program != fake.Program, "target=%+v err=%v", target, err)
 	assertCalls(t, fake.Calls(t), [][]string{{"display-message", "-p", "-t", "%7", "#{session_id}"}})
 
 	fake.SetReplies(t, terminaltest.Reply{Args: []string{"display-message"}, Stdout: "not-a-session\n"})
@@ -286,9 +281,7 @@ func TestTmuxDefinitionProjectSessionCandidates(t *testing.T) {
 		terminaltest.Reply{Args: []string{"show-options", "-v", "-t", base + "-2", "@kander_project"}, Stdout: project + "\n"},
 	)
 	target, err := backend.Prepare(prepareRequest(fake, project, nil))
-	if err != nil || target.Session != base+"-2" || !target.SessionExists {
-		t.Fatalf("target=%+v err=%v", target, err)
-	}
+	testassert.False(t, err != nil || target.Session != base+"-2" || !target.SessionExists, "target=%+v err=%v", target, err)
 	assertCalls(t, fake.Calls(t), [][]string{
 		{"has-session", "-t", "=" + base},
 		{"show-options", "-v", "-t", base, "@kander_project"},
@@ -304,9 +297,7 @@ func TestTmuxDefinitionProjectSessionCandidates(t *testing.T) {
 		return probe.Result{}
 	}}
 	address, err := backend.CreateContainer(rec.conn(), target, project, "label")
-	if err != nil || address != (terminal.Address{Session: base + "-2", Container: "@3", Pane: "%3"}) {
-		t.Fatalf("address=%+v err=%v", address, err)
-	}
+	testassert.False(t, err != nil || address != (terminal.Address{Session: base + "-2", Container: "@3", Pane: "%3"}), "address=%+v err=%v", address, err)
 
 	fake.SetReplies(t,
 		terminaltest.Reply{Args: []string{"has-session"}},
@@ -321,9 +312,7 @@ func TestTmuxDefinitionProjectSessionCandidates(t *testing.T) {
 
 	fake.SetReplies(t, terminaltest.Reply{Args: []string{"has-session"}, Code: 1})
 	target, err = backend.Prepare(prepareRequest(fake, project, nil))
-	if err != nil || target.Session != base || target.SessionExists {
-		t.Fatalf("new session target=%+v err=%v", target, err)
-	}
+	testassert.False(t, err != nil || target.Session != base || target.SessionExists, "new session target=%+v err=%v", target, err)
 }
 
 func TestTmuxDefinitionProjectSessionCreateAndRetry(t *testing.T) {
@@ -337,9 +326,7 @@ func TestTmuxDefinitionProjectSessionCreateAndRetry(t *testing.T) {
 		return probe.Result{}
 	}}
 	address, err := backend.CreateContainer(rec.conn(), target, "/work/demo", "label")
-	if err != nil || address.Container != "@1" || address.Pane != "%1" {
-		t.Fatalf("address=%+v err=%v", address, err)
-	}
+	testassert.False(t, err != nil || address.Container != "@1" || address.Pane != "%1", "address=%+v err=%v", address, err)
 	assertCalls(t, rec.calls, [][]string{
 		{"new-session", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-s", "kb-demo", "-c", "/work/demo", "-n", "label"},
 		{"set-option", "-t", "kb-demo", "@kander_project", "/work/demo"},
@@ -361,9 +348,7 @@ func TestTmuxDefinitionProjectSessionCreateAndRetry(t *testing.T) {
 		return probe.Result{}
 	}}
 	address, err = backend.CreateContainer(rec.conn(), target, "/work/demo", "label")
-	if err != nil || address.Container != "@2" {
-		t.Fatalf("address=%+v err=%v", address, err)
-	}
+	testassert.False(t, err != nil || address.Container != "@2", "address=%+v err=%v", address, err)
 	assertCalls(t, rec.calls, [][]string{
 		{"new-session", "-d", "-P", "-F", "#{window_id}\t#{pane_id}", "-s", "kb-demo", "-c", "/work/demo", "-n", "label"},
 		{"has-session", "-t", "=kb-demo"},
@@ -383,9 +368,7 @@ func TestTmuxDefinitionProjectSessionCreateAndRetry(t *testing.T) {
 		return probe.Result{}
 	}}
 	_, err = backend.CreateContainer(rec.conn(), target, "/work/demo", "label")
-	if err == nil || err.Error() != config.Text("launch.tmux_failed", "new-session", "duplicate session: kb-demo") {
-		t.Fatalf("err=%v", err)
-	}
+	testassert.False(t, err == nil || err.Error() != config.Text("launch.tmux_failed", "new-session", "duplicate session: kb-demo"), "err=%v", err)
 }
 
 // An empty answer is gone, while a non-empty answer that does not have the
@@ -398,14 +381,10 @@ func TestTmuxDefinitionEmptyAnswerIsGone(t *testing.T) {
 		rec := &recorder{reply: func([]string) probe.Result { return probe.Result{Stdout: stdout} }}
 		facts, err := backend.PaneFacts(ctx, rec.conn(), "%9")
 		if gone {
-			if err != nil || !facts.Gone || facts.GoneDetail != config.Text("terminal.target_answered_empty") || len(rec.calls) != 1 {
-				t.Fatalf("stdout %q: facts=%+v err=%v calls=%q", stdout, facts, err, rec.calls)
-			}
+			testassert.False(t, err != nil || !facts.Gone || facts.GoneDetail != config.Text("terminal.target_answered_empty") || len(rec.calls) != 1, "stdout %q: facts=%+v err=%v calls=%q", stdout, facts, err, rec.calls)
 			continue
 		}
-		if err == nil || facts.Gone || err.Error() != config.Text("launch.tmux_pane_probe_returned_an_invalid_response") {
-			t.Fatalf("stdout %q: facts=%+v err=%v", stdout, facts, err)
-		}
+		testassert.False(t, err == nil || facts.Gone || err.Error() != config.Text("launch.tmux_pane_probe_returned_an_invalid_response"), "stdout %q: facts=%+v err=%v", stdout, facts, err)
 	}
 	address := terminal.Address{Container: "@9"}
 	rec := &recorder{reply: func([]string) probe.Result { return probe.Result{Stdout: "\n"} }}
@@ -427,31 +406,252 @@ func TestTmuxDefinitionStartedLinesAndAddress(t *testing.T) {
 	target := terminal.Target{Session: "kb-demo"}
 	address := terminal.Address{Session: "kb-demo", Container: "@3", Pane: "%3"}
 	plain := tmuxBackend(t, Tmux, envOf(nil))
-	if got := plain.StartedLines("head", target, address, envOf(nil)); !reflect.DeepEqual(got, []string{config.Text("launch.launcher_tmux_window", "head", "@3")}) {
-		t.Fatalf("lines=%q", got)
-	}
+	testassert.DeepEq(t, plain.StartedLines("head", target, address, envOf(nil)), []string{config.Text("launch.launcher_tmux_window", "head", "@3")}, "lines")
 	session := tmuxBackend(t, TmuxSession, envOf(nil))
 	for tmuxEnv, hint := range map[string]string{"": "tmux attach -t kb-demo", "/tmp/tmux,1,0": "tmux switch-client -t kb-demo"} {
 		want := []string{config.Text("launch.session_window", "head", "kb-demo", "@3"), config.Text("launch.view", hint)}
-		if got := session.StartedLines("head", target, address, envOf(map[string]string{"TMUX": tmuxEnv})); !reflect.DeepEqual(got, want) {
-			t.Fatalf("lines=%q want %q", got, want)
-		}
+		testassert.DeepEq(t, session.StartedLines("head", target, address, envOf(map[string]string{"TMUX": tmuxEnv})), want, "lines")
 	}
-	if got := terminal.FormatAddress(session, address); got != "tmux-session:kb-demo:@3:%3" {
-		t.Fatalf("window=%q", got)
-	}
+	testassert.Eq(t, terminal.FormatAddress(session, address), "tmux-session:kb-demo:@3:%3", "window")
 	for value, ok := range map[string]bool{"tmux-session:kb-demo:@3:%3": true, "tmux:kb-demo:@3:%3": false, "tmux-session:kb demo:@3:%3": false} {
 		if _, got := session.ParseAddress(value); got != ok {
 			t.Fatalf("ParseAddress(%q)=%v", value, got)
 		}
 	}
 	caps := session.Capabilities()
-	if !caps.Container || !caps.Focus || !caps.PaneMetadata || !caps.ForegroundProcess || !caps.POSIXOnly || caps.AgentIdentity || caps.WaitOutput {
-		t.Fatalf("capabilities=%+v", caps)
+	testassert.False(t, !caps.Container || !caps.Focus || !caps.PaneMetadata || !caps.ForegroundProcess || !caps.POSIXOnly || caps.AgentIdentity || caps.WaitOutput, "capabilities=%+v", caps)
+	testassert.False(t, // Like the removed Go backend, auto looks only at TMUX; Prepare still
+		// requires TMUX_PANE and names it.
+		!plain.AutoDetect(envOf(map[string]string{"TMUX": "x"})) || session.AutoDetect(envOf(map[string]string{"TMUX": "x", "TMUX_PANE": "%1"})), "only plain tmux takes part in auto resolution")
+}
+
+func resetLang(t *testing.T) {
+	t.Helper()
+	t.Setenv(config.EnvLang, "cn")
+	t.Setenv(config.EnvLangCLI, "1")
+	config.ApplyLanguageArgument([]string{"kander", "--lang", "cn"})
+}
+
+func fakeConn(run terminal.Runner) terminal.Conn {
+	return terminal.Conn{Program: "tmux", Run: run}
+}
+
+func tmuxBackend(t *testing.T, launcher string, getenv func(string) string) terminal.Backend {
+	t.Helper()
+	backend, err := DefinitionBackend("tmux", launcher, getenv)
+	testassert.NoErr(t, err)
+	return backend
+}
+
+func paneFactsWithin(t *testing.T, conn terminal.Conn, pane string, timeout time.Duration) (terminal.PaneFacts, error) {
+	ctx, cancel := probe.TimeoutContext(timeout)
+	defer cancel()
+	return tmuxBackend(t, Tmux, os.Getenv).PaneFacts(ctx, conn, pane)
+}
+
+func TestTmuxDisplayGonePreservesDetail(t *testing.T) {
+	resetLang(t)
+	conn := fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		return probe.Result{Code: 1, Stderr: "can't find pane: %9"}, nil
+	})
+	facts, err := paneFactsWithin(t, conn, "%9", 0)
+	testassert.NoErr(t, err)
+	testassert.True(t, facts.Gone, "expected gone")
+	testassert.Eq(t, facts.GoneDetail, "can't find pane: %9", "gone=%q", facts.GoneDetail)
+}
+
+func TestTmuxIdentityGonePreservesDetail(t *testing.T) {
+	resetLang(t)
+	calls := 0
+	conn := fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		calls++
+		if args[0] == "display-message" {
+			return probe.Result{Stdout: "codex\t0\t0\n"}, nil
+		}
+		return probe.Result{Code: 1, Stderr: "no server running"}, nil
+	})
+	facts, err := paneFactsWithin(t, conn, "%9", 0)
+	testassert.NoErr(t, err)
+	testassert.False(t, !facts.Gone || facts.GoneDetail != "no server running", "%+v", facts)
+}
+
+func TestTmuxIdentityMissingAndFailureAreDistinct(t *testing.T) {
+	resetLang(t)
+	conn := fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		if args[0] == "display-message" {
+			return probe.Result{Stdout: "codex\t0\t0\n"}, nil
+		}
+		option := args[len(args)-1]
+		return probe.Result{Code: 1, Stderr: "invalid option: " + option}, nil
+	})
+	facts, err := paneFactsWithin(t, conn, "%9", 0)
+	testassert.False(t, err != nil || facts.Gone || facts.SessionMarker != "", "facts=%+v err=%v", facts, err)
+
+	conn = fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		if args[0] == "display-message" {
+			return probe.Result{Stdout: "codex\t0\t0\n"}, nil
+		}
+		return probe.Result{Code: 1, Stderr: "transport failed"}, nil
+	})
+	_, err = paneFactsWithin(t, conn, "%9", 0)
+	testassert.ErrContains(t, err, "transport failed")
+
+	for _, detail := range []string{"invalid option: -p", "unknown option: -v"} {
+		conn = fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+			if args[0] == "display-message" {
+				return probe.Result{Stdout: "codex\t0\t0\n"}, nil
+			}
+			return probe.Result{Code: 1, Stderr: detail}, nil
+		})
+		_, err = paneFactsWithin(t, conn, "%9", 0)
+		testassert.ErrContains(t, err, detail, "detail %s", detail)
 	}
-	// Like the removed Go backend, auto looks only at TMUX; Prepare still
-	// requires TMUX_PANE and names it.
-	if !plain.AutoDetect(envOf(map[string]string{"TMUX": "x"})) || session.AutoDetect(envOf(map[string]string{"TMUX": "x", "TMUX_PANE": "%1"})) {
-		t.Fatal("only plain tmux takes part in auto resolution")
+}
+
+func TestTmuxDualReadPrefersKanderThenOnevoke(t *testing.T) {
+	resetLang(t)
+	conn := fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		if args[0] == "display-message" {
+			return probe.Result{Stdout: "codex\t0\t0\n"}, nil
+		}
+		option := args[len(args)-1]
+		if option == "@kander_session" {
+			return probe.Result{Code: 1, Stderr: "invalid option: " + "@kander_session"}, nil
+		}
+		return probe.Result{Stdout: "legacy-session\n"}, nil
+	})
+	facts, err := paneFactsWithin(t, conn, "%9", 0)
+	testassert.False(t, err != nil || facts.SessionMarker != "legacy-session", "facts=%+v err=%v", facts, err)
+
+	conn = fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		if args[0] == "display-message" {
+			return probe.Result{Stdout: "codex\t0\t0\n"}, nil
+		}
+		option := args[len(args)-1]
+		if option == "@kander_session" {
+			return probe.Result{Stdout: "kander-session\n"}, nil
+		}
+		t.Fatal("should not read legacy when kander exists")
+		return probe.Result{}, nil
+	})
+	facts, err = paneFactsWithin(t, conn, "%9", 0)
+	testassert.False(t, err != nil || facts.SessionMarker != "kander-session", "facts=%+v err=%v", facts, err)
+}
+
+func TestTmuxContainerProbe(t *testing.T) {
+	resetLang(t)
+	backend := tmuxBackend(t, Tmux, os.Getenv)
+	conn := fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		return probe.Result{Stdout: "$1\tsess\t@1\t1\n"}, nil
+	})
+	topology, err := backend.Topology(context.Background(), conn, terminal.Address{Pane: "%1"})
+	testassert.False(t, err != nil || topology.Session != "$1" || topology.PaneCount != "1", "%+v %v", topology, err)
+	conn = fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		return probe.Result{Code: 1, Stderr: "boom"}, nil
+	})
+	_, err = backend.Topology(context.Background(), conn, terminal.Address{Pane: "%1"})
+	testassert.ErrContains(t, err, "boom")
+}
+
+func TestTmuxProbePropagatesCallerTimeout(t *testing.T) {
+	resetLang(t)
+	// The budget is well above what a loaded runner needs for the probe and
+	// below probe.DefaultCommandTimeout, so a deadline taken from the default
+	// budget instead of the caller's would land after callerDeadline. The
+	// assertions compare absolute deadlines, so they hold however long the
+	// probe takes to reach the connection.
+	want := 5 * time.Second
+	backend := tmuxBackend(t, Tmux, os.Getenv)
+	before := time.Now()
+	ctx, cancel := probe.TimeoutContext(want)
+	defer cancel()
+	callerDeadline, ok := ctx.Deadline()
+	testassert.True(t, ok, "caller context has no deadline")
+	calls := 0
+	conn := fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		calls++
+		deadline, ok := ctx.Deadline()
+		testassert.True(t, ok, "missing deadline")
+		testassert.False(t, deadline.After(callerDeadline) || !deadline.After(before), "deadline=%s callerDeadline=%s before=%s", deadline, callerDeadline, before)
+		if args[0] == "display-message" {
+			return probe.Result{Stdout: "codex\t0\t0\n"}, nil
+		}
+		return probe.Result{Stdout: "session\n"}, nil
+	})
+	testassert.NoErr(t, testassert.ErrOf(backend.PaneFacts(ctx, conn, "%9")))
+	testassert.NotEq(t, calls, 0, "the probe never reached the connection")
+}
+
+func TestTmuxExpiredFactsDoNotStartMarkerProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	conn := fakeConn(func(ctx context.Context, program string, args []string) (probe.Result, error) {
+		calls++
+		cancel()
+		return probe.Result{Stdout: "codex\t0\t0\n"}, nil
+	})
+	_, err := tmuxBackend(t, Tmux, os.Getenv).PaneFacts(ctx, conn, "%1")
+	testassert.False(t, calls != 1 || !errors.Is(err, context.Canceled), "calls=%d err=%v", calls, err)
+}
+
+// isolatedTmux starts a private tmux server on its own socket and returns a
+// connection whose commands address only that server.
+func isolatedTmux(t *testing.T) (terminal.Conn, func(args ...string) string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("tmux is POSIX only")
+	}
+	program, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux is not installed")
+	}
+	// A tmux socket path must stay short, so the directory is not t.TempDir.
+	dir, err := os.MkdirTemp("", "kt")
+	testassert.NoErr(t, err)
+	socket := filepath.Join(dir, "s")
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command(program, append([]string{"-S", socket, "-f", "/dev/null"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %q: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	t.Cleanup(func() {
+		_ = exec.Command(program, "-S", socket, "kill-server").Run()
+		_ = os.RemoveAll(dir)
+	})
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	run("new-session", "-d", "-s", "seed", "/bin/sh")
+	conn := terminal.Conn{Program: program, Run: func(ctx context.Context, name string, args []string) (probe.Result, error) {
+		return probe.CaptureContext(ctx, name, append([]string{"-S", socket}, args...))
+	}}
+	return conn, run
+}
+
+// tmux 3.6 answers display-message for a closed pane or window with exit 0
+// and empty fields; both facts and container existence must report gone.
+func TestTmuxDefinitionRealClosedTargetsAreGone(t *testing.T) {
+	resetLang(t)
+	conn, run := isolatedTmux(t)
+	backend := tmuxBackend(t, Tmux, os.Getenv)
+	ctx := context.Background()
+	pane := run("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "seed:", "/bin/sh")
+	window := run("display-message", "-p", "-t", pane, "#{window_id}")
+	run("set-option", "-p", "-t", pane, "@kander_session", "session-1")
+	address := terminal.Address{Session: "seed", Container: window, Pane: pane}
+
+	facts, err := backend.PaneFacts(ctx, conn, pane)
+	testassert.False(t, err != nil || facts.Gone || facts.Command == "" || facts.Dead != "0" || facts.InMode != "0" || facts.SessionMarker != "session-1", "live pane facts=%+v err=%v", facts, err)
+	if exists, err := backend.ContainerExists(ctx, conn, address); err != nil || !exists {
+		t.Fatalf("live window exists=%v err=%v", exists, err)
+	}
+	testassert.NoErr(t, backend.CloseContainer(ctx, conn, address))
+	facts, err = backend.PaneFacts(ctx, conn, pane)
+	testassert.False(t, err != nil || !facts.Gone || facts.GoneDetail != config.Text("terminal.target_answered_empty"), "closed pane facts=%+v err=%v", facts, err)
+	if exists, err := backend.ContainerExists(ctx, conn, address); err != nil || exists {
+		t.Fatalf("closed window exists=%v err=%v", exists, err)
 	}
 }

@@ -1,55 +1,53 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/launch"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 type startRequest struct {
+	service *remote.Session
 	launch.StartPreview
-	root string
 }
 
 type startNotice struct{ full, compact string }
 
-func prepareTaskStart(id string) (startRequest, error) {
-	root, err := board.BoardRoot()
-	if err != nil {
-		return startRequest{}, err
-	}
-	preview, err := launch.PreviewStart(root, id)
-	return startRequest{StartPreview: preview, root: root}, err
-}
-
 func runTaskStart(request startRequest) (result launch.StartResult, err error) {
-	var warnings board.WarningLog
-	defer func() { result.Warnings = append(warnings.Messages(), result.Warnings...) }()
+	if request.Schedule != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return launch.ConfirmChain(ctx, request.service, request.StartPreview, request.Schedule.Digest)
+	}
 	if !backgroundStartLauncher(request.Launcher) {
 		return launch.StartResult{}, fmt.Errorf("%s", t("tui.start_use_cli", request.Launcher))
 	}
+	if request.service == nil {
+		return launch.StartResult{}, errors.New("board service is not bound")
+	}
 	if request.State == "backlog" {
-		snapshot, err := board.ReadSnapshotWithWarnings(request.root, request.TaskID, &warnings)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		task, err := request.service.Project.Show(ctx, request.TaskID)
 		if err != nil {
-			return launch.StartResult{}, err
+			return result, err
 		}
-		if snapshot.Entry.State != "backlog" {
-			return launch.StartResult{}, fmt.Errorf("%s", t("tui.start_state_changed", request.TaskID))
-		}
-		if _, err := board.MoveEntry(snapshot.Entry, request.root, "todo"); err != nil {
-			return launch.StartResult{}, err
+		revision := task.Revision
+		if _, err := request.service.MoveTask(ctx, task.TaskID, api.Move{State: "todo", ExpectedRevision: &revision}); err != nil {
+			return result, err
 		}
 	}
-	return launch.Start(request.root, request.Agent, request.Launcher, request.TaskID)
+	return launch.StartRemote(request.Agent, request.Launcher, request.TaskID)
 }
 
-// backgroundStartLauncher reports whether the launcher starts the agent in a
-// terminal container, leaving the board in control of this terminal.
 func backgroundStartLauncher(launcher string) bool {
 	return terminal.HasCapability(launcher, func(c terminal.Capabilities) bool { return c.Container })
 }
@@ -71,6 +69,9 @@ func (a *App) confirmSelectedStart() {
 		startRequest:  startRequest{StartPreview: launch.StartPreview{TaskID: id, State: selected.State}},
 	}
 	a.pendingWork = func() any {
+		if prepare == nil {
+			return confirmWork{kind: workStartPreview, sequence: sequence, id: id, err: errors.New("board service is not bound")}
+		}
 		request, err := prepare(id)
 		return confirmWork{kind: workStartPreview, sequence: sequence, id: id, payload: request, err: err}
 	}
@@ -98,7 +99,7 @@ func (a *App) applyStartPreview(work confirmWork) {
 		return
 	case request.State != "backlog" && request.State != "todo":
 		message = t("tui.start_invalid_state", request.State)
-	case !backgroundStartLauncher(request.Launcher):
+	case request.Schedule == nil && !backgroundStartLauncher(request.Launcher):
 		message = t("tui.start_use_cli", request.Launcher)
 	}
 	if message != "" {
@@ -128,15 +129,6 @@ func (a *App) handleStartConfirmation(key string) {
 
 func (a *App) applyStartResult(work confirmWork) {
 	result, _ := work.payload.(launch.StartResult)
-	id := strings.TrimSpace(result.TaskID)
-	if id == "" && a.StartConfirmation != nil {
-		id = strings.TrimSpace(a.StartConfirmation.startRequest.TaskID)
-	}
-	if id == "" {
-		a.invalidateSummaries()
-	} else {
-		a.invalidateSummaries(id)
-	}
 	a.requestBoardRefresh(true)
 	message := ""
 	compact := ""
@@ -146,6 +138,9 @@ func (a *App) applyStartResult(work confirmWork) {
 		message = t("tui.start_unresolved", unresolved.Error(), strings.Join(unresolved.NextSteps(), " | "))
 	case work.err != nil:
 		message = t("tui.start_failed", work.err.Error())
+	case result.Authorization != "":
+		message = t("handoff.authorized", result.Authorization)
+		compact = message
 	case result.Superseded:
 		message = t("tui.start_superseded", result.TaskID)
 	default:
@@ -179,25 +174,20 @@ func (a *App) renderStartPopup(lines []string) (popupBox, string) {
 }
 
 func (a *App) requestQuit() {
-	if a.updateCheckCancel != nil {
-		a.updateCheckCancel()
-	}
-	if a.updateApplyCancel != nil {
-		a.updateApplyCancel()
-	}
+	a.cancelBoardEvents()
+	a.cancelPolicy()
 	a.cancelOwnedReads()
+	a.cancelOverviewSwitch()
+	a.cancelOverviewReads()
 	a.cancelAgentStatus()
-	if a.summaries != nil {
-		a.summaries.Close()
-		a.summaries = nil
-	}
+	a.cancelImportInspect()
+	a.cancelImportRun()
+	a.cancelUpgradeCheck()
 	a.Running = false
 }
 
-// confirmCapturesKeys reports whether a shared confirmation dialog owns input,
-// so Ctrl+C is ignored instead of quitting the board.
 func (a *App) confirmCapturesKeys() bool {
-	return a.UpdateDialog != nil || a.StartConfirmation != nil || a.BoardInit != nil || a.Takeover != nil || (a.Options != nil && a.Options.confirm != nil)
+	return a.ImportPrompt != nil || a.StartConfirmation != nil || a.Takeover != nil || (a.Options != nil && a.Options.confirm != nil)
 }
 
 func (a *App) activeStartNotice() bool {
@@ -225,4 +215,49 @@ func (a *App) startTargetValid() bool {
 	}
 	selected := a.Model.SelectedTask()
 	return selected != nil && selected.TaskID == dialog.TaskID
+}
+
+type startDialog struct {
+	confirmDialog
+	startRequest
+}
+
+func startDialogTitle(dialog *startDialog) string {
+	if title := confirmSharedTitle(dialog.phase, dialog.failed); title != "" {
+		return title
+	}
+	if dialog.Schedule != nil {
+		return t("handoff.authorize_chain")
+	}
+	return t("tui.start_confirm")
+}
+
+func (a *App) renderStartConfirmation() (popupBox, string) {
+	dialog := a.StartConfirmation
+	paragraphs := []string{dialog.TaskID + "\n" + t("tui.start_state", dialog.State)}
+	hint := confirmHint(dialog.phase)
+	switch dialog.phase {
+	case confirmLoading:
+		paragraphs = append(paragraphs, confirmSettings("", ""))
+	case confirmFinished:
+		paragraphs = []string{dialog.message}
+	default:
+		paragraphs = append(paragraphs, confirmSettings(dialog.Agent, dialog.Launcher))
+		if dialog.Tier != "" {
+			paragraphs = append(paragraphs, t("tiers.tui_start_tier", dialog.Tier))
+		}
+		if dialog.Schedule != nil {
+			paragraphs = append(paragraphs, dialog.Schedule.Text())
+		} else if dialog.State == "backlog" {
+			paragraphs = append(paragraphs, t("tui.start_backlog"))
+		}
+		paragraphs = append(paragraphs, dialog.Warnings...)
+	}
+	return a.renderConfirm(paragraphs, hint, startDialogTitle(dialog), &dialog.bodyView)
+}
+
+func (a *App) handleStartMouse(x, y, buttons int) {
+	if a.StartConfirmation.handleWheel(x, y, buttons, a.handleBoardMouse, a.startTargetValid) {
+		a.StartConfirmation = nil
+	}
 }

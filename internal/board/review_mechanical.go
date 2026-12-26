@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/dualface/kander/v2/internal/statemachine/reviewmechanical"
 )
 
 // ReviewMechanicalAssessment is the closing main agent's independent judgment,
@@ -35,7 +37,13 @@ type ReviewMechanicalGit struct {
 	DiffHash string   `json:"diff_hash"`
 }
 
-func assessmentKey(run, record, task string) string { return run + "/" + record + "/" + task }
+type assessmentKey struct{ run, record, task string }
+
+func mechanicalAllows(event reviewmechanical.Event) bool {
+	p := reviewmechanical.Params{}
+	_, ok := reviewmechanical.Step(reviewmechanical.Initial(p), event, p)
+	return ok
+}
 
 // ReviewRoleFixedRecords returns the latest fixed dispositions per finding and
 // task in every successful run of a role, using the same selection as closure.
@@ -58,10 +66,10 @@ func ReviewRoleFixedRecords(v ReviewBatchView, role string) []ReviewDisposition 
 // agent's separately attributed, category-specific assessment of each exception.
 // It does not infer semantic correctness from a reviewer label or a Git hash.
 func ReviewMechanicalClaims(v ReviewBatchView, r ReviewCloseRequest) ([]ReviewMechanicalGit, error) {
-	assessments := map[string]ReviewMechanicalAssessment{}
+	assessments := map[assessmentKey]ReviewMechanicalAssessment{}
 	for _, a := range r.Mechanical {
-		key := assessmentKey(a.Finding.RunID, a.RecordID, a.TaskID)
-		if _, exists := assessments[key]; exists {
+		key := assessmentKey{a.Finding.RunID, a.RecordID, a.TaskID}
+		if _, exists := assessments[key]; !mechanicalAllows(reviewmechanical.InsertKey{Unused: !exists}) {
 			return nil, reviewError("duplicate mechanical assessment")
 		}
 		assessments[key] = a
@@ -80,16 +88,30 @@ func ReviewMechanicalClaims(v ReviewBatchView, r ReviewCloseRequest) ([]ReviewMe
 			if d.Status != "fixed" || !mustFix(item.Tier) || d.Mechanical == "" {
 				continue
 			}
-			key := assessmentKey(d.RunID, d.RecordID, d.TaskID)
+			key := assessmentKey{d.RunID, d.RecordID, d.TaskID}
 			a, ok := assessments[key]
-			if !ok || a.Author != r.Author || strings.TrimSpace(a.Author) == "" || a.Finding.FindingID != item.ID || a.Category != d.Mechanical || a.ReportedCategory != item.Mechanical || a.ReportHash != d.ReportHash || a.FixCommit != d.FixCommit || strings.TrimSpace(a.Basis) == "" || strings.TrimSpace(a.Facts) == "" {
-				return nil, reviewError("mechanical exception requires independent main-agent classification and verification: " + key)
+			if !mechanicalAllows(reviewmechanical.Attribute{
+				Present: ok, SameAuthor: a.Author == r.Author, NamedAuthor: strings.TrimSpace(a.Author) != "",
+				SameFinding: a.Finding.FindingID == item.ID, SameCategory: a.Category == d.Mechanical,
+			}) || !mechanicalAllows(reviewmechanical.Justify{
+				ReportedCategory: a.ReportedCategory == item.Mechanical, ReportHash: a.ReportHash == d.ReportHash,
+				FixCommit: a.FixCommit == d.FixCommit, Basis: strings.TrimSpace(a.Basis) != "", Facts: strings.TrimSpace(a.Facts) != "",
+			}) {
+				return nil, reviewError("mechanical exception requires independent main-agent classification and verification: " + strings.Join([]string{key.run, key.record, key.task}, "/"))
 			}
-			if len(a.DiffHash) != 64 || strings.Trim(a.DiffHash, "0123456789abcdef") != "" || len(a.Paths) == 0 || !slices.IsSorted(a.Paths) || len(slices.Compact(slices.Clone(a.Paths))) != len(a.Paths) {
+			if !mechanicalAllows(reviewmechanical.Scope{
+				DigestLength: len(a.DiffHash) == 64, Hex: strings.Trim(a.DiffHash, "0123456789abcdef") == "",
+				Nonempty: len(a.Paths) > 0, Sorted: slices.IsSorted(a.Paths),
+				Unique: len(slices.Compact(slices.Clone(a.Paths))) == len(a.Paths),
+			}) {
 				return nil, reviewError("mechanical diff hash and sorted unique scope required")
 			}
 			for _, name := range a.Paths {
-				if name == "." || name == ".." || name == "" || strings.HasPrefix(name, "../") || strings.HasPrefix(name, "/") || path.Clean(name) != name || strings.ContainsAny(name, "\\\x00\r\n") {
+				if !mechanicalAllows(reviewmechanical.Path{
+					Named:    name != "." && name != ".." && name != "",
+					Relative: !strings.HasPrefix(name, "../") && !strings.HasPrefix(name, "/"),
+					Clean:    path.Clean(name) == name, SafeBytes: !strings.ContainsAny(name, "\\\x00\r\n"),
+				}) {
 					return nil, reviewError("mechanical scope must use repository-relative paths")
 				}
 			}
@@ -97,7 +119,7 @@ func ReviewMechanicalClaims(v ReviewBatchView, r ReviewCloseRequest) ([]ReviewMe
 			delete(assessments, key)
 		}
 	}
-	if len(assessments) > 0 {
+	if !mechanicalAllows(reviewmechanical.Finish{Exhausted: len(assessments) == 0}) {
 		return nil, reviewError("unreferenced mechanical assessment")
 	}
 	return claims, nil
@@ -108,7 +130,9 @@ func verifyMechanicalEvidence(v ReviewBatchView, r ReviewCloseRequest, evidence 
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(claims, evidence.Mechanical) {
+	if !mechanicalAllows(reviewmechanical.BindEvidence{
+		SameCount: len(claims) == len(evidence.Mechanical), SameClaims: reflect.DeepEqual(claims, evidence.Mechanical),
+	}) {
 		return reviewError("mechanical Git evidence binding")
 	}
 	return nil

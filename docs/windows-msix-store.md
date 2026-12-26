@@ -18,15 +18,16 @@ The approach follows the QuickTUI server Store package: an MSIX bundle for x64 a
 - The execution alias `kander.exe` lives in `%LOCALAPPDATA%\Microsoft\WindowsApps\`, which Windows keeps on PATH. The package directory `C:\Program Files\WindowsApps\<full name>` is read-only and changes with every version.
 - A Start menu launch opens the terminal kanban, like a bare `kander`.
 - File and registry write virtualization is disabled (`desktop6:FileSystemWriteVirtualization` and `desktop6:RegistryWriteVirtualization` set to `disabled`, plus the `unvirtualizedResources` restricted capability). kander writes task files under `%TEMP%`, which is below `%LOCALAPPDATA%`, and hands them to agents that run outside the package (Claude, Codex, and others). With virtualization on, MSIX redirects AppData writes of a packaged process to a package-private location, so those agents might not find the files. Windows 10 2004 (19041) is the first release with these switches, which sets the minimum version. The Store asks for a justification of `unvirtualizedResources` at submission.
-- Configuration, rules, and the board live below the user profile (`~/.config/kander`, `~/.agents/kander`, the project's `kanban/`), not in AppData, so they are shared with any non-Store install.
+- Store and non-Store installs share the user's configuration and rules (`~/.config/kander` and `~/.agents/kander`). The [server](distributed-server.md) owns each project's `project.sqlite` store, which may live on another host.
 
 ## Store Install Behavior
 
 All of this applies only while `install.Packaged()` is true; every other install behaves as before.
 
-- Updates belong to the Store. The bare-TUI startup check (`install.CheckUpdate`) returns no update without any network request, so no update dialog appears. `install.ApplyUpdate` refuses before any download or file write with `install.update_store_managed` ("kander was installed from Microsoft Store; updates are managed by Microsoft Store").
-- No PATH copy. The bare-TUI startup copy question (`install.CheckStartupCopy`) is skipped, and `kander install` in global scope does not copy the binary and prints no PATH hint: the execution alias is already on PATH, and a copy outside the package would leave the Store's update channel.
-- A project install still copies the binary into `<main worktree>/.kander/bin`. That copy has no package identity and behaves like any direct install, including self-updates.
+- Updates belong to the Store. Packaged installs skip Kander's background TUI upgrade reminder check (`install.Packaged()` resolves to `InstallMethodStore`), and Kander never downloads or replaces its own executable.
+- No PATH copy. The bare-TUI startup copy question (`install.CheckStartupCopy`) is skipped, and `kander install` does not copy the binary and prints no PATH hint: the execution alias is already on PATH, and a copy outside the package would leave the Store's update channel. Kander has no project install, so the Store package is the only `kander` of such a machine.
+- No managed boot service. `kander service install server|worker` explicitly refuses Microsoft Store installs (`service.msix_refused`).
+- Uninstall leaves binary removal to Windows Settings. `kander uninstall` cleans managed rules and global references, skips removing the packaged MSIX executable, and prints the hint to uninstall via Windows Settings.
 
 ## Build
 
@@ -43,7 +44,7 @@ pwsh packaging/msix/build-msix.ps1 -Version 1.0.0 -BinDir bin -OutDir out
 pwsh packaging/msix/build-msix.ps1 -Version 1.0.0 -BinDir bin -OutDir out -TestIdentity -TestSign
 ```
 
-- `-BinDir` holds `amd64\kander.exe` and `arm64\kander.exe`, built with `-ldflags "-X github.com/dualface/kander/internal/version.Version=<X.Y.Z>"`. `-Arches` narrows the architectures (default `amd64 arm64`).
+- `-BinDir` holds `amd64\kander.exe` and `arm64\kander.exe`, built with `-ldflags "-X github.com/dualface/kander/v2/internal/version.Version=<X.Y.Z>"`. `-Arches` narrows the architectures (default `amd64 arm64`).
 - Without `-TestIdentity`, a missing package identity value fails the build; there are no defaults.
 - Version mapping: kander `X.Y.Z` becomes MSIX `X.Y.Z.0`. The Store requires revision 0, every part at most 65535, and a first part above 0; customers receive an update only when its version is higher than the one they have. A Store build therefore rejects a kander version whose first part is 0 (every `0.Y.Z` release); a sideload test bundle may keep it. Prerelease versions (with `-`) are rejected.
 - `-ValidateOnly` checks the version and identity, prints the MSIX version, and builds nothing; the workflow uses it to check these rules on every run.
@@ -65,18 +66,18 @@ pwsh packaging/msix/build-msix.ps1 -Version 1.0.0 -BinDir bin -OutDir out -TestI
 | --- | --- | --- |
 | push touching `packaging/msix/` or the workflow | test, signed | run artifact, version `0.0.1` |
 | `workflow_dispatch` (ref, version, test_identity) | test or Store | run artifact |
-| called by Release for a stable `vX.Y.Z` tag | Store | attached to that GitHub Release |
+| called by Release published for a stable `vX.Y.Z` tag | Store | attached to that GitHub Release |
 
 - The Store identity comes from the repository variables `KANDER_MSIX_IDENTITY_NAME`, `KANDER_MSIX_PUBLISHER`, and `KANDER_MSIX_PUBLISHER_DISPLAY_NAME` (Settings > Secrets and variables > Actions > Variables; they are public values, not secrets).
-- When Release calls the workflow while a variable is unset, the job emits a notice and builds nothing; the release itself still succeeds. A manual Store build with unset variables fails.
-- Release calls the workflow only for tags without `-`.
+- When Release published calls the workflow while a variable is unset, the job emits a notice and builds nothing; the release is already published and stays unchanged. A manual Store build with unset variables fails.
+- `release-published.yml` runs when a GitHub Release is published. It calls the workflow only for tags without `-` and grants it `contents: write`, which attaching the bundle needs. Pushing a tag alone builds no bundle.
 - GitHub offers `workflow_dispatch` only for workflow files on the default branch (`main`), so manual runs need a release that contains this file.
 
 ## Getting the First Store Upload Bundle
 
 1. In Partner Center, create a product of type **MSIX or PWA app** (not "EXE or MSI app") and reserve the name Kander.
 2. Copy the three package identity values from the product's identity page and store them as the repository variables above, for example `gh variable set KANDER_MSIX_IDENTITY_NAME --repo dualface/kander --body '...'`.
-3. Release a new version through the normal release order in `AGENTS.md` "Releases" (this needs the `develop` to `main` fast-forward and the tag). The version needs a first part of at least 1, so the first Store release cannot be a `0.Y.Z` tag. The Release workflow attaches `kander_<X.Y.Z>.0.msixbundle` to the GitHub Release; for a `0.Y.Z` tag with the variables set, the MSIX job fails on the version rule and the release itself stays published.
+3. Release a stable `v2.Y.Z` version through the normal release order in `AGENTS.md` "Releases". After the GitHub Release is published, the Release published workflow validates the tag in its `resolve` job (rejecting non-`v2.*` tags such as `0.Y.Z` before `msix` runs, and skipping `msix` for any prerelease tag containing `-`) and attaches `kander_<2.Y.Z>.0.msixbundle` to the GitHub Release. Running `build-msix.ps1` or `msix.yml` `workflow_dispatch` directly for a non-test Store bundle still enforces a first version part of at least 1 (rejecting `0.Y.Z`).
 4. After a release that contains `msix.yml`, `workflow_dispatch` with `test_identity` off can rebuild the Store bundle for an existing tag as a run artifact, for example after the variables were set too late.
 5. Upload the bundle in a new submission and fill in the submission materials below. The first submission is manual.
 
@@ -95,7 +96,7 @@ Record each result:
 
 1. `kander version` through the alias prints the build version; `(Get-Process kander).Path` is under `WindowsApps`.
 2. The Start menu entry opens the board in a terminal window.
-3. Bare `kander` shows no PATH copy question and no update dialog, even when a newer GitHub release exists.
+3. Bare `kander` shows no PATH copy question.
 4. `kander install` (global) copies no binary and prints no PATH hint.
 5. `kander start` on a test card: the agent outside the package reads the task file under `%TEMP%`.
 6. `kander review` on a test card: the reviewer starts, finishes, and its processes are collected.
@@ -128,3 +129,7 @@ Record each result:
 - [Product identity](https://learn.microsoft.com/en-us/windows/apps/publish/view-app-identity-details)
 - [Signing a package with a test certificate](https://learn.microsoft.com/en-us/windows/msix/package/create-certificate-package-signing)
 - [Windows App Certification Kit](https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/windows-app-certification-kit)
+
+## v2 service component
+
+The v2 bundle contains only `kander.exe` for both architectures. One application and one execution alias expose client commands and `kander server`. The Store owns replacement; packaged processes refuse self-copy, skip Kander's TUI upgrade reminder check, and never self-update. `kander server start` can detach a background process, with authenticated loopback HTTP stop and logs in the private data directory. The package installs no boot service, `kander service install` refuses Store installs, and `kander uninstall` skips the packaged executable and leaves binary removal to Windows Settings. Prerelease tags (`alpha`, `beta`, `rc` — any tag containing `-`) skip MSIX, preserving the stable channel.

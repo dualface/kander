@@ -1,0 +1,6 @@
+{
+  "next.invalid_target_ref": "卡片 {{.V1}} 的集成目标 {{.V0}} 无效",
+  "next.git_probe_failed": "卡片 {{.V0}} 的只读 Git 检查失败：{{.V1}}",
+  "next.invalid_review_response": "无法解析卡片 {{.V0}} 的评审响应：{{.V1}}",
+  "next.residual_unsupported": "服务端不支持读取残留记录"
+}

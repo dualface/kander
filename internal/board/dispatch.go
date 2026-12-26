@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-// DispatchState separates durable business receipts from uncertain transport.
 type DispatchState string
 
 const (
@@ -24,14 +23,15 @@ const (
 	DispatchCancelled DispatchState = "cancelled"
 )
 
-// ArtifactReference survives card moves; Path is relative to the named card.
-// Evidence producers, not this storage layer, interpret the referenced content.
+func DispatchInProgress(state DispatchState) bool {
+	return ((state == DispatchPrepared) || (state == DispatchUnknown) || (state == DispatchAccepted))
+}
+
 type ArtifactReference struct {
 	TaskID string `json:"task_id"`
 	Path   string `json:"path"`
 }
 
-// DispatchInput is immutable. Empty timestamps select defaults only on creation.
 type DispatchInput struct {
 	ID         string              `json:"dispatch_id"`
 	TaskID     string              `json:"task_id"`
@@ -44,14 +44,11 @@ type DispatchInput struct {
 	ConfirmBy  time.Time           `json:"confirm_by"`
 }
 
-// ExecutionAuthorization is explicit on author writes, never inferred from the
-// latest snapshot. It is a fencing token, not a malicious-local-user boundary.
 type ExecutionAuthorization struct {
 	DispatchID string `json:"dispatch_id"`
 	Epoch      uint64 `json:"epoch"`
 }
 
-// DispatchReceipt binds the state transition and its evidence to one revision.
 type DispatchReceipt struct {
 	At             time.Time          `json:"at"`
 	CardRevision   uint64             `json:"card_revision"`
@@ -60,13 +57,12 @@ type DispatchReceipt struct {
 	Disposition    *ArtifactReference `json:"disposition,omitempty"`
 }
 
-// Dispatch is the committed protocol state. Transport never supplies Accepted.
 type Dispatch struct {
 	Execution       *DispatchExecution `json:"execution,omitempty"`
 	WrapUpAuthority *WrapUpAuthority   `json:"wrap_up_authority,omitempty"`
 	Schema          int                `json:"schema"`
 	Input           DispatchInput      `json:"intent"`
-	// Cycle and PreviousID are empty only on schema 1 records.
+
 	Cycle         string                 `json:"cycle,omitempty"`
 	PreviousID    string                 `json:"previous_dispatch_id,omitempty"`
 	MessageHash   string                 `json:"message_hash"`
@@ -89,8 +85,6 @@ const (
 var dispatchIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 var dispatchCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// NewDispatchID allocates a printable identity before any external send.
-func NewDispatchID() (string, error)      { return operationID() }
 func validDispatchID(id string) bool      { return len(id) <= 128 && dispatchIDPattern.MatchString(id) }
 func dispatchError(id string) error       { return kanbanError("board.dispatch_conflict", id) }
 func dispatchPath(id, name string) string { return "dispatches/" + id + "/" + name + ".json" }
@@ -107,7 +101,7 @@ func validReference(r ArtifactReference) bool {
 	return err == nil
 }
 func validateDispatchInput(in DispatchInput) error {
-	if !validDispatchID(in.ID) || !taskIDRe.MatchString(in.TaskID) || (in.Kind != "fix" && in.Kind != "sync" && in.Kind != "wrap-up") || strings.TrimSpace(in.Message) == "" || !utf8.ValidString(in.Message) || !dispatchCommitPattern.MatchString(in.Base) {
+	if !((in.Kind == "fix") || (in.Kind == "sync") || (in.Kind == "wrap-up")) || !((validDispatchID(in.ID)) && (taskIDRe.MatchString(in.TaskID)) && (strings.TrimSpace(in.Message) != "") && (utf8.ValidString(in.Message)) && (dispatchCommitPattern.MatchString(in.Base))) {
 		return dispatchError(in.ID)
 	}
 	for _, ref := range in.References {
@@ -117,38 +111,7 @@ func validateDispatchInput(in DispatchInput) error {
 	}
 	return nil
 }
-func sameDispatchInput(a, b DispatchInput) bool {
-	// Retry defaults must not reset durable creation or acknowledgement deadlines.
-	if a.CreatedAt.IsZero() {
-		a.CreatedAt = b.CreatedAt
-	}
-	if a.ConfirmBy.IsZero() {
-		a.ConfirmBy = b.ConfirmBy
-	}
-	// Section is a prepare-time stamp; callers may omit it on same-ID retries.
-	return reflect.DeepEqual(dispatchInputForCompare(a), dispatchInputForCompare(b))
-}
 
-func dispatchInputForCompare(in DispatchInput) DispatchInput {
-	if in.Evidence.Fix == nil {
-		return in
-	}
-	fix := *in.Evidence.Fix
-	findings := append([]DispatchFindingReference(nil), fix.Findings...)
-	for i := range findings {
-		findings[i].Section = ""
-	}
-	fix.Findings = findings
-	in.Evidence.Fix = &fix
-	return in
-}
-func putDispatch(tx *Transaction, d Dispatch) error {
-	b, err := json.Marshal(d)
-	if err != nil {
-		return err
-	}
-	return tx.Put(d.Input.TaskID, dispatchPath(d.Input.ID, "state"), string(b)+"\n")
-}
 func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 	var d Dispatch
 	if !validDispatchID(id) {
@@ -169,7 +132,7 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 	if err = json.Unmarshal([]byte(intent), &original); err != nil {
 		return d, err
 	}
-	if (d.Schema != 1 && d.Schema != dispatchSchema) || d.Schema == dispatchSchema && d.Cycle == "" || original.Cycle != d.Cycle || original.PreviousID != d.PreviousID || d.Input.TaskID != task || d.Input.ID != id || validateDispatchInput(d.Input) != nil || d.MessageHash != messageHash(d.Input.Message) || !reflect.DeepEqual(original.Input, d.Input) || original.MessageHash != d.MessageHash || d.Authorization.DispatchID != id || d.Authorization.Epoch == 0 || d.Revision == 0 || d.Input.CreatedAt.IsZero() || !d.Input.ConfirmBy.After(d.Input.CreatedAt) {
+	if !(((d.Schema == 1) || (d.Schema == dispatchSchema)) && (!(d.Schema == dispatchSchema) || (d.Cycle != ""))) || !((original.Cycle == d.Cycle) && (original.PreviousID == d.PreviousID) && (d.Input.TaskID == task) && (d.Input.ID == id) && (validateDispatchInput(d.Input) == nil)) || !((d.MessageHash == messageHash(d.Input.Message)) && (reflect.DeepEqual(original.Input, d.Input)) && (original.MessageHash == d.MessageHash)) || !((d.Authorization.DispatchID == id) && (d.Authorization.Epoch != 0) && (d.Revision != 0) && (!d.Input.CreatedAt.IsZero()) && (d.Input.ConfirmBy.After(d.Input.CreatedAt))) {
 		return d, dispatchError(id)
 	}
 	switch d.State {
@@ -190,7 +153,7 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 			return d, dispatchError(id)
 		}
 	}
-	if (d.State == DispatchAccepted || d.State == DispatchCompleted) && d.Accepted == nil || d.State == DispatchCompleted && d.Completed == nil {
+	if !((!(d.State == DispatchAccepted) && !(d.State == DispatchCompleted) || (d.Accepted != nil)) && (!(d.State == DispatchCompleted) || (d.Completed != nil))) {
 		return d, dispatchError(id)
 	}
 	if err := validateDispatchExecution(tx, d); err != nil {
@@ -208,247 +171,7 @@ func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
 	return d, nil
 }
 
-// requireDispatchCycle refuses to act on a round of an earlier execution. A
-// schema 1 record has no cycle and stays usable, so a dispatch in flight across
-// the upgrade does not become a dead end.
-func requireDispatchCycle(d Dispatch, s Snapshot) error {
-	if d.Cycle != "" && d.Cycle != planCycle(s) {
-		return kanbanError("board.dispatch_cycle_changed", d.Input.ID)
-	}
-	return nil
-}
-
-// ReadDispatch reads intent and receipts under one shared card lock.
-func ReadDispatch(root, task, id string) (d Dispatch, err error) {
-	err = WithTransaction(root, LockScope{Tasks: []string{task}, ReadOnly: true}, func(tx *Transaction) error { var e error; d, e = readDispatch(tx, task, id); return e })
-	return
-}
-
-// PrepareDispatch publishes a globally unique immutable intent and fences the
-// previous completed execution. Only one nonterminal intent can own a card.
-func PrepareDispatch(root string, in DispatchInput) (d Dispatch, err error) {
-	if in.ID == "" {
-		in.ID, err = NewDispatchID()
-		if err != nil {
-			return
-		}
-	}
-	in.CreatedAt = in.CreatedAt.UTC()
-	in.ConfirmBy = in.ConfirmBy.UTC()
-	if len(in.References) == 0 {
-		in.References = nil
-	}
-	if err = validateDispatchInput(in); err != nil {
-		return
-	}
-	scope, e := dispatchEvidenceScope(root, in)
-	if e != nil {
-		return d, e
-	}
-	err = WithTransaction(root, scope, func(tx *Transaction) error {
-		return tx.prepareDispatch(in, &d)
-	})
-	return
-}
-
-func (tx *Transaction) prepareDispatch(in DispatchInput, d *Dispatch) error {
-	// Copy fix evidence before stamping section so caller-owned bindings stay intact.
-	if in.Evidence.Fix != nil {
-		fix := *in.Evidence.Fix
-		fix.Findings = append([]DispatchFindingReference(nil), fix.Findings...)
-		fix.Authors = append([]DispatchAuthorReference(nil), fix.Authors...)
-		in.Evidence.Fix = &fix
-	}
-	if e := refuseBlockedWrapUp(tx, in); e != nil {
-		return e
-	}
-	registered, exists, e := tx.ReadGroup(dispatchRegistry, in.ID+".json")
-	if e != nil {
-		return e
-	}
-	if exists {
-		var old DispatchInput
-		if json.Unmarshal(registered, &old) != nil || !sameDispatchInput(in, old) {
-			return dispatchError(in.ID)
-		}
-		*d, e = readDispatch(tx, in.TaskID, in.ID)
-		return e
-	}
-	if e = validateDispatchEvidence(tx, in, true); e != nil {
-		return e
-	}
-	s, e := tx.Snapshot(in.TaskID)
-	if e != nil {
-		return e
-	}
-	if s.Entry.State != "working" && s.Entry.State != "review" {
-		return dispatchError(in.ID)
-	}
-	ledger, e := readExecutionLedger(tx, s)
-	if e != nil {
-		return e
-	}
-	if ledger.current != nil && ledger.current.StartUnfinished() {
-		return kanbanError("board.dispatch_start_unfinished", in.TaskID, ledger.current.Status)
-	}
-	current := authFrom(s.Text)
-	if current.DispatchID != "" {
-		previous, e := readDispatch(tx, in.TaskID, current.DispatchID)
-		if e != nil {
-			return e
-		}
-		if previous.State != DispatchCompleted && previous.State != DispatchFailed && previous.State != DispatchCancelled {
-			return dispatchError(in.ID)
-		}
-	}
-	if current.Epoch == ^uint64(0) {
-		return dispatchError(in.ID)
-	}
-	if in.CreatedAt.IsZero() {
-		in.CreatedAt = time.Now().UTC()
-	}
-	if in.ConfirmBy.IsZero() {
-		in.ConfirmBy = in.CreatedAt.Add(120 * time.Second)
-	}
-	if !in.ConfirmBy.After(in.CreatedAt) {
-		return dispatchError(in.ID)
-	}
-	rounds, e := dispatchRounds(tx, s)
-	if e != nil {
-		return e
-	}
-	*d = Dispatch{Schema: dispatchSchema, Input: in, Cycle: planCycle(s), MessageHash: messageHash(in.Message), Authorization: ExecutionAuthorization{in.ID, current.Epoch + 1}, Revision: 1, State: DispatchPrepared}
-	if len(rounds) > 0 {
-		d.PreviousID = rounds[len(rounds)-1].Input.ID
-	}
-	text, e := setMetadata(s.Text, "DISPATCH_ID", in.ID)
-	if e != nil {
-		return e
-	}
-	text, e = setMetadata(text, "EXECUTION_EPOCH", strconv.FormatUint(d.Authorization.Epoch, 10))
-	if e != nil {
-		return e
-	}
-	b, _ := json.Marshal(in)
-	if e = tx.PutGroup(dispatchRegistry, in.ID+".json", string(b)+"\n"); e != nil {
-		return e
-	}
-	if w := in.Evidence.WrapUp; w != nil {
-		if e = tx.Put(in.TaskID, w.Artifact.Path, reviewJSON(w.Git)); e != nil {
-			return e
-		}
-	}
-	original, _ := json.Marshal(d)
-	if e = tx.Put(in.TaskID, dispatchPath(in.ID, "intent"), string(original)+"\n"); e != nil {
-		return e
-	}
-	if e = putDispatch(tx, *d); e != nil {
-		return e
-	}
-	return tx.Put(in.TaskID, "spec.md", text)
-}
-
-// BeginDispatchAttempt CASes an uncertain send before invoking any external
-// transport. Retries require a new observation and the same intent revision.
-func BeginDispatchAttempt(root, task, id string, expected uint64, cardRevision ...uint64) (d Dispatch, err error) {
-	d, err = ReadDispatch(root, task, id)
-	if err != nil {
-		return
-	}
-	scope, err := dispatchEvidenceScope(root, d.Input)
-	if err != nil {
-		return d, err
-	}
-	err = WithTransaction(root, scope, func(tx *Transaction) error {
-		var e error
-		d, e = readDispatch(tx, task, id)
-		if e != nil {
-			return e
-		}
-		s, e := tx.Snapshot(task)
-		if e != nil {
-			return e
-		}
-		if d.WrapUpAuthority != nil {
-			return dispatchEvidenceError("wrap-up-only grant cannot launch or deliver")
-		}
-		if e = refuseBlockedWrapUp(tx, d.Input); e != nil {
-			return e
-		}
-		if e = requireDispatchCycle(d, s); e != nil {
-			return e
-		}
-		if e = validateDispatchEvidence(tx, d.Input, false); e != nil {
-			return e
-		}
-		if len(cardRevision) > 0 && s.Revision != cardRevision[0] {
-			return dispatchError(id)
-		}
-		if d.Revision != expected || authFrom(s.Text) != d.Authorization || (d.State != DispatchPrepared && d.State != DispatchUnknown) || !time.Now().Before(d.AcceptBefore()) {
-			return dispatchError(id)
-		}
-		d.State = DispatchUnknown
-		d.Revision++
-		d.Attempts++
-		return putDispatch(tx, d)
-	})
-	return
-}
-
-// ReauthorizeDispatch fences the previous executor on an explicitly authorized
-// takeover. Old receipts remain immutable in their epoch-specific paths.
-// Accepted work needs fresh stopped evidence and gets a new acceptance deadline.
-// Pending work retains its current deadline.
-func ReauthorizeDispatch(root, task, id string, expected uint64, stopped ...WrapUpExitEvidence) (d Dispatch, err error) {
-	err = WithTransaction(root, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
-		var e error
-		d, e = readDispatch(tx, task, id)
-		if e != nil {
-			return e
-		}
-		s, e := tx.Snapshot(task)
-		if e != nil {
-			return e
-		}
-		if d.WrapUpAuthority != nil || d.Revision != expected || authFrom(s.Text) != d.Authorization || d.State == DispatchCompleted || d.State == DispatchFailed || d.State == DispatchCancelled || d.Authorization.Epoch == ^uint64(0) {
-			return dispatchError(id)
-		}
-		if e = requireDispatchCycle(d, s); e != nil {
-			return e
-		}
-		now := time.Now().UTC()
-		execution := DispatchExecution{Epoch: d.Authorization.Epoch + 1, IssuedAt: now, ConfirmBy: d.AcceptBefore()}
-		if d.State == DispatchAccepted {
-			if len(stopped) != 1 || stopped[0].Outcome != "stopped" || !validDispatchExit(s, stopped[0], now) {
-				return dispatchEvidenceError("fresh confirmed exit required")
-			}
-			execution.Exit = &stopped[0]
-			execution.ConfirmBy = now.Add(120 * time.Second)
-		} else if !now.Before(execution.ConfirmBy) {
-			return dispatchError(id)
-		}
-		b, _ := json.Marshal(d)
-		if e = tx.Put(task, dispatchPath(id, "execution-"+strconv.FormatUint(d.Authorization.Epoch, 10)), string(b)+"\n"); e != nil {
-			return e
-		}
-		d.Execution = &execution
-		d.Authorization.Epoch++
-		d.Revision++
-		d.State = DispatchPrepared
-		d.Accepted = nil
-		d.Completed = nil
-		d.Attempts = 0
-		text, e := setMetadata(s.Text, "EXECUTION_EPOCH", strconv.FormatUint(d.Authorization.Epoch, 10))
-		if e != nil {
-			return e
-		}
-		if e = tx.Put(task, "spec.md", text); e != nil {
-			return e
-		}
-		if e = tx.Put(task, dispatchPath(id, "execution-"+strconv.FormatUint(d.Authorization.Epoch, 10)), reviewJSON(d)); e != nil {
-			return e
-		}
-		return putDispatch(tx, d)
-	})
+func (r *ReadTx) ReadDispatchFull(task, id string) (d Dispatch, err error) {
+	err = r.runBoardReadTx(func(tx *Transaction) error { var e error; d, e = readDispatch(tx, task, id); return e })
 	return
 }

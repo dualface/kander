@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestMain(m *testing.M) {
@@ -23,6 +25,7 @@ func TestMain(m *testing.M) {
 		os.Exit(runWindowsFakeReviewer())
 	}
 	terminaltest.ClearEnv()
+	clearExecutionEnv()
 	os.Exit(m.Run())
 }
 
@@ -123,9 +126,7 @@ type windowsHarness struct {
 func newWindowsHarness(t *testing.T, agent string) *windowsHarness {
 	t.Helper()
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	root := t.TempDir()
 	h := &windowsHarness{
 		t: t, root: root, self: self,
@@ -137,9 +138,7 @@ func newWindowsHarness(t *testing.T, agent string) *windowsHarness {
 		homeLog: filepath.Join(root, "home.log"),
 	}
 	for _, p := range []string{h.repo, h.tmp, h.home} {
-		if err := os.Mkdir(p, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Mkdir(p, 0o755))
 	}
 	gitRepo(t, h.repo, "init", "-q", "-b", "main")
 	h.base = commitFile(t, h.repo, "a.txt", "base\n", "基线")
@@ -191,30 +190,20 @@ func (h *windowsHarness) argv() []string {
 func leftoverRuntimes(t *testing.T, tmp, prefix string) {
 	t.Helper()
 	entries, err := os.ReadDir(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), prefix) {
-			t.Fatalf("runtime leftover %s", e.Name())
-		}
+		testassert.False(t, strings.HasPrefix(e.Name(), prefix), "runtime leftover %s", e.Name())
 	}
 }
 
 func TestWindowsCodexIsolationAndRuntimeLease(t *testing.T) {
 	h := newWindowsHarness(t, "codex")
 	code, out, err := h.review("codex", "PMQA", "确认改动正确")
-	if code != 0 {
-		t.Fatalf("code=%d err=%s", code, err)
-	}
-	if !strings.Contains(out, "REPORT BODY") {
-		t.Fatalf("out=%q", out)
-	}
+	testassert.Eq(t, code, 0, "code=%d err=%s", code, err)
+	testassert.Contains(t, out, "REPORT BODY", "out")
 	argv := h.argv()
 	assertArg(t, argv, "--sandbox", "read-only")
-	if !contains(argv, "--ephemeral") {
-		t.Fatalf("argv=%v", argv)
-	}
+	testassert.True(t, contains(argv, "--ephemeral"), "argv=%v", argv)
 	leftoverRuntimes(t, h.tmp, "codex-review.")
 }
 
@@ -225,83 +214,57 @@ func TestWindowsCodexSnapshotsSpecIntoRuntime(t *testing.T) {
 	promptLog := filepath.Join(h.root, "prompt.log")
 	t.Setenv("FAKE_REVIEW_PROMPT_LOG", promptLog)
 	specDir := filepath.Join(h.root, "private")
-	if err := os.Mkdir(specDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Mkdir(specDir, 0o755))
 	spec := filepath.Join(specDir, "spec.md")
-	if err := os.WriteFile(spec, []byte("# Spec\n\nSPEC BODY\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteFile(t, spec, "# Spec\n\nSPEC BODY\n")
 	code, _, errOut := h.review("codex", "PMQA", spec)
-	if code != 0 {
-		t.Fatalf("code=%d err=%s", code, errOut)
-	}
+	testassert.Eq(t, code, 0, "code=%d err=%s", code, errOut)
 	prompt := readFile(t, promptLog)
-	if strings.Contains(prompt, "Authoritative spec file: "+spec) {
-		t.Fatalf("prompt points at the original spec: %s", prompt)
-	}
-	if !strings.Contains(prompt, "codex-review.") || !strings.Contains(prompt, `\task-spec.md. Read it completely`) {
-		t.Fatalf("prompt must point at the runtime snapshot: %s", prompt)
-	}
-	if got := readFile(t, promptLog+".spec"); !strings.Contains(got, "SPEC BODY") {
-		t.Fatalf("snapshot content = %q", got)
-	}
+	testassert.NotContains(t, prompt, "Authoritative spec file: "+spec, "prompt points at the original spec")
+	testassert.False(t, !strings.Contains(prompt, "codex-review.") || !strings.Contains(prompt, `\task-spec.md. Read it completely`), "prompt must point at the runtime snapshot: %s", prompt)
+	testassert.Contains(t, readFile(t, promptLog+".spec"), "SPEC BODY", "snapshot content")
 	leftoverRuntimes(t, h.tmp, "codex-review.")
 }
 
 func TestWindowsClaudeIsolationArgv(t *testing.T) {
 	h := newWindowsHarness(t, "claude")
 	code, _, err := h.review("claude", "PMQA", "确认改动正确")
-	if code != 0 {
-		t.Fatalf("code=%d err=%s", code, err)
-	}
+	testassert.Eq(t, code, 0, "code=%d err=%s", code, err)
 	argv := h.argv()
 	assertArg(t, argv, "--permission-mode", "bypassPermissions")
 	assertArg(t, argv, "--disallowedTools", "Edit,Write")
 	for _, flag := range []string{"--add-dir", "--safe-mode", "--disable-slash-commands", "--no-session-persistence", "--tools"} {
-		if contains(argv, flag) {
-			t.Fatalf("unexpected %s in %v", flag, argv)
-		}
+		testassert.False(t, contains(argv, flag), "unexpected %s in %v", flag, argv)
 	}
 	cwd := strings.TrimSpace(readFile(t, h.cwdLog))
-	if cwd == h.repo {
-		t.Fatal("claude must run outside worktree")
-	}
+	testassert.NotEq(t, cwd, h.repo, "claude must run outside worktree")
 	leftoverRuntimes(t, h.tmp, "claude-review.")
 }
 
-func TestWindowsGrokIsolationArgv(t *testing.T) {
+func TestWindowsGrokRunsWithShellTool(t *testing.T) {
 	h := newWindowsHarness(t, "grok")
 	code, _, err := h.review("grok", "PMQA", "确认改动正确")
-	if code != 0 {
-		t.Fatalf("code=%d err=%s", code, err)
-	}
+	testassert.Eq(t, code, 0, "code=%d err=%s", code, err)
 	argv := h.argv()
-	assertArg(t, argv, "--sandbox", "read-only")
+	assertArg(t, argv, "--tools", "read_file,grep,list_dir,run_terminal_cmd")
+	assertArg(t, argv, "--permission-mode", "bypassPermissions")
+	testassert.False(t, contains(argv, "--sandbox"), "unexpected --sandbox in %v", argv)
 	for _, flag := range []string{"--no-memory", "--no-subagents"} {
-		if !contains(argv, flag) {
-			t.Fatalf("missing %s in %v", flag, argv)
-		}
+		testassert.True(t, contains(argv, flag), "missing %s in %v", flag, argv)
 	}
 }
 
 func TestWindowsCursorIsolationAndDirs(t *testing.T) {
 	h := newWindowsHarness(t, "cursor")
 	code, _, err := h.review("cursor", "PMQA", "确认改动正确")
-	if code != 0 {
-		t.Fatalf("code=%d err=%s", code, err)
-	}
+	testassert.Eq(t, code, 0, "code=%d err=%s", code, err)
 	argv := h.argv()
-	if !contains(argv, "--print") || !contains(argv, "--trust") {
-		t.Fatalf("argv=%v", argv)
-	}
+	testassert.False(t, !contains(argv, "--print") || !contains(argv, "--trust"), "argv=%v", argv)
 	assertArg(t, argv, "--output-format", "json")
 	cfg := strings.TrimSpace(readFile(t, filepath.Join(h.root, "cursor-config.log")))
 	data := strings.TrimSpace(readFile(t, filepath.Join(h.root, "cursor-data.log")))
 	cwd := strings.TrimSpace(readFile(t, h.cwdLog))
-	if cfg != cwd || data != cwd {
-		t.Fatalf("cursor dirs cfg=%q data=%q cwd=%q", cfg, data, cwd)
-	}
+	testassert.False(t, cfg != cwd || data != cwd, "cursor dirs cfg=%q data=%q cwd=%q", cfg, data, cwd)
 	leftoverRuntimes(t, h.tmp, "cursor-review.")
 }
 
@@ -310,9 +273,7 @@ func TestWindowsTimeoutKillsJob(t *testing.T) {
 	t.Setenv("FAKE_REVIEW_SLEEP", "1")
 	t.Setenv("CLAUDE_REVIEW_MAX_RUNTIME_SECONDS", "1")
 	code, _, err := h.review("claude", "PMQA", "确认改动正确")
-	if code != 124 || !strings.Contains(err, "Claude review exceeded 1 seconds") {
-		t.Fatalf("code=%d err=%q", code, err)
-	}
+	testassert.False(t, code != 124 || !strings.Contains(err, "Claude review exceeded 1 seconds"), "code=%d err=%q", code, err)
 	leftoverRuntimes(t, h.tmp, "claude-review.")
 }
 
@@ -321,45 +282,31 @@ func TestWindowsDelayedTamperCollected(t *testing.T) {
 	target := filepath.Join(h.repo, "escaped.txt")
 	t.Setenv("FAKE_DELAYED_TAMPER", target)
 	code, _, err := h.review("claude", "PMQA", "确认改动正确")
-	if code != 2 || !strings.Contains(err, "left background child processes") {
-		t.Fatalf("code=%d err=%q", code, err)
-	}
+	testassert.False(t, code != 2 || !strings.Contains(err, "left background child processes"), "code=%d err=%q", code, err)
 	time.Sleep(2200 * time.Millisecond)
-	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
-		t.Fatal("tamper file should not exist")
-	}
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(target))), "tamper file should not exist")
 }
 
 func TestWindowsUserProfileReviewHome(t *testing.T) {
 	h := newWindowsHarness(t, "codex")
 	profile := filepath.Join(h.root, "profile")
-	if err := os.Mkdir(profile, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(profile, ".codex"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Mkdir(profile, 0o755))
+	testassert.NoErr(t, os.Mkdir(filepath.Join(profile, ".codex"), 0o755))
 	t.Setenv("USERPROFILE", profile)
 	t.Setenv("HOME", "")
 	t.Setenv("CODEX_HOME", "")
 	code, _, err := h.review("codex", "PMQA", "确认改动正确")
-	if code != 0 {
-		t.Fatalf("code=%d err=%s", code, err)
-	}
+	testassert.Eq(t, code, 0, "code=%d err=%s", code, err)
 	got := strings.TrimSpace(readFile(t, h.homeLog))
 	want := filepath.Join(profile, ".codex")
-	if got != want && filepath.Clean(got) != filepath.Clean(want) {
-		t.Fatalf("CODEX_HOME=%q want %q", got, want)
-	}
+	testassert.False(t, got != want && filepath.Clean(got) != filepath.Clean(want), "CODEX_HOME=%q want %q", got, want)
 }
 
 func TestWindowsArgvMetacharactersThroughBootstrap(t *testing.T) {
 	h := newWindowsHarness(t, "codex")
 	t.Setenv("CODEX_REVIEW_MODEL", "gpt-5.6-sol&whoami")
 	code, _, err := h.review("codex", "PMQA", "确认改动正确")
-	if code != 0 {
-		t.Fatalf("code=%d err=%s", code, err)
-	}
+	testassert.Eq(t, code, 0, "code=%d err=%s", code, err)
 	argv := h.argv()
 	assertArg(t, argv, "--model", "gpt-5.6-sol&whoami")
 	assertArg(t, argv, "--sandbox", "read-only")

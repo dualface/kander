@@ -30,11 +30,14 @@
     ]
   },
   "hooks": {
-    "place_container": "herdr-core-place-tab"
+    "place_container": "herdr-core-place-tab",
+    "background_ready": "herdr-core-background-ready"
   },
   "launchers": {
     "herdr-core": {
       "auto_priority": 250,
+      "background": true,
+      "origin_env": ["HC_TERMINAL_ID", "HC_SOCKET", "HC_SESSION"],
       "requires": {
         "platform": "any",
         "binary": true,
@@ -88,6 +91,7 @@
             "KANBAN_DIR={env.KANBAN_DIR}",
             "KANDER_CONFIG={env.KANDER_CONFIG}",
             "KANDER_LANG={env.KANDER_LANG}",
+            "KANDER_CLIENT_HOME={env.KANDER_CLIENT_HOME}",
             "/bin/sh"
           ],
           "store": "new",

@@ -1,0 +1,22 @@
+{
+  "whatsnew.diff_groups": "任务组和 orchestrate 已停用，多任务串联改用自动接力。",
+  "whatsnew.diff_rules": "不再修改 Agent 全局配置，规则改为写入各项目的 AGENTS.md 等文件（需提交到仓库）。",
+  "whatsnew.diff_server": "看板数据改由后台服务保存，原有的 kanban/ 目录会保留，但不再更新。",
+  "whatsnew.diff_title": "相比 1.x 的主要变化",
+  "whatsnew.dismiss_failed": "保存不再提示设置失败：{{.V0}}",
+  "whatsnew.docs_link": "完整说明：https://github.com/dualface/kander/blob/main/docs/whats-new-2.0-cn.md",
+  "whatsnew.help_entry": "2.0 更新内容",
+  "whatsnew.intro": "2.0 改用后台服务保存看板，新增跨项目总览、多机执行和任务自动接力。",
+  "whatsnew.item_handoff_desc": "用前置依赖或接力链串联多张任务卡，授权后按顺序自动启动。",
+  "whatsnew.item_handoff_label": "自动接力",
+  "whatsnew.item_multi_host_desc": "多台主机共用同一看板服务，启动任务时可指定运行主机。",
+  "whatsnew.item_multi_host_label": "多机执行",
+  "whatsnew.item_overview_desc": "按 p 查看所有项目的进行中任务，按 Enter 直接切换。",
+  "whatsnew.item_overview_label": "跨项目总览",
+  "whatsnew.item_token_desc": "按任务难度分配模型，支持合并审查和执行 Agent 自审，降低 token 消耗。",
+  "whatsnew.item_token_label": "模型路由与审查",
+  "whatsnew.item_web_desc": "运行 kander web，在本地浏览器打开看板、任务详情和设置。",
+  "whatsnew.item_web_label": "Web 看板",
+  "whatsnew.keys_hint": "Enter/Esc 关闭 · x 不再提示 · ↑↓ 滚动",
+  "whatsnew.title": "Kander 2.0 更新内容"
+}

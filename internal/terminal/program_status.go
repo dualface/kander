@@ -1,11 +1,12 @@
 package terminal
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"strings"
 
-	"github.com/dualface/kander/internal/config"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 const programStatusError = "error"
@@ -28,14 +29,16 @@ const (
 	AgentUnreported
 )
 
-func (f PaneFacts) MatchAgent(agent string) AgentMatch {
+func (f PaneFacts) MatchAgent(agent string) AgentMatch { return f.MatchAgentWith(agent, nil) }
+
+func (f PaneFacts) MatchAgentWith(agent string, lookup config.AgentLookup) AgentMatch {
 	if !f.ProgramStatus {
 		if f.Agent == agent {
 			return AgentMatches
 		}
 		return AgentDiffers
 	}
-	definition, err := config.LoadAgent(agent)
+	definition, err := lookup.Agent(agent)
 	if err != nil {
 		return AgentUndecided
 	}
@@ -53,12 +56,7 @@ func (f PaneFacts) MatchAgent(agent string) AgentMatch {
 	return AgentDiffers
 }
 
-func (f PaneFacts) ReportedAgent() string {
-	if f.Agent != "" {
-		return f.Agent
-	}
-	return f.AgentApp
-}
+func (f PaneFacts) ReportedAgent() string { return cmp.Or(f.Agent, f.AgentApp) }
 
 const labelNameLimit = 23
 

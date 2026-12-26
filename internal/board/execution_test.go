@@ -1,9 +1,6 @@
 package board
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -12,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func ledgerOf(t *testing.T, root, id string) executionLedger {
@@ -25,9 +24,8 @@ func ledgerOf(t *testing.T, root, id string) executionLedger {
 		l, e = readExecutionLedger(tx, s)
 		return e
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return l
 }
 
@@ -43,251 +41,180 @@ func startedCard(t *testing.T, root, slug string) Entry {
 	t.Helper()
 	s := coordinatorTodo(t, root, slug)
 	moved, err := BeginTaskStart(s.Entry, root, TaskStartInput{Owner: "codex", Session: "codex"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+
 	return moved
 }
 
 func bound(t *testing.T, root, id string) Snapshot {
 	t.Helper()
 	s := transactionSnapshot(t, root, id)
-	if _, err := BindExecutionCursor(root, s.Entry); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+
 	return s
 }
 
 func TestLedgerRecordsEveryOwnershipChange(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	moved := startedCard(t, root, "ledger-chain")
 	id := moved.TaskID
-	if _, err := RecordExecutionWindow(root, moved, "tmux:s:w:p", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := ConfirmTaskStartSession(root, moved, "codex", "codex found"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, moved, "tmux:s:w:p", "")))
+	testassert.NoErr(t, ConfirmTaskStartSession(root, moved, "codex", "codex found"))
+
 	s := bound(t, root, id)
-	if _, err := RecordExecutionSession(context.Background(), root, s.Entry, "codex found", "codex repaired"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := RecordExecutionProcess(root, s.Entry, ExecutionProcess{Launcher: "foreground", AgentPID: 7}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Window: "foreground", Decision: "user"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := ConfirmTaskStart(root, s.Entry); err != nil {
-		t.Fatal(err)
-	}
-	review := transactionSnapshot(t, root, id)
-	if _, err := MoveEntry(review.Entry, root, "review"); err != nil {
-		t.Fatal(err)
-	}
-	review = transactionSnapshot(t, root, id)
-	if _, err := MoveWithOptions(review.Entry, root, "working", MoveOptions{Owner: "codex", Decision: "user"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionSession(t.Context(), root, s.Entry, "codex found", "codex repaired")))
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionProcess(root, s.Entry, ExecutionProcess{Launcher: "foreground", AgentPID: 7})))
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Window: "foreground", Decision: "user"})))
+	testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
+
+	review := mustMoveID(t, root, id, "review")
+	mustMove(t, root, review.Entry, "working", MoveOptions{Owner: "codex", Decision: "user"})
 	l := ledgerOf(t, root, id)
 	want := []string{TransitionStart, TransitionWindowUpdate, TransitionConfirm, TransitionSessionRepair, TransitionProcessIdentity, TransitionHandoff, TransitionConfirm, TransitionReclaim}
-	if !slices.Equal(chainKinds(l), want) {
-		t.Fatalf("chain %v", chainKinds(l))
-	}
+	testassert.DeepEq(t, chainKinds(l), want)
+
 	for i, link := range l.chain {
-		if link.Seq != uint64(i)+1 {
-			t.Fatalf("seq %d at %d", link.Seq, i)
-		}
+		testassert.Eq(t, link.Seq, uint64(i)+1, "seq %d at %d", link.Seq, i)
 	}
-	if l.current.Kind != ExecutionReclaim || l.current.Status != ExecutionRunning {
-		t.Fatalf("current %+v", l.current)
-	}
-	if err := l.assertCard(transactionSnapshot(t, root, id)); err != nil {
-		t.Fatal(err)
-	}
-	stored := filepath.Join(control(root, "groups", taskStartGroup, id), "transitions", "8.json")
-	if _, err := os.Stat(stored); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, l.current.Kind != ExecutionReclaim || l.current.Status != ExecutionRunning, "current %+v", l.current)
+	testassert.False(t, l.current.Session != "" || l.current.Window != "", "reclaim kept stale session/window in current record: %+v", l.current)
+
+	after := transactionSnapshot(t, root, id)
+	testassert.False(t, MetadataFrom(after.Text, FieldSession) != "" || MetadataFrom(after.Text, FieldWindow) != "", "reclaim kept stale SESSION/WINDOW in card header:\n%s", after.Text)
+
+	last := l.chain[len(l.chain)-1]
+	testassert.False(t, last.OldSession != "claude next" || last.OldWindow != "foreground" || last.NewSession != "" || last.NewWindow != "", "reclaim transition did not audit cleared SESSION/WINDOW: %+v", last)
+	testassert.NoErr(t, l.assertCard(after))
+	testassert.NoErr(t, boardStatErr(filepath.Join(control(root, "groups", taskStartGroup, id), "transitions", "8.json")))
 }
 
 func TestLedgerRecordsAreProducerOwned(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	moved := startedCard(t, root, "ledger-owned")
 	id := moved.TaskID
-	if err := ConfirmTaskStart(root, moved); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+
 	s := transactionSnapshot(t, root, id)
 	l := ledgerOf(t, root, id)
 	err := WithTransaction(root, LockScope{Groups: []string{taskStartGroup}, Tasks: []string{id}}, func(tx *Transaction) error {
-		if e := putRecordOriginal(tx, *l.current, "pending"); e == nil {
-			t.Fatal("an original was overwritten")
-		}
+		testassert.NotNil(t, putRecordOriginal(tx, *l.current, "pending"), "an original was overwritten")
+
 		replay := l
 		replay.chain = replay.chain[:1]
-		if e := putTransition(tx, &replay, l.chain[1]); e == nil {
-			t.Fatal("a transition was overwritten")
-		}
+		testassert.NotNil(t, putTransition(tx, &replay, l.chain[1]), "a transition was overwritten")
+
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The ledger is outside every card, so update has no path that reaches it.
+	testassert.NoErr(t, err)
+
 	for _, document := range []string{"../../.kander/groups/" + taskStartGroup + "/" + id + "/current.json", "transitions/1.json/../../x"} {
-		if err := UpdateDocument(root, id, UpdateOptions{Document: document, Text: "{}", ExpectedRevision: s.Revision}); err == nil {
-			t.Fatalf("update wrote %s", document)
-		}
+		testassert.Err(t, UpdateDocument(root, id, UpdateOptions{Document: document, Text: "{}", ExpectedRevision: s.Revision}), "update wrote %s", document)
 	}
 	for _, field := range []string{FieldOwner, FieldSession, FieldWindow} {
 		text, _ := setMetadata(s.Text, field, "forged")
-		if err := UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}); err == nil {
-			t.Fatalf("update changed %s", field)
-		}
+		testassert.Err(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}), "update changed %s", field)
 	}
 }
 
-// The entrance reports an executor write even when its own write then catches the
-// cursor up. Without the fact, the launcher's write would hide the executor's.
 func TestEntranceWritesOnLatestSnapshotAndReportsAdvance(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	moved := startedCard(t, root, "ledger-advance")
 	id := moved.TaskID
 	first, err := RecordExecutionWindow(root, moved, "first", "")
-	if err != nil || first.Advanced {
-		t.Fatalf("own write counted as advance: %+v %v", first, err)
-	}
+	testassert.False(t, err != nil || first.Advanced, "own write counted as advance: %+v %v", first, err)
+
 	s := transactionSnapshot(t, root, id)
 	updateSnapshot(t, root, s, s.Text+"\nexecutor record\n")
 	second, err := RecordExecutionWindow(root, moved, "second", "")
-	if err != nil || !second.Advanced {
-		t.Fatalf("executor write hidden: %+v %v", second, err)
-	}
+	testassert.False(t, err != nil || !second.Advanced, "executor write hidden: %+v %v", second, err)
+
 	third, err := RecordExecutionWindow(root, moved, "third", "")
-	if err != nil || third.Advanced || !moved.AdvancedPastCursor() {
-		t.Fatalf("advance fact: %+v %v", third, err)
-	}
+	testassert.False(t, err != nil || third.Advanced || !moved.AdvancedPastCursor(), "advance fact: %+v %v", third, err)
+
 	s = transactionSnapshot(t, root, id)
-	if !strings.Contains(s.Text, "executor record") || MetadataFrom(s.Text, FieldWindow) != "third" {
-		t.Fatalf("entrance lost a write: %s", s.Text)
-	}
-	if err := RollbackDocument(root, moved, s.Text, "todo"); err == nil {
-		t.Fatal("rollback erased executor work behind a current cursor")
-	}
+	testassert.False(t, !strings.Contains(s.Text, "executor record") || MetadataFrom(s.Text, FieldWindow) != "third", "entrance lost a write: %s", s.Text)
+	testassert.Err(t, RollbackDocument(root, moved, s.Text, "todo"), "rollback erased executor work behind a current cursor")
 }
 
 func TestEntranceFencesRecordAndCycle(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	moved := startedCard(t, root, "ledger-fence")
 	id := moved.TaskID
 	s := bound(t, root, id)
-	if _, err := BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := RecordExecutionWindow(root, moved, "stale", ""); !errors.Is(err, ErrExecutionSuperseded) {
-		t.Fatalf("a handed-off launcher wrote WINDOW: %v", err)
-	}
-	if err := ConfirmTaskStartSession(root, moved, "codex", "codex found"); !errors.Is(err, ErrExecutionSuperseded) {
-		t.Fatalf("a handed-off launcher confirmed: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
+	testassert.ErrIs(t, testassert.ErrOf(RecordExecutionWindow(root, moved, "stale", "")), ErrExecutionSuperseded, "a handed-off launcher wrote WINDOW")
+	testassert.ErrIs(t, ConfirmTaskStartSession(root, moved, "codex", "codex found"), ErrExecutionSuperseded, "a handed-off launcher confirmed")
 }
 
 func TestConfirmSessionIgnoresTheCardRevision(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	moved := startedCard(t, root, "ledger-confirm")
 	id := moved.TaskID
 	s := transactionSnapshot(t, root, id)
 	updateSnapshot(t, root, s, s.Text+"\nfast executor\n")
-	s = transactionSnapshot(t, root, id)
-	if _, err := MoveEntry(s.Entry, root, "review"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ConfirmTaskStartSession(root, moved, "codex", "codex found"); err != nil {
-		t.Fatal(err)
-	}
-	if got := ledgerOf(t, root, id).current; got.Status != ExecutionRunning || got.Session != "codex found" {
-		t.Fatalf("record %+v", got)
-	}
+	mustMoveID(t, root, id, "review")
+	testassert.NoErr(t, ConfirmTaskStartSession(root, moved, "codex", "codex found"))
+
+	got := ledgerOf(t, root, id).current
+	testassert.False(t, got.Status != ExecutionRunning || got.Session != "codex found", "record %+v", got)
 }
 
 func TestProcessIdentityIsWrittenOnce(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	moved := startedCard(t, root, "ledger-process")
 	before := transactionSnapshot(t, root, moved.TaskID)
-	if _, err := RecordExecutionProcess(root, moved, ExecutionProcess{Launcher: "console", AgentPID: 9}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := RecordExecutionProcess(root, moved, ExecutionProcess{Launcher: "console", AgentPID: 10}); err == nil {
-		t.Fatal("process identity was rewritten")
-	}
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionProcess(root, moved, ExecutionProcess{Launcher: "console", AgentPID: 9})))
+	testassert.Err(t, testassert.ErrOf(RecordExecutionProcess(root, moved, ExecutionProcess{Launcher: "console", AgentPID: 10})), "process identity was rewritten")
+
 	after := transactionSnapshot(t, root, moved.TaskID)
-	if after.Revision != before.Revision {
-		t.Fatal("process identity touched the card")
-	}
+	testassert.Eq(t, after.Revision, before.Revision, "process identity touched the card")
+
 	l := ledgerOf(t, root, moved.TaskID)
-	if l.current.Process == nil || l.current.Process.AgentPID != 9 || !slices.Contains(chainKinds(l), TransitionProcessIdentity) {
-		t.Fatalf("record %+v", l.current)
-	}
+	testassert.False(t, l.current.Process == nil || l.current.Process.AgentPID != 9 || !slices.Contains(chainKinds(l), TransitionProcessIdentity), "record %+v", l.current)
+
 	path := filepath.Join(control(root, "groups", taskStartGroup, moved.TaskID), l.current.ID, "process.json")
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, boardStatErr(path))
 }
 
 func TestPlainMoveToWorkingHasACurrentRecord(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	s := coordinatorTodo(t, root, "plain-working")
-	if _, err := MoveEntry(s.Entry, root, "working"); err != nil {
-		t.Fatal(err)
-	}
+	mustMoveEntry(t, root, s.Entry, "working")
 	cur := ledgerOf(t, root, s.Entry.TaskID).current
-	if cur == nil || cur.Status != ExecutionRunning || cur.Kind != ExecutionClaim || cur.Owner != "" {
-		t.Fatalf("record %+v", cur)
-	}
+	testassert.False(t, cur == nil || cur.Status != ExecutionRunning || cur.Kind != ExecutionClaim || cur.Owner != "", "record %+v", cur)
 }
 
 func TestTakeoverRollbackRestoresTheReplacedRecord(t *testing.T) {
-	root := tempBoard(t)
+	t.Parallel()
+	root := memBoard(t)
 	moved := startedCard(t, root, "takeover-rollback")
 	id := moved.TaskID
-	if err := ConfirmTaskStart(root, moved); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+
 	s := bound(t, root, id)
-	if _, err := RecordExecutionProcess(root, s.Entry, ExecutionProcess{Launcher: "foreground", AgentPID: 7}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := RollbackDocument(root, s.Entry, s.Text, "working"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionProcess(root, s.Entry, ExecutionProcess{Launcher: "foreground", AgentPID: 7})))
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next"})))
+	testassert.NoErr(t, RollbackDocument(root, s.Entry, s.Text, "working"))
+
 	after := transactionSnapshot(t, root, id)
 	cur := ledgerOf(t, root, id).current
-	if MetadataFrom(after.Text, FieldOwner) != "codex" || cur.Status != ExecutionRunning || cur.Kind != ExecutionStart || cur.Owner != "codex" {
-		t.Fatalf("record %+v", cur)
-	}
-	if cur.Process == nil || cur.Process.AgentPID != 7 {
-		t.Fatalf("the executor that stayed lost its identity: %+v", cur)
-	}
-	if err := ledgerOf(t, root, id).assertCard(after); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, MetadataFrom(after.Text, FieldOwner) != "codex" || cur.Status != ExecutionRunning || cur.Kind != ExecutionStart || cur.Owner != "codex", "record %+v", cur)
+	testassert.False(t, cur.Process == nil || cur.Process.AgentPID != 7, "the executor that stayed lost its identity: %+v", cur)
+	testassert.NoErr(t, ledgerOf(t, root, id).assertCard(after))
 }
 
-// An old binary decodes the record strictly and rejects it; a newer schema fails
-// closed the same way in this binary.
 func TestUnknownRecordSchemasFailClosed(t *testing.T) {
-	root := tempBoard(t)
-	moved := startedCard(t, root, "ledger-schema")
-	id := moved.TaskID
+	t.Parallel()
+	root := memBoard(t)
+	id := startedCard(t, root, "ledger-schema").TaskID
 	current := control(root, "groups", taskStartGroup, id, "current.json")
-	data, err := os.ReadFile(current)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var oldReader struct {
 		ID               string `json:"id"`
 		TaskID           string `json:"task_id"`
@@ -299,32 +226,21 @@ func TestUnknownRecordSchemasFailClosed(t *testing.T) {
 		Status           string `json:"status"`
 		FinishedRevision uint64 `json:"finished_revision,omitempty"`
 	}
-	if err = DecodeReviewJSON(data, &oldReader); err == nil {
-		t.Fatal("the old start attempt shape accepted a schema 2 record")
-	}
-	var record map[string]any
-	if err = json.Unmarshal(data, &record); err != nil {
-		t.Fatal(err)
-	}
+	testassert.Err(t, DecodeReviewJSON([]byte(boardReadPath(t, current)), &oldReader), "the old start attempt shape accepted a schema 2 record")
+
+	record := boardReadJSON[map[string]any](t, current)
 	record["schema"] = 3
-	next, _ := json.Marshal(record)
-	if err = os.WriteFile(current, next, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = CurrentExecution(root, id); err == nil {
-		t.Fatal("an unknown record schema was accepted")
-	}
+	boardWriteJSON(t, current, record)
+	testassert.Err(t, testassert.ErrOf3(CurrentExecution(root, id)), "an unknown record schema was accepted")
 }
 
-// The transition entrances are the only writers of OWNER, SESSION and WINDOW. The
-// packages that launch and notify may read those fields, never render them.
 func TestLaunchPackagesDoNotSpellExecutionFields(t *testing.T) {
+	t.Parallel()
 	forbidden := map[string]bool{"RenderField": true, "FieldLineRe": true, "WithResolvedRecord": true, "NewClaimMetadata": true}
-	for _, dir := range []string{"launch", "notify", "window"} {
+	for _, dir := range []string{"launch", "notify"} {
 		packages, err := parser.ParseDir(token.NewFileSet(), filepath.Join("..", dir), func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+
 		for _, pkg := range packages {
 			for name, file := range pkg.Files {
 				ast.Inspect(file, func(n ast.Node) bool {
@@ -336,4 +252,308 @@ func TestLaunchPackagesDoNotSpellExecutionFields(t *testing.T) {
 			}
 		}
 	}
+}
+
+func requireConflict(t *testing.T, err error) {
+	t.Helper()
+	requireBoardCode(t, err, "board.transaction_conflict")
+}
+
+func TestBindRefusesARecordNewerThanTheSnapshot(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "stale-snapshot")
+	id := moved.TaskID
+	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+
+	stale := transactionSnapshot(t, root, id)
+	s := bound(t, root, id)
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Window: "tmux:new"})))
+
+	requireConflict(t, testassert.ErrOf(BindExecutionCursor(root, stale.Entry)))
+	testassert.Err(t, testassert.ErrOf(RecordExecutionWindow(root, stale.Entry, "tmux:old", "")), "the stale cursor rewrote the successor's WINDOW")
+	testassert.Err(t, testassert.ErrOf(AdoptExecution(root, stale, "user")), "the stale cursor adopted the successor")
+	testassert.Eq(t, MetadataFrom(transactionSnapshot(t, root, id).Text, FieldWindow), "tmux:new", "window")
+}
+
+func TestBindRefusesTheFirstRecordAfterALegacySnapshot(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	stale := legacyStartedCard(t, root, "legacy-stale")
+	s := bound(t, root, stale.Entry.TaskID)
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next"})))
+	testassert.Err(t, testassert.ErrOf(BindExecutionCursor(root, stale.Entry)), "a legacy snapshot bound the first stored record")
+}
+
+func TestBindAcceptsTheRecordItsOwnWriteStored(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	s := legacyStartedCard(t, root, "legacy-own-write")
+	id := s.Entry.TaskID
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, s.Entry, "tmux:drifted", "")))
+	testassert.NoErr(t, RollbackDocument(root, s.Entry, s.Text, ""))
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, bound(t, root, id).Entry, TakeoverInput{Owner: "claude", Session: "claude next"})))
+	testassert.Err(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)), "the cursor bound a successor of the record it stored")
+}
+
+func TestBindAcceptsAConfirmedRecord(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "confirmed-snapshot")
+	s := transactionSnapshot(t, root, moved.TaskID)
+	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+}
+
+func TestBindRefusesACursorThatPinnedNothing(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "scan-cursor")
+	loaded, err := Scan(root)
+	testassert.NoErr(t, err)
+
+	entry, err := Locate(loaded, moved.TaskID)
+	testassert.NoErr(t, err)
+	testassert.Err(t, testassert.ErrOf(BindExecutionCursor(root, entry)), "a cursor that read no execution was bound")
+}
+
+const legacyAttemptID = "old-attempt"
+
+func legacyRunningCard(t *testing.T, root, slug string) Snapshot {
+	t.Helper()
+	s := legacyStartedCard(t, root, slug)
+	legacyAttempt(t, root, s, legacyAttemptID, "succeeded", s.Revision)
+	return transactionSnapshot(t, root, s.Entry.TaskID)
+}
+
+func legacyTakenOverCard(t *testing.T, root, slug string) Snapshot {
+	t.Helper()
+	s := legacyRunningCard(t, root, slug)
+	testassert.NoErr(t, writeLegacyTakeover(root, s, "claude", "claude old-takeover", "tmux:old"))
+
+	return transactionSnapshot(t, root, s.Entry.TaskID)
+}
+
+var legacyFixtures = []struct {
+	name  string
+	build func(*testing.T, string, string) Snapshot
+}{
+	{"started", legacyRunningCard},
+	{"taken over", legacyTakenOverCard},
+}
+
+var legacyFirstWrites = []struct {
+	name  string
+	write func(t *testing.T, root string, s Snapshot) error
+}{
+	{"window", func(_ *testing.T, root string, s Snapshot) error {
+		_, err := RecordExecutionWindow(root, s.Entry, "tmux:drifted", "")
+		return err
+	}},
+	{"session", func(t *testing.T, root string, s Snapshot) error {
+		_, err := RecordExecutionSession(t.Context(), root, s.Entry, MetadataFrom(s.Text, FieldSession), "repaired session")
+		return err
+	}},
+	{"process", func(_ *testing.T, root string, s Snapshot) error {
+		_, err := RecordExecutionProcess(root, s.Entry, ExecutionProcess{Launcher: "foreground", AgentPID: 7})
+		return err
+	}},
+	{"window restore", func(_ *testing.T, root string, s Snapshot) error {
+		text, err := setMetadata(s.Text, FieldWindow, "tmux:restored")
+		if err != nil {
+			return err
+		}
+		return RollbackDocument(root, s.Entry, text, "")
+	}},
+}
+
+func legacyOriginals(t *testing.T, root, id string) map[string]string {
+	t.Helper()
+	originals := map[string]string{}
+	for _, name := range []string{"pending.json", "result.json"} {
+		originals[name] = boardReadPath(t, filepath.Join(control(root, "groups", taskStartGroup, id), legacyAttemptID, name))
+	}
+	return originals
+}
+
+func requireRecordMatchesCard(t *testing.T, root, id string) ExecutionRecord {
+	t.Helper()
+	r, exists, err := CurrentExecution(root, id)
+	testassert.False(t, err != nil || !exists, "current record: exists=%v %v", exists, err)
+
+	owner, session, window := cardExecutionFacts(transactionSnapshot(t, root, id))
+	testassert.False(t, r.Owner != owner || r.Session != session || r.Window != window, "record %+v, card %q %q %q", r, owner, session, window)
+
+	return r
+}
+
+func TestFirstWriteKeepsALegacyCardWorking(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range legacyFixtures {
+		for _, first := range legacyFirstWrites {
+			t.Run(fixture.name+"/"+first.name, func(t *testing.T) {
+				root := memBoard(t)
+				id := fixture.build(t, root, "legacy-first").Entry.TaskID
+				originals := legacyOriginals(t, root, id)
+				testassert.NoErr(t, first.write(t, root, bound(t, root, id)))
+
+				requireRecordMatchesCard(t, root, id)
+				testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:second", "")), "second write: ")
+
+				requireRecordMatchesCard(t, root, id)
+				testassert.DeepEq(t, legacyOriginals(t, root, id), originals, "the attempt originals changed")
+			})
+		}
+	}
+}
+
+func TestFirstWriteLinksAnOldTakeover(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	id := legacyTakenOverCard(t, root, "legacy-owner").Entry.TaskID
+	view := ledgerOf(t, root, id)
+	testassert.False(t, view.current.ID == legacyAttemptID || view.current.PreviousID != legacyAttemptID || view.current.Owner != "claude", "view %+v", view.current)
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:drifted", "")))
+
+	l := ledgerOf(t, root, id)
+	testassert.False(t, l.current.ID == legacyAttemptID || l.current.PreviousID != legacyAttemptID || l.current.Kind != ExecutionTakeover || l.current.Owner != "claude", "record %+v", l.current)
+	testassert.Eq(t, strings.Join(chainKinds(l), " "), "start confirm handoff window-update")
+
+	handoff := l.chain[l.synthesized]
+	testassert.False(t, handoff.FromRecord != legacyAttemptID || handoff.ToRecord != l.current.ID || handoff.OldOwner != "codex" || handoff.NewOwner != "claude", "handoff %+v", handoff)
+}
+
+func TestTakeoverAroundAFirstWrite(t *testing.T) {
+	t.Parallel()
+	cases := map[string]bool{"before the first write": false, "after the first write": true}
+	for name, written := range cases {
+		for _, fixture := range legacyFixtures {
+			t.Run(fixture.name+" "+name, func(t *testing.T) {
+				root := memBoard(t)
+				id := fixture.build(t, root, "legacy-next").Entry.TaskID
+				if written {
+					testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:drifted", "")))
+				}
+				s := bound(t, root, id)
+				testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "grok", Session: "grok next"})))
+				testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
+				testassert.Eq(t, requireRecordMatchesCard(t, root, id).Owner, "grok")
+			})
+		}
+	}
+}
+
+func TestSynthesizedPrefixIgnoresTheCardOwner(t *testing.T) {
+	t.Parallel()
+	builds := map[string]func(*testing.T, string, string) Snapshot{"attempt": legacyRunningCard, "no attempt": legacyStartedCard}
+	for name, build := range builds {
+		t.Run(name, func(t *testing.T) {
+			root := memBoard(t)
+			id := build(t, root, "legacy-prefix").Entry.TaskID
+			testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:drifted", "")))
+
+			before := ledgerOf(t, root, id)
+			testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, bound(t, root, id).Entry, TakeoverInput{Owner: "grok", Session: "grok next"})))
+
+			after := ledgerOf(t, root, id)
+			testassert.NotEq(t, before.synthesized, 0)
+			testassert.Eq(t, after.synthesized, before.synthesized)
+			testassert.DeepEq(t, after.chain[:after.synthesized], before.chain[:before.synthesized], "prefix moved")
+		})
+	}
+	t.Run("old takeover", func(t *testing.T) {
+		root := memBoard(t)
+		s := legacyRunningCard(t, root, "legacy-old-owner")
+		id := s.Entry.TaskID
+		before := ledgerOf(t, root, id)
+		testassert.NoErr(t, writeLegacyTakeover(root, s, "claude", "claude old-takeover", "tmux:old"))
+		testassert.DeepEq(t, ledgerOf(t, root, id).chain, before.chain, "prefix moved")
+	})
+}
+
+func TestFirstWriteKeepsTheLedgerChecks(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	id := legacyRunningCard(t, root, "legacy-tamper").Entry.TaskID
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:drifted", "")))
+
+	path := filepath.Join(control(root, "groups", taskStartGroup, id), "current.json")
+	var record ExecutionRecord
+	testassert.NoErr(t, DecodeReviewJSON([]byte(boardReadPath(t, path)), &record))
+
+	tamper := map[string]struct {
+		change func(*ExecutionRecord)
+		want   string
+	}{
+		"finished revision": {func(r *ExecutionRecord) { r.FinishedRevision = 0 }, "start result original"},
+		"owner":             {func(r *ExecutionRecord) { r.Owner = "intruder" }, "start attempt original"},
+	}
+	for name, c := range tamper {
+		t.Run(name, func(t *testing.T) {
+			bad := record
+			c.change(&bad)
+			boardWritePath(t, path, reviewJSON(bad))
+			testassert.ErrContains(t, testassert.ErrOf3(CurrentExecution(root, id)), c.want)
+		})
+	}
+}
+
+func TestSetExecutionFieldInsertsBelowTheAnchor(t *testing.T) {
+	t.Parallel()
+	updated, err := setExecutionField("- OWNER: claude\n- SESSION: claude abc\n- WINDOW: old\n", FieldWindow, FieldSession, "herdr:w1:t9:w1:p9")
+	testassert.False(t, err != nil || !strings.Contains(updated, "- WINDOW: herdr:w1:t9:w1:p9\n"), "replace: %q %v", updated, err)
+
+	inserted, err := setExecutionField("- OWNER: claude\n- SESSION: claude abc\n- STARTED_AT: 2026-09-04 12:00\n", FieldWindow, FieldSession, "foreground")
+	testassert.False(t, err != nil || !strings.Contains(inserted, "- SESSION: claude abc\n- "+FieldWindow+": foreground\n"), "insert: %q %v", inserted, err)
+}
+
+func TestStartAndTakeoverKeepFieldsUnique(t *testing.T) {
+	t.Parallel()
+	legacy, _ := normalizeLegacyCard("# 旧卡\n\n- 创建时间: 2026-09-01 03:00\n- 负责人:\n- 会话:\n- 窗口:\n- 开始时间:\n- 完成时间:\n")
+
+	started, err := renderStart(legacy, "claude", TaskStartInput{Session: "claude abc", Window: "herdr:t1:p1"})
+	testassert.NoErr(t, err)
+
+	for _, name := range []string{FieldOwner, FieldSession, FieldWindow, FieldStartedAt} {
+		testassert.Len(t, FieldLineRe(name).FindAllString(started, -1), 1, "%s in %q", name, started)
+	}
+	for _, want := range []string{"- " + FieldOwner + ": claude\n", "- " + FieldSession + ": claude abc\n", "- " + FieldWindow + ": herdr:t1:p1\n"} {
+		testassert.Contains(t, started, want, "missing %q in %q", want, started)
+	}
+
+	takenOver, err := renderTakeover(legacy, TakeoverInput{Owner: "grok", Session: "grok xyz", Window: "tmux:s1:w1:p1"})
+	testassert.NoErr(t, err)
+
+	for _, name := range []string{FieldOwner, FieldSession, FieldWindow} {
+		testassert.Len(t, FieldLineRe(name).FindAllString(takenOver, -1), 1, "takeover %s in %q", name, takenOver)
+	}
+
+	old := "# Card\n\n- OWNER:\n- STARTED_AT:\n- FINISHED_AT:\n"
+	filled, err := renderStart(old, "claude", TaskStartInput{Session: "claude abc", Window: "foreground"})
+	testassert.NoErr(t, err)
+
+	want := "- " + FieldOwner + ": claude\n- " + FieldSession + ": claude abc\n- " + FieldWindow + ": foreground\n"
+	testassert.Contains(t, filled, want, "insert order: %q", filled)
+}
+
+func TestStartRetryCreatesNewClaimAndTakeoverPreservesIt(t *testing.T) {
+	t.Parallel()
+	original := "# Card\n\n- OWNER:\n- SESSION:\n- WINDOW:\n- STARTED_AT:\n\n## GOAL\n\nFixture.\n"
+	first, err := renderStart(original, "codex", TaskStartInput{Session: "codex", Window: "foreground"})
+	testassert.NoErr(t, err)
+
+	second, err := renderStart(original, "codex", TaskStartInput{Session: "codex", Window: "foreground"})
+	testassert.NoErr(t, err)
+
+	firstClaim, _ := SectionBody(first, "LIFECYCLE_DECISION")
+	secondClaim, _ := SectionBody(second, "LIFECYCLE_DECISION")
+	testassert.False(t, firstClaim == "" || firstClaim == secondClaim, "retry reused claim identity")
+
+	takeover, err := renderTakeover(second, TakeoverInput{Owner: "claude", Session: "claude next", Window: "foreground"})
+	testassert.NoErr(t, err)
+
+	takeoverClaim, _ := SectionBody(takeover, "LIFECYCLE_DECISION")
+	testassert.False(t, takeoverClaim != secondClaim || MetadataFrom(takeover, FieldStartedAt) != MetadataFrom(second, FieldStartedAt), "takeover changed execution cycle")
 }

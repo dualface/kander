@@ -5,13 +5,33 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/process"
-	"github.com/dualface/kander/internal/terminal/direct"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
 
-// processProbe is the kernel side of the identity check; tests replace it.
+type executionReaderKey struct{}
+
+type ExecutionReader func(context.Context, board.Entry) (board.ExecutionView, error)
+
+func WithExecutionReader(ctx context.Context, reader ExecutionReader) context.Context {
+	return context.WithValue(ctx, executionReaderKey{}, reader)
+}
+
+func WithExecutionView(ctx context.Context, view board.ExecutionView) context.Context {
+	return WithExecutionReader(ctx, func(context.Context, board.Entry) (board.ExecutionView, error) {
+		return view, nil
+	})
+}
+
+func readExecutionFromContext(ctx context.Context, entry board.Entry) (board.ExecutionView, error) {
+	if reader, ok := ctx.Value(executionReaderKey{}).(ExecutionReader); ok && reader != nil {
+		return reader(ctx, entry)
+	}
+	return board.ExecutionView{}, nil
+}
+
 var processProbe = struct {
 	supported func() bool
 	boot      func() (string, error)
@@ -22,10 +42,6 @@ var processProbe = struct {
 	observe:   process.ObserveProcess,
 }
 
-// classifyProcess checks the identity recorded for a launcher without a pane. The
-// first failed step decides, and only a complete match says alive. A process ID
-// alone proves nothing: identity is the boot, the ID, the kernel start time and the
-// executable together.
 func classifyProcess(ctx context.Context, entry board.Entry, text string, session TaskSession, window string) Report {
 	done := func(status, detail string) Report {
 		return report(entry, &session, status, window, window, detail, "")
@@ -36,7 +52,7 @@ func classifyProcess(ctx context.Context, entry board.Entry, text string, sessio
 		}
 		return done(Unknown, probe.FailureDetail(err))
 	}
-	view, err := board.ReadEntryExecution(ctx, entry)
+	view, err := readExecutionFromContext(ctx, entry)
 	if err != nil {
 		return failed(err)
 	}
@@ -67,7 +83,7 @@ func classifyProcess(ctx context.Context, entry board.Entry, text string, sessio
 	if agent.Start != recorded.AgentStart {
 		return done(Stopped, t("liveness.process_pid_reused", strconv.Itoa(recorded.AgentPID)))
 	}
-	if agent.Executable != recorded.Executable {
+	if recorded.Executable != "" && agent.Executable != recorded.Executable {
 		return done(IdentityMismatch, t("liveness.process_executable_mismatch", recorded.Executable, agent.Executable))
 	}
 	if view.Record.Owner != board.MetadataFrom(text, board.FieldOwner) || view.Record.Cycle != board.ExecutionCycle(entry, text) {

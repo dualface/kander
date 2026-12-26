@@ -1,0 +1,16 @@
+{"machine":"boardrecovery","depth":3,"params":[{}],"events":[{"event":"openSucceed","args":{}},{"event":"openFail","args":{"offlineTarget":true}},{"event":"openFail","args":{"offlineTarget":false}},{"event":"reopenPublish","args":{"closing":true}},{"event":"reopenPublish","args":{"closing":false}}]}
+{"params":0,"state":{"phase":"unopened"},"event":0,"accepted":true,"next":{"phase":"ready"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"unopened"},"event":1,"accepted":true,"next":{"phase":"openFailed"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"unopened"},"event":2,"accepted":true,"next":{"phase":"unopened"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"unopened"},"event":3,"accepted":true,"next":{"phase":"unopened"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"unopened"},"event":4,"accepted":true,"next":{"phase":"ready"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"ready"},"event":0,"accepted":false,"next":{"phase":"ready"},"queries":{"servesRequests":true}}
+{"params":0,"state":{"phase":"ready"},"event":1,"accepted":false,"next":{"phase":"ready"},"queries":{"servesRequests":true}}
+{"params":0,"state":{"phase":"ready"},"event":2,"accepted":false,"next":{"phase":"ready"},"queries":{"servesRequests":true}}
+{"params":0,"state":{"phase":"ready"},"event":3,"accepted":false,"next":{"phase":"ready"},"queries":{"servesRequests":true}}
+{"params":0,"state":{"phase":"ready"},"event":4,"accepted":false,"next":{"phase":"ready"},"queries":{"servesRequests":true}}
+{"params":0,"state":{"phase":"openFailed"},"event":0,"accepted":false,"next":{"phase":"openFailed"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"openFailed"},"event":1,"accepted":false,"next":{"phase":"openFailed"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"openFailed"},"event":2,"accepted":false,"next":{"phase":"openFailed"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"openFailed"},"event":3,"accepted":false,"next":{"phase":"openFailed"},"queries":{"servesRequests":false}}
+{"params":0,"state":{"phase":"openFailed"},"event":4,"accepted":false,"next":{"phase":"openFailed"},"queries":{"servesRequests":false}}

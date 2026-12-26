@@ -2,22 +2,22 @@ package takeover
 
 import (
 	"context"
-	"os/exec"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/launch"
-	"github.com/dualface/kander/internal/liveness"
-	"github.com/dualface/kander/internal/notify"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/liveness"
+	"github.com/dualface/kander/v2/internal/notify"
+	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 const pollInterval = 100 * time.Millisecond
 
 var (
-	lookPath = exec.LookPath
+	lookPath = process.LookPath
 	sleepFn  = time.Sleep
 	nowFn    = time.Now
 )
@@ -30,18 +30,19 @@ func takeoverError(id string, args ...any) error {
 	return &notify.Error{Message: config.Text(id, args...)}
 }
 
-// AgentExitCommand reads exit_command from the resolved agent definition,
-// including dialect inheritance. An omitted or empty value is refused so
-// dismiss keeps the container.
 func AgentExitCommand(agent string) (string, error) {
-	definition, err := config.LoadAgent(agent)
+	return agentExitCommand(nil, agent)
+}
+
+func agentExitCommand(lookup config.AgentLookup, agent string) (string, error) {
+	definition, err := lookup.Agent(agent)
 	if err != nil {
 		return "", err
 	}
-	if definition.ExitCommand == nil || *definition.ExitCommand == "" {
+	if definition.ExitCommand == "" {
 		return "", takeoverError("takeover.agent_exit_command_missing", agent)
 	}
-	return *definition.ExitCommand, nil
+	return definition.ExitCommand, nil
 }
 
 func probeConn(program string) terminal.Conn {
@@ -54,18 +55,10 @@ func paneFacts(backend terminal.Backend, program, paneID string, timeout time.Du
 	return backend.PaneFacts(ctx, probeConn(program), paneID)
 }
 
-// agentBackend is the backend that locates a session without a recorded
-// address, because its panes report agent identity.
-func agentBackend() (terminal.Backend, bool) {
-	return terminal.AddressFreeBackend()
-}
-
 func notInPath(backend terminal.Backend) error {
 	return takeoverError("terminal.executable_not_in_path", backend.Executable())
 }
 
-// closeContainer closes the container and reports a run failure with its
-// original error rather than the launch-time invocation wrapper.
 func closeContainer(backend terminal.Backend, program string, address terminal.Address) error {
 	err := backend.CloseContainer(context.Background(), probeConn(program), address)
 	commandErr, ok := terminal.AsCommandError(err)
@@ -78,7 +71,6 @@ func closeContainer(backend terminal.Backend, program string, address terminal.A
 	return takeoverError("launch.failed_to_close_tmux_window", commandErr.Cause.Error())
 }
 
-// sendAgentExit types the exit command into a pane without agent-aware delivery.
 func sendAgentExit(backend terminal.Backend, program, paneID, command string) error {
 	err := backend.DeliverText(context.Background(), probeConn(program), paneID, command)
 	if commandErr, ok := terminal.AsCommandError(err); ok {
@@ -87,7 +79,6 @@ func sendAgentExit(backend terminal.Backend, program, paneID, command string) er
 	return err
 }
 
-// validateAgentContainer requires the pane to still live in the target tab and that tab to hold only this pane.
 func validateAgentContainer(backend terminal.Backend, program string, address terminal.Address, pane terminal.PaneFacts) error {
 	if pane.Container != address.Container {
 		return takeoverError(
@@ -107,7 +98,6 @@ func validateAgentContainer(backend terminal.Backend, program string, address te
 	return nil
 }
 
-// validateProcessContainer requires the pane to still live in the target session/window and that window to hold only this pane.
 func validateProcessContainer(backend terminal.Backend, program string, address terminal.Address) error {
 	topology, err := backend.Topology(context.Background(), probeConn(program), address)
 	if err != nil {
@@ -131,11 +121,6 @@ func orNA(v string) string {
 		return "N/A"
 	}
 	return v
-}
-
-func agentCommandName(agent string) (string, error) {
-	definition, err := config.LoadAgent(agent)
-	return definition.ProcessName, err
 }
 
 func toLive(session launch.AgentSession) liveness.TaskSession {

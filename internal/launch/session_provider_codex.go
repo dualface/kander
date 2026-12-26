@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 type codexSessionProvider struct{}
@@ -43,12 +41,20 @@ func (codexSessionProvider) Snapshot(sessionLaunch) (map[string]struct{}, error)
 	return map[string]struct{}{}, nil
 }
 
-func (codexSessionProvider) Scan(l sessionLaunch, _ map[string]struct{}) (sessionScan, error) {
+func (p codexSessionProvider) Scan(l sessionLaunch, _ map[string]struct{}) (sessionScan, error) {
+	scan, err := p.rolloutScan(l.TaskID, l.CWD, l.Start)
+	if err != nil {
+		return nil, err
+	}
+	return codexScanner{scan}, nil
+}
+
+func (codexSessionProvider) rolloutScan(task, cwd string, floor time.Time) (*codexRolloutScan, error) {
 	root, err := filepath.Abs(codexSessionsRoot())
 	if err != nil {
 		return nil, err
 	}
-	return codexScanner{newCodexRolloutScan(root, codexPromptPrefixes(l.TaskID), l.Start, l.CWD)}, nil
+	return newCodexRolloutScan(root, codexPromptPrefixes(task), floor, cwd), nil
 }
 
 type codexScanner struct{ *codexRolloutScan }
@@ -80,18 +86,45 @@ func (s codexScanner) Candidates(ctx context.Context) ([]string, error) {
 	return nil, nil
 }
 
-func (codexSessionProvider) Resolve(ctx context.Context, taskID string) (string, error) {
-	return findCodexSession(ctx, taskID)
+type codexAdoptionScanner struct{ *codexRolloutScan }
+
+func (s codexAdoptionScanner) Candidates(ctx context.Context) ([]string, error) {
+	return s.candidates(ctx, nowFn())
 }
 
-func (codexSessionProvider) AdoptCandidates(task string, floor time.Time, cwd string) ([]string, error) {
-	root, err := filepath.Abs(codexSessionsRoot())
+func (p codexSessionProvider) AdoptionScan(task, cwd, taskFile string, floor time.Time) (sessionScan, error) {
+	scan, err := p.rolloutScan(task, cwd, floor)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := probe.WithDefaultTimeout(context.Background())
-	defer cancel()
-	return newCodexRolloutScan(root, codexPromptPrefixes(task), floor, cwd).candidates(ctx, nowFn())
+	scan.firstUserOnly = true
+	if taskFile != "" {
+		scan.prefixes, err = adoptionTaskFilePrefixes(task, taskFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return codexAdoptionScanner{scan}, nil
+}
+
+func adoptionTaskFilePrefixes(task, taskFile string) ([]string, error) {
+	paths, err := currentInstallPaths()
+	if err != nil {
+		return nil, err
+	}
+	var prefixes []string
+	for _, kind := range []string{"start", "resume", "takeover"} {
+		head, err := promptHead(paths, kind, task, "", 0)
+		if err != nil {
+			return nil, err
+		}
+		instruction, err := taskFileInstruction(paths, head, taskFile)
+		if err != nil {
+			return nil, err
+		}
+		prefixes = append(prefixes, instruction)
+	}
+	return prefixes, nil
 }
 
 const codexRolloutNameSkew = 26 * time.Hour
@@ -141,13 +174,15 @@ const (
 )
 
 type codexRolloutScan struct {
-	root        string
-	prefixes    []string
-	launchStart time.Time
-	cwd         string
-	reason      rolloutRejection
-	settled     map[string]rolloutRejection
-	opened      int
+	root          string
+	prefixes      []string
+	launchStart   time.Time
+	cwd           string
+	firstUserOnly bool
+	reason        rolloutRejection
+	settled       map[string]rolloutRejection
+
+	opened int
 }
 
 func newCodexRolloutScan(root string, prefixes []string, launchStart time.Time, cwd string) *codexRolloutScan {
@@ -214,7 +249,13 @@ func (s *codexRolloutScan) check(ctx context.Context, path string, entry os.DirE
 		return "", err
 	}
 	s.opened++
-	session, err := readRolloutSession(ctx, s.root, process.OpenFile{Path: path, Info: info}, s.prefixes, s.cwd, s.launchStart)
+	session, err := readRolloutSession(ctx, s.root, process.OpenFile{Path: path, Info: info}, s.prefixes, s.cwd, s.launchStart, s.firstUserOnly)
+	if session.limited {
+		s.reason = rolloutLimit
+		s.settled[path] = rolloutLimit
+	} else if session.id != "" && !session.stale && !session.bound && session.complete {
+		s.reason = max(s.reason, rolloutPromptMismatch)
+	}
 	if err != nil {
 		var mismatch *sessionDirectoryMismatch
 		if errors.As(err, &mismatch) {
@@ -225,8 +266,6 @@ func (s *codexRolloutScan) check(ctx context.Context, path string, entry os.DirE
 		return "", err
 	}
 	if session.limited {
-		s.reason = rolloutLimit
-		s.settled[path] = rolloutLimit
 		return "", nil
 	}
 	if session.id == "" {
@@ -279,10 +318,6 @@ func promptPrefixes(taskID string, kinds ...string) []string {
 	return out
 }
 
-func takeoverPromptPrefixes(taskID string) []string {
-	return promptPrefixes(taskID, "takeover")
-}
-
 func codexPromptPrefixes(taskID string) []string {
 	return promptPrefixes(taskID, "start", "resume", "takeover")
 }
@@ -294,153 +329,4 @@ func startsWithAny(text string, prefixes []string) bool {
 		}
 	}
 	return false
-}
-
-func codexRolloutMentionsTask(ctx context.Context, path string, prefixes []string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	stream := newRolloutStream(file)
-	var id string
-	mentioned := false
-	for {
-		var record rolloutRecord
-		if !stream.next(ctx, &record) {
-			break
-		}
-		if record.Type == "session_meta" {
-			id = record.Payload.ID
-		} else if record.matchesPrompt(ctx, prefixes, true) {
-			mentioned = true
-		}
-		if id != "" && mentioned {
-			return id
-		}
-	}
-	return ""
-}
-
-type fileInfo struct {
-	path string
-	mod  time.Time
-}
-
-func codexSessionsForTask(ctx context.Context, taskID string) ([]string, error) {
-	root, err := filepath.Abs(codexSessionsRoot())
-	if err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() {
-		return nil, launchError(
-			"launch.codex_sessions_directory_not_found_cannot_resume_with_context", root,
-		)
-	}
-	var files []fileInfo
-	_ = filepath.Walk(root, func(path string, fi os.FileInfo, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil || fi.IsDir() {
-			return nil
-		}
-		base := filepath.Base(path)
-		if strings.HasPrefix(base, "rollout-") && strings.HasSuffix(base, ".jsonl") {
-			files = append(files, fileInfo{path: path, mod: fi.ModTime()})
-		}
-		return nil
-	})
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(files, func(a, b fileInfo) int { return b.mod.Compare(a.mod) })
-	prefixes := codexPromptPrefixes(taskID)
-	var sessions []string
-	seen := map[string]struct{}{}
-	for _, f := range files {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		id := codexRolloutMentionsTask(ctx, f.path, prefixes)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if id != "" && sessionReferenceRe.MatchString(id) {
-			if _, ok := seen[id]; !ok {
-				seen[id] = struct{}{}
-				sessions = append(sessions, id)
-			}
-		}
-	}
-	return sessions, nil
-}
-
-func findCodexSession(ctx context.Context, taskID string) (string, error) {
-	sessions, err := codexSessionsForTask(ctx, taskID)
-	if err != nil {
-		return "", err
-	}
-	if len(sessions) > 0 {
-		return sessions[0], nil
-	}
-	root := codexSessionsRoot()
-	return "", launchError(
-		"launch.no_codex_execution_session_started_for_was_found_under", root, taskID,
-	)
-}
-
-func (codexSessionProvider) Prove(ctx context.Context, files process.ProcessFiles, task, reference, cwd string) (sessionProof, error) {
-	root, err := filepath.Abs(codexSessionsRoot())
-	if err != nil || files.Identity == "" {
-		return sessionProof{}, repairError("launch.session_repair_binding_missing")
-	}
-	var proof sessionProof
-	seen := make(map[string]bool)
-	prefixes := codexPromptPrefixes(task)
-	for _, observed := range files.Files {
-		if err := ctx.Err(); err != nil {
-			return sessionProof{}, err
-		}
-		path := observed.Path
-		base := filepath.Base(path)
-		rel, err := filepath.Rel(root, path)
-		if err != nil || !filepath.IsAbs(path) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || !strings.HasPrefix(base, "rollout-") || !strings.HasSuffix(base, ".jsonl") || seen[path] {
-			continue
-		}
-		seen[path] = true
-		id, err := readOpenSession(ctx, root, observed, prefixes, cwd)
-		if err != nil {
-			return sessionProof{}, err
-		}
-		if id == "" {
-			continue
-		}
-		if proof.reference != "" {
-			return sessionProof{}, repairError("launch.session_repair_binding_ambiguous")
-		}
-		proof = sessionProof{reference: id, process: files.Identity, path: path, info: observed.Info}
-	}
-	if proof.reference == "" {
-		return sessionProof{}, repairError("launch.session_repair_binding_missing")
-	}
-	if reference != "" && proof.reference != reference {
-		return sessionProof{}, repairError("launch.session_repair_binding_mismatch")
-	}
-	return proof, nil
-}
-
-func rolloutCreatedAt(payload, record string) time.Time {
-	for _, value := range []string{payload, record} {
-		if value == "" {
-			continue
-		}
-		created, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			return time.Time{}
-		}
-		return created
-	}
-	return time.Time{}
 }

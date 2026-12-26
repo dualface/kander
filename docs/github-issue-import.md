@@ -1,6 +1,6 @@
 # GitHub Issue Import
 
-The `kander issue import NUMBER` command converts a remote GitHub issue into a local Kander card in `backlog/`, storing the raw, untouched remote text in dedicated attachments.
+The `kander issue import NUMBER` command converts a remote GitHub issue into a Kander card in the project's `backlog` state on `kander server`, storing the raw, untouched remote text in dedicated attachments.
 
 The import operation is **idempotent**, **bounded**, and published within a **single exclusive-board transaction**, ensuring a card is never published without its source snapshot.
 
@@ -11,15 +11,18 @@ The import operation is **idempotent**, **bounded**, and published within a **si
 ```sh
 kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments]
                            [--type feature|bug|chore|research] [--large]
-                           [--language LANG] [--json]
+                           [--difficulty <routine|standard|hard|frontier>]
+                           [--risk <low|medium|high|critical>]
+                           [--scale <S|M|L>] [--language LANG]
 ```
 
 - `--repo`: Target repository identity (e.g. `github.com/owner/repo` or `owner/repo`). Reuses existing `gh` CLI credentials without asking for tokens.
 - `--comments`: Fetches the issue conversation thread. Omitted by default to minimize bandwidth.
 - `--type`: Overrides automatic label inference.
-- `--large`: Explicitly sets `SIZE: large`. Imported cards are always created in directory form.
+- `--large`: Compatibility option for `SIZE: large` (must agree with derived `SIZE` when decided). Imported cards store their source attachments alongside `spec.md` in `project.sqlite`.
+- `--difficulty`, `--risk`, `--scale`: Initial assessment fields (`routine|standard|hard|frontier`, `low|medium|high|critical`, `S|M|L`), working as for `kander new`.
 - `--language`: Sets the card's `LANGUAGE` field (defaults to the configured `agent_language`).
-- `--json`: Emits machine-readable output: `task_id`, `state`, `path`, `existing`, `source_key`, `source_url`, `comments_loaded`.
+- The global `--json` emits machine-readable output: `task_id`, `state`, `path`, `existing`, `source_key`, `source_url`, `comments_loaded`.
 
 ### Interactive TUI Overlay (`g`)
 
@@ -45,18 +48,18 @@ The unique identity binding of an imported card is its canonical source key:
 github://HOST/OWNER/REPO/issues/NUMBER
 ```
 
-- **Atomic Uniqueness Check**: Checked inside an exclusive `board.lock` transaction.
-- **Concurrent Imports**: Repeated calls or concurrent processes importing the same issue resolve to the identical task card (`existing: true`) without duplicate fetches.
+- **Atomic Uniqueness Check**: Checked inside an exclusive `project.sqlite` (`BEGIN IMMEDIATE`) write transaction.
+- **Concurrent imports** — A known binding skips the provider fetch. Concurrent clients that both see a missing binding may each fetch the issue. The server creates one anchor and returns that card to the other caller with `existing: true`.
 - **Readable Collision Resolution**: If a slug collision occurs, `-<8-hex-digits>` of the source key hash is appended to the task ID.
 
 ---
 
 ## 3. Attachments & Security Sanitization
 
-Every imported task directory stores two machine-managed source artifacts alongside `spec.md`:
+The server stores `spec.md` and both attachments inside `project.sqlite` (`task_documents` rows keyed by logical card-relative paths). The client sees a logical path such as `kander-server:<project>/<task-id>`.
 
 ```text
-kanban/backlog/<task-id>/
+<task-id>/ (in project.sqlite task_documents)
   ├── spec.md
   └── source/
       ├── github-issue.json    (Schema-versioned machine snapshot)
@@ -83,10 +86,10 @@ To prevent prompt injection, privilege escalation, or corrupted board states:
 
 ## 4. Issue Snapshot Cache
 
-The issues overlay maintains a local disk cache under:
+The Issues overlay caches snapshots in the private client project directory.
 
 ```text
-<board>/.kander/caches/issues/v1/<sha256(source_key)>.json
+<client-home>/projects/<namespace>/.kander/caches/issues/v1/<sha256(source_key)>.json
 ```
 
 - **Instant Paint**: Displays cached body and comments immediately upon row selection while the network fetches updates in the background.

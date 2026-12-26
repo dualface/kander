@@ -1,0 +1,1 @@
+First read {{.AgentsRules}}, run {{.Command}} config --json --brief to read the current configuration, then read {{.CoreRules}} and follow it; it names every other rule text this card needs and when to read it. If configuration cannot be read, stop affected Kander operations and report the error.

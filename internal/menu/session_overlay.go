@@ -1,38 +1,30 @@
 package menu
 
 import (
-	"github.com/dualface/kander/internal/config"
+	"slices"
+
+	"github.com/dualface/kander/v2/internal/config"
 )
 
-// EditingOverlay reports whether the session is editing the project overlay.
 func (s *Session) EditingOverlay() bool {
 	return s != nil && s.Target == config.TargetOverlay
 }
 
-// AvailableTargets returns the Options tabs for the current install mode.
 func (s *Session) AvailableTargets() []string {
-	if s == nil {
-		return config.OptionsTargets(config.ModeGlobal)
-	}
-	return config.OptionsTargets(s.InstallMode)
+	return config.OptionsTargets()
 }
 
-// HasUnsaved reports whether either tab still has unpublished edits.
 func (s *Session) HasUnsaved() bool {
-	return s != nil && (s.ScopeDirty || s.OverlayDirty)
+	return s != nil && (s.ScopeDirty || s.OverlayDirty || s.PolicyDirty())
 }
 
-// FieldOverridden reports overlay key presence for the current edit buffer.
 func (s *Session) FieldOverridden(path ...string) bool {
 	if s == nil || !s.EditingOverlay() {
 		return false
 	}
-	return config.OverlayHasReviewPath(s.overlayRaw, path...)
+	return config.OverlayHasReviewPath(s.overlayRaw, path...) || config.OverlayHasExecutionPath(s.overlayRaw, path...)
 }
 
-// FormatInherited renders an uncovered Project-tab value as "(inherited value)".
-// Selects append it to the label; Inputs place it inside the field.
-// Parentheses are always ASCII so CJK fullwidth （） cannot widen the chrome.
 func (s *Session) FormatInherited(value string) string {
 	if value == "" {
 		value = config.Text("flow.cli_default")
@@ -42,7 +34,6 @@ func (s *Session) FormatInherited(value string) string {
 
 func (s *Session) initOverlayState() {
 	s.Target = config.TargetScope
-	s.InstallMode = config.ModeGlobal
 	s.overlayRaw = map[string]any{}
 	s.overlayExisting = map[string]any{}
 	s.scopeConfig = s.Config
@@ -52,11 +43,6 @@ func (s *Session) initOverlayState() {
 }
 
 func (s *Session) loadOverlayContext() error {
-	paths, err := config.CurrentInstallPaths()
-	if err != nil {
-		return err
-	}
-	s.InstallMode = paths.Mode
 	base, err := config.ConfigPath()
 	if err != nil {
 		return err
@@ -75,44 +61,26 @@ func (s *Session) loadOverlayContext() error {
 		s.overlayRaw = raw
 		s.overlayExisting = config.CloneOverlay(raw)
 	}
-	if err := s.ensureScopeRaw(); err != nil {
-		return err
-	}
-	if paths.Mode == config.ModeProject {
-		return s.SetTarget(config.TargetOverlay)
-	}
-	return nil
+	return s.ensureScopeRaw()
 }
 
-// AttachOverlay installs a test overlay location without probing the real cwd.
-func (s *Session) AttachOverlay(mode config.Mode, loc config.OverlayLocation, raw map[string]any) error {
-	s.InstallMode = mode
+func (s *Session) AttachOverlay(loc config.OverlayLocation, raw map[string]any) error {
 	s.OverlayLocation = loc
 	s.overlayRaw = config.CloneOverlay(raw)
 	s.overlayExisting = config.CloneOverlay(raw)
-	if err := s.ensureScopeRaw(); err != nil {
-		return err
-	}
-	if mode == config.ModeProject {
-		return s.SetTarget(config.TargetOverlay)
-	}
-	return nil
+	return s.ensureScopeRaw()
 }
 
-// PreferProjectTabIfPresent switches Options to the Project tab when a global
-// install already has project overlay settings. Doctor and other callers keep
-// the Global buffer until they opt in through the Options panel.
 func (s *Session) PreferProjectTabIfPresent() error {
-	if s == nil || s.InstallMode != config.ModeGlobal || len(s.AvailableTargets()) < 2 {
+	if s == nil {
 		return nil
 	}
-	if len(s.overlayRaw) == 0 || s.Target == config.TargetOverlay {
+	if !config.OverlayHasCustomization(s.overlayRaw) || s.Target == config.TargetOverlay {
 		return nil
 	}
 	return s.SetTarget(config.TargetOverlay)
 }
 
-// SetTarget switches the edit buffer. Unsaved edits on the other tab are kept.
 func (s *Session) SetTarget(target string) error {
 	if target == config.TargetOverlay {
 		merged, err := s.previewOverlay()
@@ -131,14 +99,14 @@ func (s *Session) SetTarget(target string) error {
 			s.scopeConfig = s.Config
 		}
 		s.Target = target
-		s.Config = merged
+		s.setConfig(merged)
 		return nil
 	}
 	if s.scopeConfig == nil {
 		s.scopeConfig = s.Config
 	}
 	s.Target = target
-	s.Config = s.scopeConfig
+	s.setConfig(s.scopeConfig)
 	return nil
 }
 
@@ -176,7 +144,7 @@ func (s *Session) rebuildOverlayConfig() error {
 		return err
 	}
 	s.overlayDraft = false
-	s.Config = merged
+	s.setConfig(merged)
 	return nil
 }
 
@@ -193,7 +161,7 @@ func (s *Session) applyOverlayEdit(mutate func(map[string]any)) error {
 	s.overlayRaw = candidate
 	s.OverlayDirty = true
 	s.overlayDraft = false
-	s.Config = merged
+	s.setConfig(merged)
 	return nil
 }
 
@@ -233,44 +201,48 @@ func (s *Session) noteOverride(path []string, value any) error {
 	}
 	err := s.applyOverlaySet(path, value)
 	if err != nil {
-		// Keep invalid edits visible and dirty. Save validates this same candidate
-		// and reports the error instead of silently publishing the old overlay.
-		config.OverlaySet(s.overlayRaw, value, path...)
-		s.OverlayDirty = true
-		s.overlayDraft = true
-		// Model inputs may still reference a map replaced by a previous merge.
-		// Rebuild the visible draft from raw edits rather than that old map.
-		if draft, draftErr := s.previewOverlayDraft(s.overlayRaw); draftErr == nil {
-			s.Config = draft
-		}
+		s.keepOverlayDraft(func(overlay map[string]any) {
+			config.OverlaySet(overlay, value, path...)
+		})
 	}
 	return err
 }
 
-// OptionsSectionOverlayRoots lists the overlay paths owned by one Options page.
+func (s *Session) keepOverlayDraft(edit func(map[string]any)) {
+	edit(s.overlayRaw)
+	s.OverlayDirty = true
+	s.overlayDraft = true
+
+	if draft, err := s.previewOverlayDraft(s.overlayRaw); err == nil {
+		s.setConfig(draft)
+	}
+}
+
 func OptionsSectionOverlayRoots(section string) [][]string {
 	switch section {
 	case "interface":
 		return [][]string{{"language"}, {"agent_language"}, {"tui"}}
 	case "execution":
-		return [][]string{{"kanban_agents"}, {"chat_agent"}, {"launcher"}, {"extended_launch_timeouts"}, {"models", "kanban"}, {"models", "chat"}}
+		return [][]string{{"kanban_agent"}, {"kanban_agents"}, {"chat_agent"}, {"launcher"}, {"extended_launch_timeouts"}, {"models", "kanban"}, {"models", "chat"}}
 	case "review":
-		return [][]string{{"reviewers"}, {"models", "review_roles"}}
+		return [][]string{{"reviewers"}, {"review_mode"}, {"combined_review"}, {"models", "review_roles"}}
 	case "review_stages":
 		return [][]string{{"review_stages"}}
-	case "rules":
-		return [][]string{{"rules"}, {"issue"}, {"git"}}
+	case "workflow":
+		return [][]string{{"git"}, {"issue"}}
 	default:
 		return nil
 	}
 }
 
-// SectionHasOverrides reports whether the Project tab has any override for the page.
 func (s *Session) SectionHasOverrides(section string) bool {
 	if s == nil || !s.EditingOverlay() {
 		return false
 	}
 	for _, path := range OptionsSectionOverlayRoots(section) {
+		if len(path) == 1 && path[0] == "kanban_agent" && overlayHasUnknownKanbanAgent(s.overlayRaw) {
+			continue
+		}
 		if config.OverlayHas(s.overlayRaw, path...) {
 			return true
 		}
@@ -278,191 +250,177 @@ func (s *Session) SectionHasOverrides(section string) bool {
 	return false
 }
 
-// RestoreSection clears every Project-tab override owned by one Options page.
+func (s *Session) commitOverlayRestore(mutate func(map[string]any), onCommit func()) error {
+	if err := s.ensureScopeRaw(); err != nil {
+		return err
+	}
+	candidate, ignored := config.CloneOverlay(s.overlayRaw), config.OverlayIgnored(s.scopeRaw, s.overlayRaw)
+	mutate(candidate)
+	config.OverlayKeep(candidate, ignored)
+	merged, err := config.MergeOverlayOnRaw(s.scopeRaw, candidate)
+	if err != nil {
+		if !s.overlayDraft {
+			return err
+		}
+		if merged, err = s.previewOverlayDraft(candidate); err != nil {
+			return err
+		}
+		s.overlayDraft = true
+	} else {
+		s.overlayDraft = false
+	}
+	s.overlayRaw, s.OverlayDirty = candidate, true
+	onCommit()
+	if s.EditingOverlay() {
+		s.setConfig(merged)
+	}
+	return nil
+}
+
 func (s *Session) RestoreSection(section string) error {
 	roots := OptionsSectionOverlayRoots(section)
 	if len(roots) == 0 {
 		return nil
 	}
-	if err := s.ensureScopeRaw(); err != nil {
-		return err
-	}
-	candidate := config.CloneOverlay(s.overlayRaw)
-	ignored := config.OverlayIgnored(s.scopeRaw, s.overlayRaw)
-	for _, path := range roots {
-		if len(path) > 0 && path[0] == "review_stages" {
-			expandReviewStagesOverlay(candidate)
+	return s.commitOverlayRestore(func(candidate map[string]any) {
+		for _, path := range roots {
+			if len(path) == 1 && path[0] == "kanban_agent" && overlayHasUnknownKanbanAgent(candidate) {
+				continue
+			}
+			if len(path) > 0 && path[0] == "review_stages" {
+				expandReviewStagesOverlay(candidate)
+			}
+			if len(path) > 0 && path[0] == "reviewers" {
+				expandReviewersOverlay(candidate)
+			}
+			config.OverlayDelete(candidate, path...)
 		}
-		if len(path) > 0 && path[0] == "reviewers" {
-			expandReviewersOverlay(candidate)
+	}, func() {
+		for _, path := range roots {
+			s.forgetRestoredOverlay(path)
 		}
-		config.OverlayDelete(candidate, path...)
-	}
-	// Clearing the page's overrides must not clear what this version does not know.
-	config.OverlayKeep(candidate, ignored)
-	merged, err := config.MergeOverlayOnRaw(s.scopeRaw, candidate)
-	if err != nil {
-		if !s.overlayDraft {
-			return err
-		}
-		merged, err = s.previewOverlayDraft(candidate)
-		if err != nil {
-			return err
-		}
-		s.overlayDraft = true
-	} else {
-		s.overlayDraft = false
-	}
-	s.overlayRaw = candidate
-	s.OverlayDirty = true
-	if s.EditingOverlay() {
-		s.Config = merged
-	}
-	return nil
+	})
 }
 
-// RestoreInherit deletes an overlay key and refreshes the effective view.
-// Restoring a Project-tab execution agent also clears that scale's model
-// overrides for the agent that was stored in the overlay.
+func overlayHasUnknownKanbanAgent(overlay map[string]any) bool {
+	legacy, ok := overlayStringAt(overlay, "kanban_agent")
+	return ok && legacy != "" && !config.HasAgent(legacy)
+}
+
 func (s *Session) RestoreInherit(path ...string) error {
 	if len(path) == 0 {
 		return nil
 	}
-	if err := s.ensureScopeRaw(); err != nil {
-		return err
-	}
-	candidate := config.CloneOverlay(s.overlayRaw)
-	ignored := config.OverlayIgnored(s.scopeRaw, s.overlayRaw)
-	if len(path) == 3 && path[0] == "review_stages" {
-		expandReviewStagesOverlay(candidate)
-		config.OverlayDeleteReviewRole(candidate, "review_stages", path[1], path[2])
-	}
-	if len(path) == 3 && path[0] == "reviewers" {
-		expandReviewersOverlay(candidate)
-		s.preserveOtherReviewScale(candidate, path[2], path[1])
-		for _, suffix := range []string{"_model", "_effort", "_agent"} {
-			config.OverlayDeleteReviewRoleModel(candidate, path[2], path[1]+suffix)
+	return s.commitOverlayRestore(func(candidate map[string]any) {
+		switch {
+		case len(path) == 3 && path[0] == "review_stages":
+			expandReviewStagesOverlay(candidate)
+			config.OverlayDeleteReviewRole(candidate, "review_stages", path[1], path[2])
+		case len(path) == 3 && path[0] == "reviewers":
+			expandReviewersOverlay(candidate)
+			s.preserveOtherReviewScale(candidate, path[2], path[1])
+			for _, suffix := range []string{"_model", "_effort", "_agent"} {
+				config.OverlayDeleteReviewRoleModel(candidate, path[2], path[1]+suffix)
+			}
+			config.OverlayDeleteReviewRole(candidate, "reviewers", path[1], path[2])
+		case len(path) >= 3 && path[0] == "models" && path[1] == "review_roles":
+			field := ""
+			if len(path) >= 4 {
+				field = path[3]
+			}
+			config.OverlayDeleteReviewRoleModel(candidate, path[2], field)
+		case len(path) == 2 && path[0] == "kanban_agents":
+			agent, _ := overlayStringAt(candidate, path...)
+			config.OverlayDelete(candidate, path...)
+			if agent != "" && config.HasAgent(agent) {
+				deleteKanbanScaleModelKeys(candidate, agent, path[1])
+				if path[1] == "hard" {
+					if legacy, ok := overlayStringAt(candidate, "kanban_agent"); ok && legacy == agent {
+						config.OverlayDelete(candidate, "kanban_agent")
+					}
+				}
+			}
+		default:
+			if len(path) == 3 && path[0] == "combined_review" && path[2] == "agent" {
+				config.OverlayDelete(candidate, "combined_review", path[1], "model")
+				config.OverlayDelete(candidate, "combined_review", path[1], "effort")
+			}
+			config.OverlayDelete(candidate, path...)
 		}
-		config.OverlayDeleteReviewRole(candidate, "reviewers", path[1], path[2])
-	}
-	if len(path) >= 3 && path[0] == "models" && path[1] == "review_roles" {
-		field := ""
-		if len(path) >= 4 {
-			field = path[3]
-		}
-		config.OverlayDeleteReviewRoleModel(candidate, path[2], field)
-	}
-	if len(path) == 2 && path[0] == "kanban_agents" {
-		agent, _ := overlayStringAt(candidate, path...)
-		config.OverlayDelete(candidate, path...)
-		// An agent this version does not know keeps its model overrides.
-		if agent != "" && config.HasAgent(s.Config, agent) {
-			deleteKanbanScaleModelKeys(candidate, agent, path[1])
-		}
-	} else if !(len(path) == 3 && (path[0] == "review_stages" || path[0] == "reviewers") || len(path) >= 3 && path[0] == "models" && path[1] == "review_roles") {
-		config.OverlayDelete(candidate, path...)
-	}
-	config.OverlayKeep(candidate, ignored)
-	merged, err := config.MergeOverlayOnRaw(s.scopeRaw, candidate)
-	if err != nil {
-		if !s.overlayDraft {
-			return err
-		}
-		merged, err = s.previewOverlayDraft(candidate)
-		if err != nil {
-			return err
-		}
-		s.overlayDraft = true
-	} else {
-		s.overlayDraft = false
-	}
-	s.overlayRaw = candidate
-	s.OverlayDirty = true
-	if s.EditingOverlay() {
-		s.Config = merged
-	}
-	return nil
+	}, func() { s.forgetRestoredOverlay(path) })
 }
 
 func deleteKanbanScaleModelKeys(overlay map[string]any, agent, scale string) {
-	if overlay == nil || agent == "" || scale == "" {
-		return
+	if overlay != nil && agent != "" && scale != "" {
+		config.OverlayDelete(overlay, "models", "kanban", agent, scale+"_model")
+		config.OverlayDelete(overlay, "models", "kanban", agent, scale+"_effort")
 	}
-	config.OverlayDelete(overlay, "models", "kanban", agent, scale+"_model")
-	config.OverlayDelete(overlay, "models", "kanban", agent, scale+"_effort")
 }
 
 func overlayStringAt(overlay map[string]any, path ...string) (string, bool) {
-	if !config.OverlayHas(overlay, path...) {
+	v, ok := config.OverlayGet(overlay, path...)
+	if !ok {
 		return "", false
 	}
-	current := any(overlay)
-	for _, key := range path {
-		obj, ok := current.(map[string]any)
-		if !ok {
-			return "", false
-		}
-		current = obj[key]
-	}
-	text, ok := current.(string)
+	text, ok := v.(string)
 	return text, ok
 }
 
-// SetTUIField updates one TUI key so a Project-tab edit cannot copy the whole section.
-// An invalid overlay edit remains visible and dirty; the returned error also blocks Save.
 func (s *Session) SetTUIField(field string, value any) error {
 	if s.Config == nil {
 		return nil
 	}
 	switch field {
 	case "theme":
-		if text, ok := value.(string); ok {
-			s.Config.TUI.Theme = text
+		if v, ok := value.(string); ok {
+			s.Config.TUI.Theme = v
 		}
 	case "theme_light":
-		if text, ok := value.(string); ok {
-			s.Config.TUI.ThemeLight = text
+		if v, ok := value.(string); ok {
+			s.Config.TUI.ThemeLight = v
 		}
 	case "theme_dark":
-		if text, ok := value.(string); ok {
-			s.Config.TUI.ThemeDark = text
+		if v, ok := value.(string); ok {
+			s.Config.TUI.ThemeDark = v
 		}
 	case "columns":
-		if n, ok := intValue(value); ok {
+		if n, ok := value.(int); ok {
 			s.Config.TUI.Columns = n
 		}
 	case "min_column_width":
-		if n, ok := intValue(value); ok {
+		if n, ok := value.(int); ok {
 			s.Config.TUI.MinColumnWidth = n
 		}
 	case "refresh":
-		if n, ok := intValue(value); ok {
+		if n, ok := value.(int); ok {
 			s.Config.TUI.Refresh = n
 		}
 	case "single":
-		if flag, ok := value.(bool); ok {
-			s.Config.TUI.Single = flag
+		if b, ok := value.(bool); ok {
+			s.Config.TUI.Single = b
 		}
 	case "compact":
-		if flag, ok := value.(bool); ok {
-			s.Config.TUI.Compact = flag
+		if b, ok := value.(bool); ok {
+			s.Config.TUI.Compact = b
 		}
 	}
 	return s.noteOverride([]string{"tui", field}, value)
 }
 
-// NoteModelOverride records a model field the user actually edited.
-// On the Project tab, editing a kanban model or effort also pins that scale's
-// Agent into the overlay so the choice is no longer inherited alone.
 func (s *Session) NoteModelOverride(field ModelField, value string) {
 	if field.Agent == "" || field.field == "" {
 		return
 	}
 	switch field.field {
 	case "path", "process_name":
-		// Agents definitions are hand-edited only; Options must not write them.
+
 		return
 	}
+	s.rememberModelEdit(field, value)
+	s.writeModelOverride(field, value)
+}
+
+func (s *Session) writeModelOverride(field ModelField, value string) {
 	switch field.Kind() {
 	case "chat":
 		s.noteOverride([]string{"models", "chat", field.Agent, field.field}, value)
@@ -480,137 +438,171 @@ func (s *Session) NoteModelOverride(field ModelField, value string) {
 		s.noteOverride([]string{"models", "review_roles", field.Agent, field.field}, value)
 		return
 	}
-	if isReviewRoleName(field.Agent) {
+	if slices.Contains(config.ReviewRoles, field.Agent) {
 		s.noteReviewModelOverride(field, value)
 		return
 	}
-	s.noteOverride([]string{"models", "kanban", field.Agent, field.field}, value)
-	s.pinKanbanAgentForField(field)
+	if !s.EditingOverlay() {
+		s.noteOverride([]string{"models", "kanban", field.Agent, field.field}, value)
+		return
+	}
+	beforeTiers := s.snapshotExecutionTiers()
+	scale := kanbanScaleForField(field.field)
+	mutate := func(candidate map[string]any) {
+		config.OverlaySet(candidate, value, "models", "kanban", field.Agent, field.field)
+		if scale != "" && !config.OverlayHas(candidate, "kanban_agents", scale) {
+			config.OverlaySet(candidate, field.Agent, "kanban_agents", scale)
+		}
+		s.preserveSiblingExecutionTiers(candidate, scale, beforeTiers)
+	}
+	if err := s.applyOverlayEdit(mutate); err != nil {
+		s.keepOverlayDraft(mutate)
+	}
 }
 
-func isReviewRoleName(name string) bool {
-	for _, role := range config.ReviewRoles {
-		if role == name {
-			return true
+type executionTierSnapshot struct {
+	agent  string
+	model  string
+	effort string
+}
+
+func (s *Session) snapshotExecutionTiers() map[string]executionTierSnapshot {
+	if s == nil || s.Config == nil {
+		return nil
+	}
+	snap := make(map[string]executionTierSnapshot, len(config.ExecutionTiers))
+	for _, tier := range config.ExecutionTiers {
+		agent := s.Config.KanbanAgents[tier]
+		model := ""
+		effort := ""
+		if agent != "" {
+			if entry := s.Config.Models.Kanban[agent]; entry != nil {
+				model = entry[tier+"_model"]
+				effort = entry[tier+"_effort"]
+			}
+		}
+		snap[tier] = executionTierSnapshot{agent: agent, model: model, effort: effort}
+	}
+	return snap
+}
+
+func (s *Session) preserveSiblingExecutionTiers(candidate map[string]any, editedTier string, before map[string]executionTierSnapshot) {
+	if len(before) == 0 || editedTier == "" || s.scopeRaw == nil {
+		return
+	}
+	merge := func() (*config.Config, error) {
+		merged, err := config.MergeOverlayOnRaw(s.scopeRaw, candidate)
+		if err != nil {
+			return s.previewOverlayDraft(candidate)
+		}
+		return merged, nil
+	}
+	merged, err := merge()
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, tier := range config.ExecutionTiers {
+		if tier == editedTier {
+			continue
+		}
+		prev := before[tier]
+		if prev.agent == "" {
+			continue
+		}
+		if merged.KanbanAgents[tier] != prev.agent {
+			config.OverlaySet(candidate, prev.agent, "kanban_agents", tier)
+			changed = true
 		}
 	}
-	return false
+	if changed {
+		merged, err = merge()
+		if err != nil {
+			return
+		}
+	}
+	for _, tier := range config.ExecutionTiers {
+		if tier == editedTier {
+			continue
+		}
+		prev := before[tier]
+		if prev.agent == "" || !config.HasAgent(prev.agent) {
+			continue
+		}
+		entry := merged.Models.Kanban[prev.agent]
+		if entry == nil {
+			continue
+		}
+		if _, hasModel := entry[tier+"_model"]; hasModel && entry[tier+"_model"] != prev.model {
+			config.OverlaySet(candidate, prev.model, "models", "kanban", prev.agent, tier+"_model")
+		}
+		if _, hasEffort := entry[tier+"_effort"]; hasEffort && entry[tier+"_effort"] != prev.effort {
+			config.OverlaySet(candidate, prev.effort, "models", "kanban", prev.agent, tier+"_effort")
+		}
+	}
 }
 
-// pinKanbanAgentForField writes kanban_agents.<scale> when a Project-tab model
-// edit lands and that Agent is still inherited.
-func (s *Session) pinKanbanAgentForField(field ModelField) {
-	if s == nil || !s.EditingOverlay() || s.overlayRaw == nil {
-		return
-	}
-	scale := kanbanScaleForField(field.field)
-	if scale == "" || config.OverlayHas(s.overlayRaw, "kanban_agents", scale) {
-		return
-	}
-	config.OverlaySet(s.overlayRaw, field.Agent, "kanban_agents", scale)
-	s.OverlayDirty = true
-	if err := s.ensureScopeRaw(); err != nil {
-		return
-	}
-	if merged, err := config.MergeOverlayOnRaw(s.scopeRaw, s.overlayRaw); err == nil {
-		s.Config = merged
-		s.overlayDraft = false
-		return
-	}
-	if draft, err := s.previewOverlayDraft(s.overlayRaw); err == nil {
-		s.Config = draft
-		s.overlayDraft = true
-	}
-}
+func isReviewRoleName(name string) bool { return slices.Contains(config.ReviewRoles, name) }
 
 func (s *Session) pinChatAgent() {
-	if s == nil || !s.EditingOverlay() || s.overlayRaw == nil || s.Config == nil {
+	if s == nil || !s.EditingOverlay() || s.overlayRaw == nil || s.Config == nil || s.Config.ChatAgent == "" || config.OverlayHas(s.overlayRaw, "chat_agent") {
 		return
 	}
-	if config.OverlayHas(s.overlayRaw, "chat_agent") {
-		return
-	}
-	agent := s.Config.ChatAgent
-	if agent == "" {
-		return
-	}
-	config.OverlaySet(s.overlayRaw, agent, "chat_agent")
+	config.OverlaySet(s.overlayRaw, s.Config.ChatAgent, "chat_agent")
 	s.OverlayDirty = true
 	if err := s.ensureScopeRaw(); err != nil {
 		return
 	}
 	if merged, err := config.MergeOverlayOnRaw(s.scopeRaw, s.overlayRaw); err == nil {
-		s.Config = merged
+		s.setConfig(merged)
 		s.overlayDraft = false
-		return
-	}
-	if draft, err := s.previewOverlayDraft(s.overlayRaw); err == nil {
-		s.Config = draft
+	} else if draft, err := s.previewOverlayDraft(s.overlayRaw); err == nil {
+		s.setConfig(draft)
 		s.overlayDraft = true
 	}
 }
 
-func kanbanScaleForField(field string) string {
-	for _, scale := range config.TaskScales {
-		if field == scale+"_model" || field == scale+"_effort" {
-			return scale
+func scaleForModelField(field string, scales []string) string {
+	for _, s := range scales {
+		if field == s+"_model" || field == s+"_effort" {
+			return s
 		}
 	}
 	return ""
 }
 
-func (s *Session) expandOverlayReviewStages() {
-	expandReviewStagesOverlay(s.overlayRaw)
+func kanbanScaleForField(field string) string {
+	return scaleForModelField(field, config.ExecutionTiers)
 }
+func reviewScaleForField(field string) string { return scaleForModelField(field, config.TaskScales) }
 
-func (s *Session) expandOverlayReviewers() {
-	expandReviewersOverlay(s.overlayRaw)
+func expandScaleMapOverlay(overlay map[string]any, key string, normalize func(any) (map[string]any, error)) {
+	if overlay == nil {
+		return
+	}
+	raw, ok := overlay[key]
+	if !ok {
+		return
+	}
+	if obj, ok := raw.(map[string]any); ok {
+		if _, has := obj["large"]; has {
+			return
+		}
+		if _, has := obj["small"]; has {
+			return
+		}
+	}
+	if normalized, err := normalize(raw); err == nil {
+		overlay[key] = normalized
+	}
 }
 
 func expandReviewStagesOverlay(overlay map[string]any) {
-	if overlay == nil {
-		return
-	}
-	stages, ok := overlay["review_stages"]
-	if !ok {
-		return
-	}
-	if obj, ok := stages.(map[string]any); ok {
-		if _, hasLarge := obj["large"]; hasLarge {
-			return
-		}
-		if _, hasSmall := obj["small"]; hasSmall {
-			return
-		}
-	}
-	normalized, err := config.NormalizeReviewStages(stages)
-	if err != nil {
-		return
-	}
-	overlay["review_stages"] = normalized
+	expandScaleMapOverlay(overlay, "review_stages", config.NormalizeReviewStages)
 }
 
 func expandReviewersOverlay(overlay map[string]any) {
-	if overlay == nil {
-		return
-	}
-	reviewers, ok := overlay["reviewers"]
-	if !ok {
-		return
-	}
-	if obj, ok := reviewers.(map[string]any); ok {
-		if _, hasLarge := obj["large"]; hasLarge {
-			return
-		}
-		if _, hasSmall := obj["small"]; hasSmall {
-			return
-		}
-	}
-	normalized, err := config.NormalizeReviewers(reviewers)
-	if err != nil {
-		return
-	}
-	overlay["reviewers"] = normalized
+	expandScaleMapOverlay(overlay, "reviewers", config.NormalizeReviewers)
 }
 
 func (s *Session) scopeBuffer() *config.Config {
@@ -630,34 +622,42 @@ func (s *Session) saveScope() (string, error) {
 	if baseline == nil {
 		baseline = s.existing
 	}
-	// Options no longer edits agents.* except install_rules; keep the loaded
-	// agents section so a TUI save cannot clobber hand-edited
-	// path/process_name/templates, then carry the edited switches over.
+
 	if baseline != nil {
-		edited := config.InstallRulesOf(cfg)
-		cfg.Agents = config.CloneAgents(baseline.Agents)
-		config.ApplyAgentInstallRules(cfg, edited)
+		codeMode := config.ExecutorCodeMode(cfg)
+		cfg.Agents = config.CloneAgentHostSettings(baseline.Agents)
+		if codeMode != config.ExecutorCodeMode(baseline) {
+			config.SetExecutorCodeMode(cfg, codeMode)
+		}
+	}
+	if s.PolicyBacked() {
+
+		s.scopeFileValues().ApplyTo(cfg)
+		defer s.showPolicy()
 	}
 	path, err := config.SaveIfUnchanged(cfg, baseline)
 	if err == nil {
 		s.existing = config.Clone(cfg)
 		s.scopeExisting = config.Clone(cfg)
 		s.scopeConfig = cfg
-		if raw, rawErr := config.DocumentFromConfig(cfg); rawErr == nil {
+
+		if raw, rawErr := config.LoadScopeDocument(true); rawErr == nil {
+			s.scopeRaw = raw
+		} else if raw, rawErr := config.DocumentFromConfig(cfg); rawErr == nil {
 			s.scopeRaw = raw
 		}
 		if s.EditingOverlay() {
 			_ = s.rebuildOverlayConfig()
 		} else {
-			s.Config = cfg
+			s.setConfig(cfg)
 		}
+
+		s.passing = nil
 		s.ScopeDirty = false
 	}
 	return path, err
 }
 
-// SaveAllDirty writes every unpublished tab. Save still writes only the active tab
-// so a section submit on Project cannot copy merged values into the scope file.
 func (s *Session) SaveAllDirty() (string, error) {
 	if s == nil {
 		return "", nil
@@ -678,6 +678,7 @@ func (s *Session) SaveAllDirty() (string, error) {
 		last = path
 	}
 	if last != "" {
+		refreshHostScan()
 		return last, nil
 	}
 	return s.Save()
@@ -693,15 +694,8 @@ func (s *Session) saveOverlay() (string, error) {
 		s.OverlayLocation.Exists = len(s.overlayRaw) > 0
 		s.OverlayDirty = false
 		s.overlayDraft = false
+
+		s.passingOverlay = nil
 	}
 	return path, err
-}
-
-func intValue(value any) (int, bool) {
-	switch typed := value.(type) {
-	case int:
-		return typed, true
-	default:
-		return 0, false
-	}
 }

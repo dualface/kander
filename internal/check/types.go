@@ -1,6 +1,6 @@
 package check
 
-import "github.com/dualface/kander/internal/config"
+import "github.com/dualface/kander/v2/internal/config"
 
 const (
 	schemaVersion = 1
@@ -8,11 +8,17 @@ const (
 	checkDelivery = "delivery"
 	checkOverlap  = "overlap"
 
-	statusPass           = "pass"
-	statusFail           = "fail"
-	statusReviewRequired = "review-required"
-	statusActionRequired = "action-required"
-	statusError          = "error"
+	StatusPass           = "pass"
+	StatusFail           = "fail"
+	StatusReviewRequired = "review-required"
+	StatusActionRequired = "action-required"
+	StatusError          = "error"
+
+	statusPass           = StatusPass
+	statusFail           = StatusFail
+	statusReviewRequired = StatusReviewRequired
+	statusActionRequired = StatusActionRequired
+	statusError          = StatusError
 
 	candidateStatus = "review-required"
 
@@ -34,19 +40,16 @@ const (
 	errCodeParse          = "parse"
 )
 
-// CheckError is the stable error object embedded in JSON results.
 type CheckError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
-// DiffCheck is the git diff --check section of a delivery result.
 type DiffCheck struct {
 	Status      string   `json:"status"`
 	Diagnostics []string `json:"diagnostics"`
 }
 
-// LineCandidate is one over-limit added or crossed file.
 type LineCandidate struct {
 	Status      string   `json:"status"`
 	Path        GitPath  `json:"path"`
@@ -55,7 +58,6 @@ type LineCandidate struct {
 	TargetLines int      `json:"target_lines"`
 }
 
-// DeliveryResult is the frozen delivery JSON object.
 type DeliveryResult struct {
 	SchemaVersion  int             `json:"schema_version"`
 	Check          string          `json:"check"`
@@ -68,7 +70,6 @@ type DeliveryResult struct {
 	Error          *CheckError     `json:"error"`
 }
 
-// OverlapResult is the frozen overlap JSON object.
 type OverlapResult struct {
 	SchemaVersion int         `json:"schema_version"`
 	Check         string      `json:"check"`

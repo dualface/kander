@@ -4,23 +4,41 @@
 
 ```sh
 kander check [--all] [task-id ...]
-kander check delivery --base <ref> [--commit <ref>] [--json]
-kander check overlap --source <ref> [--head <ref>] [--json]
+kander check delivery --base <ref> [--commit <ref>]
+kander check overlap --source <ref> [--head <ref>]
 ```
 
-Git is invoked with `exec.CommandContext` and a direct argv. There is no shell, and refs are resolved to commit IDs with `--end-of-options` before any diff. Paths are read from `git diff --name-status -z --find-copies-harder`. Every Git subprocess sets `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, and a C locale so missing objects fail instead of fetching and so error JSON stays stable. Commit and path fields never include host-absolute paths or timestamps, and invalid-ref errors do not echo the supplied ref.
+Git is invoked with `exec.CommandContext` and a direct argv. There is no shell, and refs are resolved to commit IDs with `--end-of-options` before any diff. Paths are read from `git diff --name-status -z --find-copies-harder`. Every Git subprocess sets `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, and a C locale so missing objects fail instead of fetching and so error text stays stable. Commit and path fields never include host-absolute paths or timestamps, and invalid-ref errors do not echo the supplied ref.
 
-## Integration target problems
+## Integration target and handoff graph problems
 
-For every card the no-mode form selects (`backlog/`, `todo/`, `working/`, `review/`, and `trash/` by default; `done/` and `archived/` too when a card is named or `--all` is set) it also reports the optional `INTEGRATION_TARGET` header line (see [Directory cards](directory-cards.md#integration-target)). Each of these is a problem and makes the exit code non-zero:
+For every card the no-mode form selects (`backlog/`, `todo/`, `working/`, `handed_off/`, `review/`, and `trash/` by default; `done/` and `archived/` too when a card is named or `--all` is set) it checks the optional `INTEGRATION_TARGET` and `HANDOFF_TO` header lines (see [Directory cards](directory-cards.md#integration-target) and [Linear worktree handoff contract](handoff-contract.md)). Each of these is a problem and makes the exit code non-zero:
 
-- the line appears more than once;
-- the value is not a valid branch name;
-- the members of one `TASK_GROUP` do not all have the same value; a member with no line counts as a value of its own. One problem is reported per group, and the comparison reads every card of the group on the board except those in `trash/`, so naming a single member still compares the whole group.
+- `INTEGRATION_TARGET` appears more than once or is not a valid branch name;
+- `HANDOFF_TO` is repeated, invalid, self-referential, cyclic (including with `PREREQUISITES`), convergent (multiple incoming edges), targets a missing or incompatible card, or disagrees with the chain's `INTEGRATION_TARGET`.
+
+## Full-board review gate
+
+The review gate checks all selected cards in one read-only `project.sqlite` WAL snapshot (`ReadTx`). It reads the review control group (`00000000-review-archive-group` in `group_documents`), the selected cards, and any cards named by retained historical multi-member plans from that single consistent snapshot, caching loaded review runs across cards and batches (new plans bind a single card or chain tail).
+
+## Errors and warnings
+
+A structural or review evidence problem is an error, with one exception. A review plan records a target commit for each batch, and the batch records its own. When the two differ, the check reports `plan target X != batch target Y for B`. The cards concerned are the checked card and every card in the `task_ids` of the batch:
+
+- When all of them are in `done/`, `archived/` or `trash/`, the mismatch is a warning. Those cards cannot be corrected any more.
+- When one of them is in `backlog/`, `todo/`, `working/`, `handed_off/` or `review/`, or is not on the board, the mismatch is an error.
+
+Each checked card and mismatched batch gives one warning, which starts with the ID of the checked card. Every other problem of a finished card stays an error, so `kander check --all` still reports damaged evidence through its exit code. This differs from an import, which accepts any problem of finished cards as a warning (see [Distributed server](distributed-server.md)). The completion gate, `kander review progress` and `kander next` treat every target mismatch as an error.
+
+A target mismatch does not end the check of a review run or of a card's review gate: a run's originals, card copies, predecessors, sidecar and findings are still verified, and the gate keeps checking the batch chain, dispositions, closure bindings and later batches of the plan using each batch's own target commit. A run that reviewed the plan target of such a batch counts as part of the batch. Each mismatched batch is graded by the rule above—a warning when the checked card and every card in the batch are terminal, and an error otherwise—and damage in dispositions, closures or later batches is reported as an error next to it; for problems other than target mismatches, the review gate still stops at its first error.
+
+Warnings never change the exit code. The server returns them in the optional `warnings` field of the check result, and the structural report in `output` gets a line with their number. The client prints each one on stderr as `warning: ...`; with `--json` each one is a notice with the code `check_warning`, and errors keep the code `check_diagnostic`. An older client shows only the number.
+
+Disposition records written before task groups were retired can hold an `authorization` object. The check reads them with that object, because closure copies and view digests cover it. It grants nothing, and new dispositions that carry it are refused.
 
 ## Liveness results
 
-The no-mode form probes `working/` cards and prints one line per card with its status and reason. `internal/liveness` classifies the card; `kander subscribe` reuses the same classifier and result set.
+After structural validation, the default and `--all` forms read the service task summaries for worker observations and handoff flows. The summaries omit card bodies. If an embedding host forbids the list route, the client requests the original full snapshot under that route’s own authorization. Other list errors propagate. A check with task IDs reads a snapshot of those tasks only. Both paths use the server observation time and claim from the same response. They print results in task ID order and report liveness only for standalone `working/` cards. Shared handoff members have flow information instead. The client does not probe terminals during this check.
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
@@ -36,6 +54,8 @@ The no-mode form probes `working/` cards and prints one line per card with its s
 
 ## Exit codes
 
+The no-mode form exits 1 when it lists at least one error and 0 when it lists none, with or without warnings. With `--json`, `exit_code` is the same number. `delivery` and `overlap` use this table:
+
 | Code | Meaning |
 | --- | --- |
 | 0 | The check completed and needs no action (`pass`) |
@@ -43,7 +63,7 @@ The no-mode form probes `working/` cards and prints one line per card with its s
 | 2 | Argument error |
 | 3 | Git, repository, ref/ancestry, output-limit, or internal error |
 
-An incomplete check never reports PASS. `--json` is a valueless switch; `--json=<value>` is a usage error that is itself written as JSON. `--json` writes one object and a trailing newline on stdout for completed results and for recognized argument, Git, output-limit, and internal errors. Successful JSON runs leave stderr empty.
+An incomplete check never reports PASS. With the global `--json` (see [JSON output](json-output.md)), a completed check (`pass`, `fail`, `review-required`, `action-required`) is one object and a trailing newline on stdout with stderr empty. A check that could not finish (exit 2 or 3) writes nothing to stdout and the error object to stderr, `{"error":{"code":"check_<kind>","message":...}}`, where `<kind>` is the former `error.code` with `-` written as `_`; `usage` is the code of an argument error.
 
 ## Delivery
 
@@ -57,7 +77,7 @@ An incomplete check never reports PASS. `--json` is a valueless switch; `--json=
 
 Status precedence: `error > fail > review-required > pass`.
 
-JSON top-level fields, and only these: `schema_version` (1), `check` (`delivery`), `status`, `base_commit`, `target_commit`, `diff_check`, `added_over_limit`, `crossed_limit`, `error`. `diff_check` has `status` (`pass` or `fail`) and `diagnostics`. Each candidate has `status`, `path`, `base_path`, `base_lines`, `target_lines`. Empty arrays encode as `[]`. `error` is `null` when the check completed.
+JSON top-level fields, and only these: `schema_version` (1), `check` (`delivery`), `status`, `base_commit`, `target_commit`, `diff_check`, `added_over_limit`, `crossed_limit`, `error`. `diff_check` has `status` (`pass` or `fail`) and `diagnostics`. Each candidate has `status`, `path`, `base_path`, `base_lines`, `target_lines`. Empty arrays encode as `[]`. `error` is `null`: a check that could not finish has no result object.
 
 ## Overlap
 
@@ -71,4 +91,4 @@ Every `path`, `base_path`, and `paths` element is `{"utf8": <string-or-null>, "b
 
 ## Human output
 
-Without `--json`, en / zh-CN / ja catalogs print a short report. Untrusted paths and diagnostics are escaped onto one terminal line: newlines, ANSI ESC, C1 controls, and other non-printing runes cannot inject extra rows or sequences. `--json` is honored even when it appears after another argument error, so recognized usage failures still emit one JSON object.
+Without `--json`, en / zh-CN / ja catalogs print a short report. Untrusted paths and diagnostics are escaped onto one terminal line: newlines, ANSI ESC, C1 controls, and other non-printing runes cannot inject extra rows or sequences. `--json` is honored even when it appears after another argument error, so recognized usage failures still emit the error object.

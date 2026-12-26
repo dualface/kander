@@ -1,19 +1,18 @@
 package review
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
-// reviewTemplatesDir holds the reviewer prompt templates below the rules root; roles/*.md
-// include each other, so the directory is rendered as one template set.
 const reviewTemplatesDir = "templates/review"
 
 type reviewContractData struct {
+	OmittedDiffs              bool
 	Role                      string
 	Scope                     string
 	RoleRules                 string
@@ -34,6 +33,7 @@ type reviewBootstrapData struct {
 	TaskContext            string
 	AutomaticReviewContext string
 	CallerReviewContext    string
+	RulesRoot              string
 }
 
 type incrementalScopeData struct {
@@ -47,7 +47,7 @@ func renderReviewTemplate(name string, data any) (string, error) {
 	if err != nil {
 		paths = config.InstallPaths{}
 	}
-	out, err := config.RenderRulesTemplateSet(paths, reviewTemplatesDir, name, data, os.Stderr)
+	out, err := config.RenderRulesTemplateSet(paths, reviewTemplatesDir, name, data, command.NoticeWriter("rules_embedded_fallback"))
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +63,6 @@ var roleTemplates = map[string]string{
 	"Hacker":   "role-hacker.md",
 }
 
-// roleRules renders the review-focus text of one role; an unknown role has none.
 func roleRules(role string) (string, error) {
 	name, ok := roleTemplates[role]
 	if !ok {
@@ -77,8 +76,14 @@ func lastMessageOutputContract() (string, error) {
 	return strings.TrimSpace(text), err
 }
 
-func buildReviewContract(ctx reviewContext) (string, error) {
-	qualityReview := ctx.role == "PMQA" || ctx.role == "QA"
+type roleContract struct {
+	Scope     string
+	RoleRules string
+	TierRules string
+}
+
+func buildRoleContract(ctx reviewContext, role string) (roleContract, error) {
+	qualityReview := role == "PMQA" || role == "QA"
 	scopeTemplate := "scope-full.md"
 	if ctx.reviewed != "" {
 		scopeTemplate = "scope-incremental.md"
@@ -92,40 +97,105 @@ func buildReviewContract(ctx reviewContext) (string, error) {
 		Commit:   ctx.commit,
 	})
 	if err != nil {
-		return "", err
+		return roleContract{}, err
 	}
-	outputContract := ""
-	if config.EmbeddedReviewLastMessageReport(ctx.agent) {
-		if outputContract, err = lastMessageOutputContract(); err != nil {
-			return "", err
-		}
-	}
-	roles, err := roleRules(ctx.role)
+	roles, err := roleRules(role)
 	if err != nil {
-		return "", err
+		return roleContract{}, err
 	}
 	tiers, err := renderReviewTemplate("tiers.md", qualityReview)
 	if err != nil {
-		return "", err
+		return roleContract{}, err
+	}
+	return roleContract{Scope: scope, RoleRules: roles, TierRules: tiers}, nil
+}
+
+type sharedContract struct {
+	StructuredFindingRules    string
+	ReportLanguageRule        string
+	LastMessageOutputContract string
+}
+
+func buildSharedContract(ctx reviewContext) (sharedContract, error) {
+	outputContract := ""
+	var err error
+	if config.ReviewLastMessageReport(ctx.agent) {
+		if outputContract, err = lastMessageOutputContract(); err != nil {
+			return sharedContract{}, err
+		}
 	}
 	findings, err := renderReviewTemplate("structured-findings.md", nil)
 	if err != nil {
-		return "", err
+		return sharedContract{}, err
 	}
 	language, err := reportLanguageRule(ctx.reportLanguage)
+	if err != nil {
+		return sharedContract{}, err
+	}
+	return sharedContract{StructuredFindingRules: findings, ReportLanguageRule: language, LastMessageOutputContract: outputContract}, nil
+}
+
+func buildReviewContract(ctx reviewContext) (string, error) {
+	if ctx.role == combinedReviewRole {
+		return buildCombinedReviewContract(ctx)
+	}
+	role, err := buildRoleContract(ctx, ctx.role)
+	if err != nil {
+		return "", err
+	}
+	shared, err := buildSharedContract(ctx)
 	if err != nil {
 		return "", err
 	}
 	return renderReviewTemplate("review-contract.md", reviewContractData{
+		OmittedDiffs:              false,
 		Role:                      ctx.role,
-		Scope:                     scope,
-		RoleRules:                 roles,
-		TierRules:                 tiers,
-		StructuredFindingRules:    findings,
+		Scope:                     role.Scope,
+		RoleRules:                 role.RoleRules,
+		TierRules:                 role.TierRules,
+		StructuredFindingRules:    shared.StructuredFindingRules,
 		InspectionRules:           ctx.settings.inspectionRules,
-		ReportLanguageRule:        language,
-		LastMessageOutputContract: outputContract,
+		ReportLanguageRule:        shared.ReportLanguageRule,
+		LastMessageOutputContract: shared.LastMessageOutputContract,
 	})
+}
+
+type combinedContractData struct {
+	Scope                     string
+	Roles                     []combinedRoleContractData
+	StructuredFindingRules    string
+	InspectionRules           string
+	ReportLanguageRule        string
+	LastMessageOutputContract string
+}
+
+type combinedRoleContractData struct {
+	Role      string
+	Marker    string
+	RoleRules string
+	TierRules string
+}
+
+func buildCombinedReviewContract(ctx reviewContext) (string, error) {
+	shared, err := buildSharedContract(ctx)
+	if err != nil {
+		return "", err
+	}
+	data := combinedContractData{
+		StructuredFindingRules:    shared.StructuredFindingRules,
+		InspectionRules:           ctx.settings.inspectionRules,
+		ReportLanguageRule:        shared.ReportLanguageRule,
+		LastMessageOutputContract: shared.LastMessageOutputContract,
+	}
+	for _, name := range combinedRoles {
+		role, err := buildRoleContract(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		data.Scope = role.Scope
+		data.Roles = append(data.Roles, combinedRoleContractData{Role: name, Marker: combinedRoleMarker(name), RoleRules: role.RoleRules, TierRules: role.TierRules})
+	}
+	return renderReviewTemplate("review-contract-combined.md", data)
 }
 
 func reportLanguageRule(language string) (string, error) {
@@ -137,6 +207,7 @@ func reportLanguageRule(language string) (string, error) {
 
 func buildPrompt(ctx reviewContext, evidenceFile, taskContext string) (string, error) {
 	automatic, caller := reviewPromptContext(ctx)
+	rulesRoot, _ := config.ContractRoot()
 	return renderReviewTemplate("bootstrap.md", reviewBootstrapData{
 		Role:                   ctx.role,
 		Root:                   ctx.root,
@@ -147,11 +218,10 @@ func buildPrompt(ctx reviewContext, evidenceFile, taskContext string) (string, e
 		TaskContext:            taskContext,
 		AutomaticReviewContext: automatic,
 		CallerReviewContext:    caller,
+		RulesRoot:              rulesRoot,
 	})
 }
 
-// reviewPromptContext unwraps the producer framing while preserving every byte
-// of the automatic and caller-supplied contexts.
 func reviewPromptContext(ctx reviewContext) (automatic, caller string) {
 	if ctx.archive == nil || ctx.archive.run.PreviousRunID == "" {
 		return "", ctx.reviewContext

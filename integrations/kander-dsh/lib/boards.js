@@ -33,6 +33,10 @@ const isDirectory = async (path) => {
   }
 }
 
+const isRegularFile = async (path) => {
+  try { return (await lstat(path)).isFile() } catch { return false }
+}
+
 const isExecutable = async (path) => {
   try {
     if (!(await stat(path)).isFile()) return false
@@ -41,6 +45,21 @@ const isExecutable = async (path) => {
   } catch {
     return false
   }
+}
+
+/**
+ * The message of the error object `kander --json` writes to stderr on failure, or the text
+ * itself when stderr holds no such object.
+ */
+export function errorMessage(stderr) {
+  const text = stderr.trim()
+  try {
+    const message = JSON.parse(text)?.error?.message
+    if (typeof message === 'string' && message !== '') return message
+  } catch {
+    // Not an error object: a launch failure of a command run without --json.
+  }
+  return text
 }
 
 /**
@@ -71,16 +90,16 @@ export class Boards {
   }
 
   /**
-   * The project of a workspace directory: the directory holding its board.
-   * Like kander, the Git main worktree's kanban/ wins, then the nearest
-   * ancestor with a kanban/ directory. Returns null without a board.
+   * The local repository bound to a server project. Git worktrees resolve to
+   * their main worktree; a non-Git project uses its nearest config directory.
+   * No local kanban directory is required.
    */
   async projectOf(path) {
     if (typeof path !== 'string' || !isAbsolute(path) || !(await isDirectory(path))) return null
     const main = await this.mainWorktree(path)
-    if (main && (await isDirectory(join(main, 'kanban')))) return main
+    if (main && (await isDirectory(main))) return main
     for (let current = resolve(path); ; current = dirname(current)) {
-      if (await isDirectory(join(current, 'kanban'))) return current
+      if (await isRegularFile(join(current, '.kander-config.json'))) return current
       if (dirname(current) === current) return null
     }
   }
@@ -93,8 +112,9 @@ export class Boards {
   }
 
   /**
-   * The kander of a project: the configured absolute path, then the project
-   * install <project>/.kander/bin/kander, then PATH.
+   * The kander of a project: the configured absolute path, then the global
+   * kander on PATH. Kander has no project install, so a binary a retired one
+   * left in <project>/.kander/bin/ is never used.
    * @throws BoardError kander-not-found with the places it looked.
    */
   async executable(project) {
@@ -104,9 +124,6 @@ export class Boards {
       if (isAbsolute(this.kander) && (await isExecutable(this.kander))) return this.kander
       throw new BoardError('kander-not-found', `the configured kander ${this.kander} is not an executable absolute path`, { searched })
     }
-    const projectInstall = join(project, '.kander', 'bin', 'kander')
-    searched.push(projectInstall)
-    if (await isExecutable(projectInstall)) return projectInstall
     for (const directory of (this.env.PATH ?? '').split(delimiter)) {
       if (!isAbsolute(directory)) continue
       const candidate = join(directory, 'kander')
@@ -116,19 +133,16 @@ export class Boards {
     throw new BoardError('kander-not-found', 'kander was not found', { searched })
   }
 
-  /** Checks that project is an absolute directory with a kanban/ directory. */
-  /**
-   * The environment of a kander call on the project's board. kander reads
-   * KANBAN_DIR before it looks at its directory, so a KANBAN_DIR of the dsh
-   * host would make every board show and start the cards of one board.
-   */
-  envOf(directory) {
-    return { ...this.env, KANBAN_DIR: join(directory, 'kanban') }
+  /** Host-wide v1 board overrides must never select a different project. */
+  envOf() {
+    const env = { ...this.env }
+    delete env.KANBAN_DIR
+    return env
   }
 
   async validProject(project) {
-    if (typeof project !== 'string' || !isAbsolute(project) || !(await isDirectory(join(project, 'kanban')))) {
-      throw new BoardError('no-board', `${project} has no kanban/ directory`)
+    if (typeof project !== 'string' || !isAbsolute(project) || !(await isDirectory(project))) {
+      throw new BoardError('no-board', `${project} is not a project directory`)
     }
     return resolve(project)
   }
@@ -143,7 +157,7 @@ export class Boards {
     const kander = await this.executable(directory)
     const result = await run(kander, ['list', '--json', '--agent-status'], { cwd: directory, timeout: LIST_TIMEOUT_MS, env: this.envOf(directory), execFile: this.execFile })
     if (result.code !== 0) {
-      throw new BoardError('kander-failed', result.stderr.trim() || `kander list exited with ${result.code}`, { kander, stderr: result.stderr, stdout: result.stdout })
+      throw new BoardError('kander-failed', errorMessage(result.stderr) || `kander list exited with ${result.code}`, { kander, stderr: result.stderr, stdout: result.stdout })
     }
     let snapshot
     try {

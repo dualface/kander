@@ -1,28 +1,112 @@
 package tui
 
 import (
-	"encoding/json"
-	"github.com/dualface/kander/internal/install/installtest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/install/installtest"
+
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/menu"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/menu"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 type teaMsg = tea.Msg
 type teaCmd = tea.Cmd
 type teaBatchMsg = tea.BatchMsg
+
+func focusedKey(panel *optionsPanel) string {
+	if row := panel.focusedRow(); row != nil {
+		return row.key
+	}
+	return ""
+}
+
+func focusKey(t *testing.T, panel *optionsPanel, key string) {
+	t.Helper()
+	idx := panel.rowIndexByKey(key)
+	testassert.True(t, idx >= 0, "missing field %q", key)
+	panel.setFocusIndex(idx)
+}
+
+func fieldIndex(panel *optionsPanel, key string) int {
+	idx := panel.rowIndexByKey(key)
+	if idx < 0 {
+		return -1
+	}
+	return panel.focusablePosOf(idx)
+}
+
+func rowByKey(panel *optionsPanel, key string) *optionRow {
+	if idx := panel.rowIndexByKey(key); idx >= 0 {
+		return &panel.rows[idx]
+	}
+	return nil
+}
+
+func setFieldValue(t *testing.T, panel *optionsPanel, key, value string) {
+	t.Helper()
+	row := rowByKey(panel, key)
+	testassert.NotNil(t, row, "missing field %q", key)
+	switch row.kind {
+	case optSelect:
+		row.selected = value
+		if row.onSelect != nil {
+			row.onSelect(value)
+		}
+	case optInput:
+		testassert.NotNil(t, row.input, "missing textinput for %q", key)
+		row.input.SetValue(value)
+		if !row.isCustom && row.onInput != nil {
+			row.onInput(value)
+		}
+	default:
+		t.Fatalf("field %q has kind %d", key, row.kind)
+	}
+}
+
+func setFieldBool(t *testing.T, panel *optionsPanel, key string, value bool) {
+	t.Helper()
+	row := rowByKey(panel, key)
+	testassert.NotNil(t, row, "missing toggle %q", key)
+	testassert.Eq(t, row.kind, optToggle, "field %q is not a toggle", key)
+	row.checked = value
+	if row.onToggle != nil {
+		row.onToggle(value)
+	}
+}
+
+func hasRestoreRow(panel *optionsPanel) bool {
+	for i := range panel.rows {
+		if panel.rows[i].isRestore {
+			return true
+		}
+	}
+	return false
+}
+
+func panelFormText(panel *optionsPanel) string {
+	lines, _ := panel.renderRows(themePalette(panel.app.themeName()), max(40, panel.innerWidth()))
+	return ansi.Strip(strings.Join(lines, "\n"))
+}
+
+func menuOptionRows(panel *optionsPanel) []optionRow {
+	var out []optionRow
+	for _, r := range panel.rows {
+		if r.kind == optMenu {
+			out = append(out, r)
+		}
+	}
+	return out
+}
 
 func keyMsg(name string) tea.KeyMsg {
 	switch name {
@@ -58,16 +142,14 @@ func newPanelApp(t *testing.T) *App {
 		func() (BoardPayload, error) { return BoardPayload{}, nil },
 		func(string) (Task, error) { return Task{}, nil },
 		"dark", 40, func(int) (config.TUI, error) { return config.TUI{}, nil }, func(string) (bool, string) { return true, "" })
-	app.Width, app.Height = 120, 32
+
+	app.Width, app.Height = 120, 44
 	return app
 }
 
-// newTestSession builds a config session directly, without any environment probing.
-// It overrides KANDER_CONFIG and every agent config directory variable with a
-// missing directory, so saving options cannot reach the user's config or the
-// rules of an agent that honors one of those variables.
 func newTestSession(t *testing.T, initial ...*config.Config) *menu.Session {
 	t.Helper()
+	preserveLanguageSelection(t)
 	isolateTestConfig(t)
 	missing := t.TempDir()
 	for _, name := range installtest.AgentConfigEnvNames() {
@@ -78,34 +160,20 @@ func newTestSession(t *testing.T, initial ...*config.Config) *menu.Session {
 	if len(initial) > 0 {
 		cfg = config.Clone(initial[0])
 	}
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 	session, err := menu.NewSessionForTest(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return session
 }
 
 func TestNewTestSessionForcesTemporaryConfig(t *testing.T) {
 	external := filepath.Join(t.TempDir(), "user-config.json")
 	const sentinel = "do not overwrite\n"
-	if err := os.WriteFile(external, []byte(sentinel), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteConfig(t, external, sentinel)
 	t.Setenv(config.EnvConfig, external)
 	_ = newTestSession(t)
-	if os.Getenv(config.EnvConfig) == external {
-		t.Fatal("test session retained inherited KANDER_CONFIG")
-	}
-	data, err := os.ReadFile(external)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != sentinel {
-		t.Fatalf("inherited config changed: %q", data)
-	}
+	testassert.NotEq(t, os.Getenv(config.EnvConfig), external, "test session retained inherited KANDER_CONFIG")
+	testassert.Eq(t, testkit.ReadFile(t, external), sentinel, "inherited config changed")
 }
 
 func useTestOptionsSession(t *testing.T) {
@@ -119,15 +187,11 @@ func useTestOptionsSession(t *testing.T) {
 
 func runOptionsLoad(t *testing.T, app *App) {
 	t.Helper()
-	if app.pendingWork == nil {
-		t.Fatal("openOptions should reload from disk")
-	}
+	testassert.NotNil(t, app.pendingWork, "openOptions should reload from disk")
 	work := app.pendingWork
 	app.pendingWork = nil
 	cmd := app.applyWork(work())
-	if app.Options == nil {
-		t.Fatal("options panel")
-	}
+	testassert.NotNil(t, app.Options, "options panel")
 	if app.Options.loadErr != "" {
 		return
 	}
@@ -139,12 +203,8 @@ func runOptionsLoad(t *testing.T, app *App) {
 func finishOptionsLoad(t *testing.T, app *App) {
 	t.Helper()
 	runOptionsLoad(t, app)
-	if app.Options.loadErr != "" {
-		t.Fatalf("load: %s", app.Options.loadErr)
-	}
-	if app.Options.session == nil {
-		t.Fatal("session")
-	}
+	testassert.Eq(t, app.Options.loadErr, "", "load: %s", app.Options.loadErr)
+	testassert.NotNil(t, app.Options.session, "session")
 }
 
 func requireErrorFrame(t *testing.T, app *App, needles ...string) {
@@ -171,52 +231,32 @@ func TestOpenOptionsRequiresCompleteConfig(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")
 			t.Setenv(config.EnvConfig, path)
 			if tc.body != "" {
-				if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testkit.WriteConfig(t, path, tc.body)
 			}
 			app.openOptions()
 			runOptionsLoad(t, app)
-			if app.Options == nil || app.Options.loadErr == "" || app.Options.form != nil || app.Options.session != nil {
-				t.Fatal("Load failure must stay on the error frame without opening the form")
-			}
+			testassert.False(t, app.Options == nil || app.Options.loadErr == "" || app.Options.hasForm() || app.Options.session != nil, "Load failure must stay on the error frame without opening the form")
 			switch tc.name {
 			case "missing":
 				requireErrorFrame(t, app, "config does not exist", "配置不存在", "設定が存在しません")
 			case "invalid-json":
 				requireErrorFrame(t, app, "failed to read config", "读取配置失败", "設定の読み取りに失敗しました")
 			default:
-				plain := strings.ReplaceAll(ansi.Strip(app.View()), "\n", "")
-				if !strings.Contains(plain, "schema") && !strings.Contains(plain, "language") {
-					t.Fatalf("invalid schema frame:\n%s", ansi.Strip(app.View()))
-				}
+				requireErrorFrame(t, app, "schema", "language")
 			}
 		})
 	}
 }
 
 func TestReopenOptionsRequiresCompleteConfig(t *testing.T) {
-	app := newPanelApp(t)
-	_ = newTestSession(t)
-	useTestOptionsSession(t)
-	app.openOptions()
-	finishOptionsLoad(t, app)
-	if app.Options == nil || app.Options.form == nil || app.Options.loadErr != "" {
-		t.Fatal("valid config should open the form")
-	}
+	app := openLoadedOptions(t)
+	testassert.False(t, app.Options == nil || !app.Options.hasForm() || app.Options.loadErr != "", "valid config should open the form")
 	app.Options.close()
-	if app.Options != nil || app.Session == nil {
-		t.Fatal("close should keep the cached session")
-	}
-	path := os.Getenv(config.EnvConfig)
-	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, app.Options != nil || app.Session == nil, "close should keep the cached session")
+	testkit.WriteConfig(t, os.Getenv(config.EnvConfig), "{broken")
 	app.openOptions()
 	runOptionsLoad(t, app)
-	if app.Options == nil || app.Options.loadErr == "" || app.Options.form != nil {
-		t.Fatal("reopen after a broken config must stay on the error frame")
-	}
+	testassert.False(t, app.Options == nil || app.Options.loadErr == "" || app.Options.hasForm(), "reopen after a broken config must stay on the error frame")
 	requireErrorFrame(t, app, "failed to read config", "读取配置失败", "設定の読み取りに失敗しました")
 }
 
@@ -226,12 +266,8 @@ func TestOpenOptionsFromBoardKey(t *testing.T) {
 	useTestOptionsSession(t)
 	app.HandleKey("o")
 	finishOptionsLoad(t, app)
-	if app.Options == nil {
-		t.Fatal("o should open the options panel")
-	}
-	if app.Options.form == nil {
-		t.Fatal("panel should start on the root form")
-	}
+	testassert.NotNil(t, app.Options, "o should open the options panel")
+	testassert.True(t, app.Options.hasForm(), "panel should start on the root form")
 }
 
 func TestOpenOptionsAtInterface(t *testing.T) {
@@ -240,21 +276,43 @@ func TestOpenOptionsAtInterface(t *testing.T) {
 	useTestOptionsSession(t)
 	app.openOptionsAt(sectionInterface)
 	finishOptionsLoad(t, app)
-	if app.Options == nil || app.Options.current != sectionInterface {
-		t.Fatal("panel should start in the interface section")
-	}
-	if app.Options.form == nil || app.Options.form.GetFocusedField() != app.Options.bind.formFields[0] {
-		t.Fatal("default language should have initial focus")
+	testassert.False(t, app.Options == nil || app.Options.current != sectionInterface, "panel should start in the interface section")
+	testassert.False(t, !app.Options.hasForm() || focusedKey(app.Options) != interfaceFocusKey("language"), "default language should have initial focus")
+}
+
+func openLoadedOptions(t *testing.T, initial ...*config.Config) *App {
+	t.Helper()
+	app := newPanelApp(t)
+	_ = newTestSession(t, initial...)
+	useTestOptionsSession(t)
+	app.openOptions()
+	finishOptionsLoad(t, app)
+	return app
+}
+
+func driveKeys(panel *optionsPanel, keys ...string) {
+	for _, k := range keys {
+		drivePanel(panel, keyMsg(k))
 	}
 }
 
-// Send one message to the panel and run the commands it returns, simulating the Bubble Tea event loop.
+func driveRepeatKey(panel *optionsPanel, key string, n int) {
+	for range n {
+		drivePanel(panel, keyMsg(key))
+	}
+}
+
+func mustReadOverlay(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := config.ReadOverlayFile(path)
+	testassert.NoErr(t, err)
+	return raw
+}
+
 func drivePanel(panel *optionsPanel, msg teaMsg) {
 	pumpPanel(panel, panel.Update(msg))
 }
 
-// pumpPanel runs one command chain in place of Bubble Tea. The chain may contain timer commands such as
-// cursor blinking, which would really sleep when run synchronously, so each step gets a very short timeout.
 func pumpPanel(panel *optionsPanel, cmd teaCmd) {
 	for i := 0; i < 24 && cmd != nil; i++ {
 		msg, ok := runCmd(cmd)
@@ -297,30 +355,18 @@ func openPanel(t *testing.T, initial ...*config.Config) (*App, *optionsPanel) {
 func TestEscapeKeepsSectionEdits(t *testing.T) {
 	app, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	if panel.current != sectionReview {
-		t.Fatalf("section=%q", panel.current)
-	}
+	testassert.Eq(t, panel.current, sectionReview, "section")
 	before := panel.session.Config.Reviewers["large"]["PMQA"]
-	// ←→ edits in place, with no need to Enter through the whole section.
-	drivePanel(panel, keyMsg("right"))
+
+	driveKeys(panel, "down", "right")
 	after := panel.session.Config.Reviewers["large"]["PMQA"]
-	if after == before {
-		t.Fatalf("right arrow did not change the reviewer (%s)", after)
-	}
-	// Esc only returns one level up and must not drop the values already changed.
-	drivePanel(panel, keyMsg("esc"))
-	if panel.current != "" {
-		t.Fatalf("esc should return to the root menu, got %q", panel.current)
-	}
-	if panel.session.Config.Reviewers["large"]["PMQA"] != after {
-		t.Fatalf("esc discarded the edit: %s", panel.session.Config.Reviewers["large"]["PMQA"])
-	}
-	if !panel.dirty {
-		t.Fatal("changed config must be marked unsaved")
-	}
-	if app.Options == nil {
-		t.Fatal("panel must stay open")
-	}
+	testassert.NotEq(t, after, before, "right arrow did not change the reviewer")
+
+	driveKeys(panel, "esc")
+	testassert.Eq(t, panel.current, "", "esc should return to the root menu")
+	testassert.Eq(t, panel.session.Config.Reviewers["large"]["PMQA"], after, "esc discarded the edit")
+	testassert.True(t, panel.dirty, "changed config must be marked unsaved")
+	testassert.NotNil(t, app.Options, "panel must stay open")
 }
 
 func TestEnterSavesReviewSection(t *testing.T) {
@@ -328,70 +374,54 @@ func TestEnterSavesReviewSection(t *testing.T) {
 	configPath := os.Getenv(config.EnvConfig)
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	before := panel.session.Config.Reviewers["large"]["PMQA"]
-	drivePanel(panel, keyMsg("right"))
+	driveKeys(panel, "down", "right")
 	after := panel.session.Config.Reviewers["large"]["PMQA"]
-	if after == before {
-		t.Fatal("right arrow did not change the reviewer")
-	}
-	drivePanel(panel, keyMsg("enter"))
-	if panel.current != "" {
-		t.Fatalf("enter should return to the root menu, got %q", panel.current)
-	}
-	if panel.dirty {
-		t.Fatal("enter should save and clear unsaved state")
-	}
-	loaded, err := config.Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Reviewers["large"]["PMQA"] != after {
-		t.Fatalf("disk PMQA=%s want %s", loaded.Reviewers["large"]["PMQA"], after)
-	}
-	_, err = os.Stat(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NotEq(t, after, before, "right arrow did not change the reviewer")
+	driveKeys(panel, "enter")
+	testassert.Eq(t, panel.current, "", "enter should return to the root menu")
+	testassert.False(t, panel.dirty, "enter should save and clear unsaved state")
+	testassert.Eq(t, mustLoadConfig(t, true).Reviewers["large"]["PMQA"], after, "disk PMQA")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(configPath)))
 }
 
 func TestBlurredInlineSelectKeepsValueColumn(t *testing.T) {
-	theme := huhTheme(themePalette("dark"))
-	focused := lipgloss.Width(theme.Focused.PrevIndicator.String())
-	blurred := lipgloss.Width(theme.Blurred.PrevIndicator.String())
-	if focused != 2 || blurred != 2 {
-		t.Fatalf("prev indicator widths focused=%d blurred=%d want 2", focused, blurred)
+	_, panel := openPanel(t)
+	pumpPanel(panel, panel.dispatch(sectionInterface))
+	pal := themePalette("dark")
+	lines, _ := panel.renderRows(pal, 80)
+	var focusedCol, blurredCol int
+	for _, line := range lines {
+		plain := ansi.Strip(line)
+		idx := strings.Index(plain, "← ")
+		if idx < 0 {
+			continue
+		}
+		col := displayWidth(plain[:idx])
+		if strings.HasPrefix(plain, focusBorder) {
+			focusedCol = col
+		} else if blurredCol == 0 {
+			blurredCol = col
+		}
 	}
-	if focused != blurred {
-		t.Fatalf("blurred prev indicator %d must match focused %d so ←→ values do not jump", blurred, focused)
-	}
+	testassert.True(t, focusedCol > 0 && blurredCol > 0, "missing selector rows: focused=%d blurred=%d", focusedCol, blurredCol)
+	testassert.Eq(t, focusedCol, blurredCol, "blurred selector must align with focused so ←→ values do not jump")
 }
 
 func TestOptionsThemeSelectListsAllThemes(t *testing.T) {
 	app, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionInterface))
 	want := []string{"auto", "light", "light-warm", "light-contrast", "dark", "dark-soft", "dark-contrast", "tide", "dusk", "slate-dark", "slate-light", "matcha-zen", "bamboo-multiplex"}
-	if strings.Join(themes, ",") != strings.Join(want, ",") {
-		t.Fatalf("themes=%v", themes)
-	}
-	drivePanel(panel, keyMsg("down"))
-	drivePanel(panel, keyMsg("down"))
+	testassert.Eq(t, strings.Join(themes, ","), strings.Join(want, ","), "themes=%v", themes)
+	driveKeys(panel, "down", "down")
 	for _, name := range want {
-		if app.Theme != name {
-			// Walk until this theme is selected so its label is visible.
-			for i := 0; i < len(want) && app.Theme != name; i++ {
-				drivePanel(panel, keyMsg("right"))
-			}
+
+		for i := 0; i < len(want) && app.Theme != name; i++ {
+			driveKeys(panel, "right")
 		}
-		if app.Theme != name {
-			t.Fatalf("could not select %s, stuck at %s", name, app.Theme)
-		}
-		_, popup := panel.view()
-		if !strings.Contains(ansi.Strip(popup), app.Context.themeLabel(name)) {
-			t.Fatalf("dropdown missing %s label %q in %q", name, app.Context.themeLabel(name), ansi.Strip(popup))
-		}
+		testassert.Eq(t, app.Theme, name, "could not select %s", name)
+		testassert.Contains(t, panelText(panel), app.Context.themeLabel(name), "dropdown missing %s label", name)
 	}
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(previous)
+	useTrueColor(t)
 	for _, name := range want {
 		if name == "auto" {
 			continue
@@ -399,9 +429,7 @@ func TestOptionsThemeSelectListsAllThemes(t *testing.T) {
 		app.Theme = name
 		_, popup := panel.view()
 		bg := trueColorSeq(string(themePalette(name).Bg), false)
-		if !strings.Contains(popup, bg) {
-			t.Fatalf("options panel %s missing canvas %s", name, bg)
-		}
+		testassert.Contains(t, popup, bg, "options panel %s missing canvas %s", name, bg)
 	}
 }
 
@@ -411,22 +439,13 @@ func TestThemeChangeKeepsInterfaceState(t *testing.T) {
 	panel.loadedTUI = panel.session.Config.TUI
 	app.Theme = "light"
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	if panel.bind == nil || panel.bind.theme != "light" {
-		t.Fatalf("theme binding=%q", panel.bind.theme)
-	}
-	if panel.form.GetFocusedField() != panel.bind.formFields[0] || panel.bind.fieldIndex[interfaceFocusKey("language")] != 0 {
-		t.Fatal("default language should be the first interface option")
-	}
-	// Change a neighboring field first, then switch themes repeatedly, verifying that the refresh loses no setting and does not move focus.
-	// The interface section is ordered language, agent language, theme, the two auto variants, refresh.
-	for range 5 {
-		drivePanel(panel, keyMsg("down"))
-	}
-	drivePanel(panel, keyMsg("right"))
+	testassert.Eq(t, rowByKey(panel, interfaceFocusKey("theme")).selected, "light", "theme row")
+	testassert.False(t, focusedKey(panel) != interfaceFocusKey("language") || fieldIndex(panel, interfaceFocusKey("language")) != 0, "default language should be the first interface option")
+
+	driveRepeatKey(panel, "down", 5)
+	driveKeys(panel, "right")
 	refresh := app.RefreshSecs
-	for range 3 {
-		drivePanel(panel, keyMsg("up"))
-	}
+	driveRepeatKey(panel, "up", 3)
 	for _, step := range []struct{ key, theme string }{
 		{"right", "light-warm"},
 		{"right", "light-contrast"},
@@ -446,74 +465,41 @@ func TestThemeChangeKeepsInterfaceState(t *testing.T) {
 		{"right", "auto"},
 		{"right", "light"},
 	} {
-		drivePanel(panel, keyMsg(step.key))
-		if app.Theme != step.theme || panel.bind.theme != step.theme {
-			t.Fatalf("theme=%q binding=%q want %q", app.Theme, panel.bind.theme, step.theme)
-		}
-		if panel.current != sectionInterface || panel.form.GetFocusedField() != panel.bind.formFields[4] {
-			t.Fatal("theme change should keep the interface section and theme focus")
-		}
-		if app.RefreshSecs != refresh || panel.bind.refresh != refresh {
-			t.Fatal("theme change lost the refresh setting")
-		}
-		if prefs := loadPrefs(); prefs.Theme != step.theme || prefs.Refresh != refresh {
-			t.Fatalf("preferences=%+v", prefs)
-		}
+		driveKeys(panel, step.key)
+		testassert.False(t, app.Theme != step.theme || rowByKey(panel, interfaceFocusKey("theme")).selected != step.theme, "theme=%q row=%q want %q", app.Theme, rowByKey(panel, interfaceFocusKey("theme")).selected, step.theme)
+		testassert.False(t, panel.current != sectionInterface || focusedKey(panel) != interfaceFocusKey("theme"), "theme change should keep the interface section and theme focus")
+		testassert.False(t, app.RefreshSecs != refresh || rowByKey(panel, interfaceFocusKey("refresh")).selected != formatInt(refresh), "theme change lost the refresh setting")
+		prefs := loadPrefs()
+		testassert.False(t, prefs.Theme != step.theme || prefs.Refresh != refresh, "preferences=%+v", prefs)
 	}
-	drivePanel(panel, keyMsg("esc"))
+	driveKeys(panel, "esc")
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	if panel.bind.theme != "light" || panel.bind.refresh != refresh {
-		t.Fatal("reopening the interface section lost the settings")
-	}
+	testassert.False(t, rowByKey(panel, interfaceFocusKey("theme")).selected != "light" || rowByKey(panel, interfaceFocusKey("refresh")).selected != formatInt(refresh), "reopening the interface section lost the settings")
 }
 
 func TestAgentLanguageSelectUpdatesSession(t *testing.T) {
-	stored := config.DefaultConfig()
-	stored.WelcomeComplete = true
-	stored.Language = "en"
-	stored.AgentLanguage = "en"
+	stored := welcomeConfig(func(c *config.Config) { c.Language, c.AgentLanguage = "en", "en" })
 	_, panel := openPanel(t, stored)
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	if panel.bind.fieldIndex[interfaceFocusKey("language")] != 0 {
-		t.Fatal("language should be first")
-	}
-	if panel.bind.fieldIndex[interfaceFocusKey("agent_language")] != 1 {
-		t.Fatal("agent language should follow language")
-	}
-	if panel.bind.fieldIndex[interfaceFocusKey("theme")] != 2 {
-		t.Fatal("theme should follow agent language")
-	}
-	// language (0) -> agent language (1)
-	drivePanel(panel, keyMsg("down"))
-	if panel.form.GetFocusedField() != panel.bind.formFields[2] {
-		t.Fatal("focus should be on agent language (formFields[2] after language spacer)")
-	}
+	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("language")), 0, "language should be first")
+	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("agent_language")), 1, "agent language should follow language")
+	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("theme")), 2, "theme should follow agent language")
+
+	driveKeys(panel, "down")
+	testassert.Eq(t, focusedKey(panel), interfaceFocusKey("agent_language"), "focus should be on agent language")
 	before := panel.session.Config.AgentLanguage
-	drivePanel(panel, keyMsg("right"))
+	driveKeys(panel, "right")
 	after := panel.session.Config.AgentLanguage
-	if after == before || after == "" {
-		t.Fatalf("right arrow should change agent language: before=%q after=%q", before, after)
-	}
-	if !panel.dirty {
-		t.Fatal("agent language change must mark the panel dirty")
-	}
-	drivePanel(panel, keyMsg("enter"))
-	loaded, err := config.Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.AgentLanguage != after {
-		t.Fatalf("disk agent_language=%q want %q", loaded.AgentLanguage, after)
-	}
+	testassert.False(t, after == before || after == "", "right arrow should change agent language: before=%q after=%q", before, after)
+	testassert.True(t, panel.dirty, "agent language change must mark the panel dirty")
+	driveKeys(panel, "enter")
+	testassert.Eq(t, mustLoadConfig(t, true).AgentLanguage, after, "disk agent_language")
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	if panel.bind.agentLanguage != after || panel.session.Config.AgentLanguage != after {
-		t.Fatalf("reopen lost agent language: bind=%q session=%q", panel.bind.agentLanguage, panel.session.Config.AgentLanguage)
-	}
+	testassert.False(t, rowByKey(panel, interfaceFocusKey("agent_language")).selected != after || panel.session.Config.AgentLanguage != after, "reopen lost agent language")
 }
 
 func TestInterfaceWriteDoesNotCommitOtherSessionEdits(t *testing.T) {
-	stored := config.DefaultConfig()
-	stored.WelcomeComplete = true
+	stored := welcomeConfig()
 	app, panel := openPanel(t, stored)
 	panel.session.SetReviewer("large", "PMQA", "claude")
 	panel.session.SetReviewer("small", "PMQA", "claude")
@@ -521,129 +507,79 @@ func TestInterfaceWriteDoesNotCommitOtherSessionEdits(t *testing.T) {
 	app.Theme = "light"
 	panel.session.Config.TUI.Theme = "light"
 	panel.persistUI()
-	if app.PrefsError != "" {
-		t.Fatal(app.PrefsError)
-	}
-	loaded, err := config.Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Reviewers["large"]["PMQA"] != stored.Reviewers["large"]["PMQA"] {
-		t.Fatalf("interface write committed reviewer=%s", loaded.Reviewers["large"]["PMQA"])
-	}
-	if loaded.TUI.Theme != "light" {
-		t.Fatalf("stored theme=%s", loaded.TUI.Theme)
-	}
-	if panel.session.Config.Reviewers["large"]["PMQA"] != "claude" || panel.session.Config.TUI.Theme != "light" {
-		t.Fatalf("session lost edits: %+v", panel.session.Config)
-	}
+	testassert.Eq(t, app.PrefsError, "", app.PrefsError)
+	loaded := mustLoadConfig(t, true)
+	testassert.Eq(t, loaded.Reviewers["large"]["PMQA"], stored.Reviewers["large"]["PMQA"], "interface write committed reviewer")
+	testassert.Eq(t, loaded.TUI.Theme, "light", "stored theme")
+	testassert.False(t, panel.session.Config.Reviewers["large"]["PMQA"] != "claude" || panel.session.Config.TUI.Theme != "light", "session lost edits: %+v", panel.session.Config)
 }
 
 func TestArrowsMoveBetweenFields(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	first, _, ok := focusRange(panel.currentBodyLines())
-	if !ok {
-		t.Fatal("no focused field")
-	}
+	first, ok := panel.focusedHit()
+	testassert.True(t, ok, "no focused field")
 	drivePanel(panel, keyMsg("down"))
-	second, _, ok := focusRange(panel.currentBodyLines())
-	if !ok || second == first {
-		t.Fatalf("down should move to the next field: %d -> %d", first, second)
-	}
+	second, ok := panel.focusedHit()
+	testassert.False(t, !ok || second.y0 == first.y0, "down should move to the next field: %d -> %d", first.y0, second.y0)
 	drivePanel(panel, keyMsg("up"))
-	back, _, _ := focusRange(panel.currentBodyLines())
-	if back != first {
-		t.Fatalf("up should return to the previous field: %d != %d", back, first)
-	}
+	back, _ := panel.focusedHit()
+	testassert.Eq(t, back.y0, first.y0, "up should return to the previous field: %d != %d", back.y0, first.y0)
 }
 
 func TestUnsavedChangesGuardOnClose(t *testing.T) {
 	app, panel := openPanel(t)
-	// In a clean state q closes right away.
+
 	drivePanel(panel, keyMsg("q"))
-	if app.Options != nil {
-		t.Fatal("q should close a clean panel")
-	}
+	testassert.Nil(t, app.Options, "q should close a clean panel")
 
 	app, panel = openPanel(t)
 	panel.markDirty()
 	drivePanel(panel, keyMsg("o"))
-	if app.Options == nil {
-		t.Fatal("unsaved changes must not close silently")
-	}
-	if !panel.confirming {
-		t.Fatal("expected the close confirmation")
-	}
+	testassert.NotNil(t, app.Options, "unsaved changes must not close silently")
+	testassert.True(t, panel.confirming, "expected the close confirmation")
 	panel.closeChoice = closeDiscard
 	pumpPanel(panel, panel.finishCloseConfirm())
-	if app.Options != nil {
-		t.Fatal("discard should close the panel")
-	}
+	testassert.Nil(t, app.Options, "discard should close the panel")
 }
 
 func TestMouseClickOpensMenuRow(t *testing.T) {
 	_, panel := openPanel(t)
 	panel.view()
-	lo, _, ok := focusRange(panel.currentBodyLines())
-	if !ok {
-		t.Fatal("no focused row")
-	}
-	target := lo + 2
-	if target >= len(panel.currentBodyLines()) {
+	hit, ok := panel.focusedHit()
+	testassert.True(t, ok, "no focused row")
+	target := hit.y0 + 2
+	if target >= len(panel.formLines) {
 		t.Skip("popup too short for this assertion")
 	}
 	pumpPanel(panel, panel.HandleMouse(panel.bodyX+1, panel.bodyY+panel.chromeLines+target, mouseBtn1Clicked))
-	if panel.current != sectionReview {
-		t.Fatalf("click should open Review, got %q", panel.current)
-	}
+	testassert.Eq(t, panel.current, sectionReview, "click should open Review, got %q", panel.current)
 }
 
-// TestMeasureFormDropsViewportPadding makes sure the measured value is the content height, not the padding Huh's viewport adds.
-func TestMeasureFormDropsViewportPadding(t *testing.T) {
+func TestMeasureFormMatchesRenderedLines(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	raw := strings.Split(panel.form.View(), "\n")
-	trimmed := trimTrailingBlank(raw)
-	if panel.formNatural != len(trimmed) {
-		t.Fatalf("formNatural=%d trimmed=%d raw=%d", panel.formNatural, len(trimmed), len(raw))
-	}
-	if len(raw) <= len(trimmed) {
-		t.Fatalf("expected Huh viewport padding, raw=%d trimmed=%d", len(raw), len(trimmed))
-	}
+	lines, _ := panel.renderRows(themePalette(panel.app.themeName()), panel.innerWidth())
+	testassert.Eq(t, panel.formNatural, len(lines), "formNatural vs rendered lines")
+	testassert.True(t, panel.formNatural > 1, "expected multi-line review section")
 }
 
-// In the nested layout the small task agent sits behind the model fields of the large task, so its position is not a fixed 1.
-// Focus has to be restored to that position after a section rebuild, otherwise it jumps back to the model input of the first agent.
 func TestSelectorFieldIndexAccountsForNestedModels(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
-	bind := panel.bind
-	if bind == nil {
-		t.Fatal("no binding")
-	}
-	large := bind.fieldIndex[scaleFocusKey("large")]
-	small := bind.fieldIndex[scaleFocusKey("small")]
-	if large != 0 {
-		t.Fatalf("大任务 Agent 应排在最前, got %d", large)
-	}
-	// The large task agent carries its model and reasoning effort below it, so the small task must be at least two positions further down.
-	if small < large+3 {
-		t.Fatalf("小任务 Agent 位置 %d 没有跳过大任务的模型字段", small)
-	}
-	if got := len(bind.modelFields); got == 0 {
-		t.Fatal("模型字段没有建出来")
-	}
+	frontier := fieldIndex(panel, scaleFocusKey("frontier"))
+	hard := fieldIndex(panel, scaleFocusKey("hard"))
+	standard := fieldIndex(panel, scaleFocusKey("standard"))
+	routine := fieldIndex(panel, scaleFocusKey("routine"))
+	testassert.Eq(t, frontier, 0, "frontier agent should be first, got %d", frontier)
+	testassert.False(t, hard < frontier+3 || standard < hard+3 || routine < standard+3, "tier positions did not skip model fields: frontier=%d hard=%d standard=%d routine=%d", frontier, hard, standard, routine)
 
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	bind = panel.bind
 	previous := -1
 	for _, scale := range config.TaskScales {
 		for _, role := range config.ReviewRoles {
-			index := bind.fieldIndex[reviewerFocusKey(role, scale)]
-			if index <= previous {
-				t.Fatalf("%s %s Reviewer 位置 %d 未按规模分组递增", scale, role, index)
-			}
+			index := fieldIndex(panel, reviewerFocusKey(role, scale))
+			testassert.False(t, index <= previous, "%s %s Reviewer 位置 %d 未按规模分组递增", scale, role, index)
 			previous = index
 		}
 	}
@@ -654,31 +590,18 @@ func moveRootTo(t *testing.T, panel *optionsPanel, section string) {
 	for i := 0; i < 8 && panel.section != section; i++ {
 		drivePanel(panel, keyMsg("down"))
 	}
-	if panel.section != section {
-		t.Fatalf("could not move root cursor to %q, got %q", section, panel.section)
-	}
+	testassert.Eq(t, panel.section, section, "could not move root cursor to %q, got %q", section, panel.section)
 }
 
 func assertRootFocus(t *testing.T, panel *optionsPanel, want string) {
 	t.Helper()
-	if panel.current != "" {
-		t.Fatalf("expected root menu, current=%q", panel.current)
-	}
-	if panel.confirming {
-		t.Fatal("still on close confirmation")
-	}
-	if panel.section != want {
-		t.Fatalf("section binding=%q, want %q", panel.section, want)
-	}
-	lines := panel.currentBodyLines()
-	lo, _, ok := focusRange(lines)
-	if !ok {
-		t.Fatal("no focused root item")
-	}
-	text := ansi.Strip(lines[lo])
-	if !strings.Contains(text, focusMarker) {
-		t.Fatalf("row %d missing focus marker: %q", lo, text)
-	}
+	testassert.Eq(t, panel.current, "", "expected root menu, current=%q", panel.current)
+	testassert.False(t, panel.confirming, "still on close confirmation")
+	testassert.Eq(t, panel.section, want, "section binding=%q, want %q", panel.section, want)
+	hit, ok := panel.focusedHit()
+	testassert.True(t, ok, "no focused root item")
+	text := ansi.Strip(panel.formLines[hit.y0])
+	testassert.Contains(t, text, focusMarker, "row %d missing focus marker: %q", hit.y0, text)
 	labels := map[string]string{
 		sectionInterface:    uiText("tui.interface"),
 		sectionExecution:    uiText("tui.execution_and_models"),
@@ -688,165 +611,98 @@ func assertRootFocus(t *testing.T, panel *optionsPanel, want string) {
 		sectionSave:         uiText("tui.save_and_apply"),
 		sectionClose:        uiText("tui.close_2"),
 	}
-	if !strings.Contains(text, labels[want]) {
-		t.Fatalf("focus on %q, want section %s", text, want)
-	}
+	testassert.Contains(t, text, labels[want], "focus on %q, want section %s", text, want)
 }
 
-func TestRootCursorRestoredAfterEscapeFromSection(t *testing.T) {
-	_, panel := openPanel(t)
-	moveRootTo(t, panel, sectionReview)
-	drivePanel(panel, keyMsg("enter"))
-	if panel.current != sectionReview {
-		t.Fatalf("enter should open the section, got %q", panel.current)
+func TestRootCursorRestored(t *testing.T) {
+	for _, key := range []string{"esc", "enter"} {
+		t.Run(key, func(t *testing.T) {
+			_, panel := openPanel(t)
+			moveRootTo(t, panel, sectionReview)
+			driveKeys(panel, "enter")
+			testassert.Eq(t, panel.current, sectionReview, "enter should open the section")
+			driveKeys(panel, key)
+			assertRootFocus(t, panel, sectionReview)
+		})
 	}
-	drivePanel(panel, keyMsg("esc"))
-	assertRootFocus(t, panel, sectionReview)
-}
-
-func TestRootCursorRestoredAfterSubmitFromSection(t *testing.T) {
-	_, panel := openPanel(t)
-	moveRootTo(t, panel, sectionReview)
-	drivePanel(panel, keyMsg("enter"))
-	if panel.current != sectionReview {
-		t.Fatalf("enter should open the section, got %q", panel.current)
-	}
-	drivePanel(panel, keyMsg("enter"))
-	assertRootFocus(t, panel, sectionReview)
+	t.Run("keep-editing", func(t *testing.T) {
+		_, panel := openPanel(t)
+		moveRootTo(t, panel, sectionExecution)
+		panel.markDirty()
+		driveKeys(panel, "q")
+		testassert.True(t, panel.confirming, "expected the close confirmation")
+		panel.closeChoice = closeBack
+		pumpPanel(panel, panel.finishCloseConfirm())
+		assertRootFocus(t, panel, sectionExecution)
+	})
 }
 
 func TestNextFieldPastLastStaysInSection(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	for i := 0; i < panel.bind.focusable+5; i++ {
-		drivePanel(panel, huh.NextField())
-		if panel.current != sectionInterface {
-			t.Fatalf("NextField #%d left the section: current=%q", i, panel.current)
-		}
+	for i := range len(panel.focusableIndices()) + 5 {
+		drivePanel(panel, keyMsg("down"))
+		testassert.Eq(t, panel.current, sectionInterface, "down #%d left the section", i)
 	}
-	drivePanel(panel, keyMsg("enter"))
-	if panel.current != "" {
-		t.Fatalf("enter should still submit the section, got %q", panel.current)
-	}
+	driveKeys(panel, "enter")
+	testassert.Eq(t, panel.current, "", "enter should still submit the section")
 }
 
-func TestRootCursorRestoredAfterCloseConfirmKeepEditing(t *testing.T) {
-	_, panel := openPanel(t)
-	moveRootTo(t, panel, sectionExecution)
-	panel.markDirty()
-	drivePanel(panel, keyMsg("q"))
-	if !panel.confirming {
-		t.Fatal("expected the close confirmation")
-	}
-	panel.closeChoice = closeBack
-	pumpPanel(panel, panel.finishCloseConfirm())
-	assertRootFocus(t, panel, sectionExecution)
-}
-
-// typeRune sends one character into the current form as a keyboard event, through the real input path.
 func typeRune(panel *optionsPanel, ch rune) {
 	drivePanel(panel, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{ch}})
 }
 
 func assertTypedIntoView(t *testing.T, panel *optionsPanel, want string) {
 	t.Helper()
-	view := ansi.Strip(panel.form.View())
-	if !strings.Contains(view, want) {
-		t.Fatalf("form view missing typed value %q:\n%s", want, view)
-	}
-}
-
-func TestExecutionModelInputSavesWhenAgentsMatch(t *testing.T) {
-	_, panel := openPanel(t)
-	pumpPanel(panel, panel.dispatch(sectionExecution))
-	large := panel.session.Config.KanbanAgents["large"]
-	small := panel.session.Config.KanbanAgents["small"]
-	if large == "" || large != small {
-		t.Fatalf("need the same agent for large and small, got large=%q small=%q", large, small)
-	}
-	if len(panel.bind.modelFields) < 2 {
-		t.Fatal("need multiple model fields so later appends can grow the binding slice")
-	}
-	before := panel.session.Config.Models.Kanban[large]["large_model"]
-	drivePanel(panel, keyMsg("down"))
-	if panel.form.GetFocusedField() != panel.bind.formFields[1] {
-		t.Fatal("down should focus the large-task model input")
-	}
-	typeRune(panel, 'X')
-	want := before + "X"
-	assertTypedIntoView(t, panel, want)
-	if got := panel.session.Config.Models.Kanban[large]["large_model"]; got != want {
-		t.Fatalf("session large_model=%q want %q", got, want)
-	}
-	if !panel.dirty {
-		t.Fatal("typing into the model input must mark unsaved changes")
-	}
-	drivePanel(panel, keyMsg("enter"))
-	loaded, err := config.Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := loaded.Models.Kanban[large]["large_model"]; got != want {
-		t.Fatalf("disk large_model=%q want %q", got, want)
-	}
+	view := panelFormText(panel)
+	testassert.Contains(t, view, want, "form view missing typed value %q:\n%s", want, view)
 }
 
 func TestReviewModelInputSavesPMRole(t *testing.T) {
-	_, panel := openPanel(t)
+	_, panel := openPanel(t, freeTextConfig(t))
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	if len(panel.bind.formFields) < 2 {
-		t.Fatal("review section should have reviewer and model fields per scale")
-	}
+	testassert.False(t, len(panel.rows) < 2, "review section should have reviewer and model fields per scale")
 	before := panel.session.Config.Models.ReviewRoles["PMQA"]["large_model"]
-	drivePanel(panel, keyMsg("down"))
-	modelIndex := panel.bind.fieldIndex[modelFocusKey(panel.bind.modelFields[0])]
-	if panel.form.GetFocusedField() != focusableFieldAt(panel.bind, modelIndex) {
-		t.Fatal("one down should focus the PM large model input after agent")
-	}
+	driveKeys(panel, "down", "down")
+	testassert.Eq(t, focusedKey(panel), "model:PMQA.large_model", "down should focus the PM large model input after agent")
 	typeRune(panel, 'X')
 	want := before + "X"
 	assertTypedIntoView(t, panel, want)
-	if got := panel.session.Config.Models.ReviewRoles["PMQA"]["large_model"]; got != want {
-		t.Fatalf("session PM large_model=%q want %q", got, want)
-	}
-	if !panel.dirty {
-		t.Fatal("typing into the PM model input must mark unsaved changes")
-	}
-	drivePanel(panel, keyMsg("enter"))
-	loaded, err := config.Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := loaded.Models.ReviewRoles["PMQA"]["large_model"]; got != want {
-		t.Fatalf("disk PM large_model=%q want %q", got, want)
-	}
+	testassert.Eq(t, panel.session.Config.Models.ReviewRoles["PMQA"]["large_model"], want, "session PM large_model")
+	testassert.True(t, panel.dirty, "typing into the PM model input must mark unsaved changes")
+	driveKeys(panel, "enter")
+	testassert.Eq(t, mustLoadConfig(t, true).Models.ReviewRoles["PMQA"]["large_model"], want, "disk PM large_model")
 }
 
 func TestReviewStagePerScaleSaves(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReviewStages))
 	before, err := config.ReviewStageFor(panel.session.Config, "large", "PMQA")
-	if err != nil {
-		t.Fatal(err)
-	}
-	drivePanel(panel, keyMsg("right"))
+	testassert.NoErr(t, err)
+	driveKeys(panel, "right")
 	after, err := config.ReviewStageFor(panel.session.Config, "large", "PMQA")
-	if err != nil || after == before {
-		t.Fatalf("large PMQA stage did not change: %s -> %s (%v)", before, after, err)
-	}
+	testassert.False(t, err != nil || after == before, "large PMQA stage did not change: %s -> %s (%v)", before, after, err)
 	small, err := config.ReviewStageFor(panel.session.Config, "small", "PMQA")
-	if err != nil || small != before {
-		t.Fatalf("small PMQA stage changed unexpectedly: %s (%v)", small, err)
+	testassert.False(t, err != nil || small != before, "small PMQA stage changed unexpectedly: %s (%v)", small, err)
+	driveKeys(panel, "enter")
+	got, err := config.ReviewStageFor(mustLoadScope(t, true), "large", "PMQA")
+	testassert.False(t, err != nil || got != after, "disk large PMQA=%s want %s (%v)", got, after, err)
+}
+
+func TestReviewStageSelfIsSelectableAndSaved(t *testing.T) {
+	_, panel := openPanel(t)
+	pumpPanel(panel, panel.dispatch(sectionReviewStages))
+	for range config.ReviewStageModes {
+		if stage, _ := config.ReviewStageFor(panel.session.Config, "large", "PMQA"); stage == "self" {
+			break
+		}
+		driveKeys(panel, "right")
 	}
-	drivePanel(panel, keyMsg("enter"))
-	loaded, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := config.ReviewStageFor(loaded, "large", "PMQA")
-	if err != nil || got != after {
-		t.Fatalf("disk large PMQA=%s want %s (%v)", got, after, err)
-	}
+	testassert.Contains(t, panelText(panel), uiText("tui.labels.self"))
+	driveKeys(panel, "enter")
+	got, err := config.ReviewStageFor(mustLoadScope(t, true), "large", "PMQA")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, got, "self")
 }
 
 func TestReviewerAgentPerScaleIndependent(t *testing.T) {
@@ -854,27 +710,16 @@ func TestReviewerAgentPerScaleIndependent(t *testing.T) {
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	beforeLarge := config.ReviewerFor(panel.session.Config, "large", "PMQA")
 	beforeSmall := config.ReviewerFor(panel.session.Config, "small", "PMQA")
-	drivePanel(panel, keyMsg("right"))
-	afterLarge := config.ReviewerFor(panel.session.Config, "large", "PMQA")
-	afterSmall := config.ReviewerFor(panel.session.Config, "small", "PMQA")
-	if afterLarge == beforeLarge {
-		t.Fatal("large PMQA reviewer did not change")
-	}
-	if afterSmall != beforeSmall {
-		t.Fatalf("small PM reviewer changed unexpectedly: %s -> %s", beforeSmall, afterSmall)
-	}
+	driveKeys(panel, "down", "right")
+	testassert.NotEq(t, config.ReviewerFor(panel.session.Config, "large", "PMQA"), beforeLarge, "large PMQA reviewer did not change")
+	testassert.Eq(t, config.ReviewerFor(panel.session.Config, "small", "PMQA"), beforeSmall, "small PM reviewer changed unexpectedly")
 }
 
 func writeTempOverlay(t *testing.T, dir string, payload map[string]any) (string, []byte) {
 	t.Helper()
 	path := filepath.Join(dir, config.OverlayFilename)
-	data, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	data := testkit.MarshalJSON(t, payload)
+	testkit.WriteConfig(t, path, data)
 	return path, data
 }
 
@@ -882,26 +727,13 @@ func TestOptionsPanelShowsOverlayNotice(t *testing.T) {
 	dir := t.TempDir()
 	writeTempOverlay(t, dir, map[string]any{"kanban_agent": "claude"})
 	t.Chdir(dir)
-	app := newPanelApp(t)
-	_ = newTestSession(t)
-	useTestOptionsSession(t)
-	app.openOptions()
-	finishOptionsLoad(t, app)
-	if !strings.Contains(app.Options.overlayNotice, ".kander-config.json") {
-		t.Fatalf("missing overlay notice text: %q", app.Options.overlayNotice)
-	}
-	_, view := app.Options.view()
-	plain := ansi.Strip(view)
+	app := openLoadedOptions(t)
+	testassert.Contains(t, app.Options.overlayNotice, ".kander-config.json", "missing overlay notice text")
+	plain := panelText(app.Options)
 	basePath := app.Options.session.BasePath
-	if basePath == "" {
-		t.Fatal("missing session base path")
-	}
-	if !strings.Contains(plain, basePath) && !strings.Contains(plain, filepath.Base(basePath)) {
-		t.Fatalf("global tab should show the base config path:\n%s", plain)
-	}
-	if strings.Contains(plain, config.OverlayFilename) {
-		t.Fatalf("global tab should hide the overlay path:\n%s", plain)
-	}
+	testassert.NotEq(t, basePath, "", "missing session base path")
+	testassert.False(t, !strings.Contains(plain, basePath) && !strings.Contains(plain, filepath.Base(basePath)), "global tab should show the base config path:\n%s", plain)
+	testassert.NotContains(t, plain, config.OverlayFilename, "global tab should hide the overlay path")
 }
 
 func TestOptionsSaveLeavesOverlayIsolated(t *testing.T) {
@@ -914,39 +746,18 @@ func TestOptionsSaveLeavesOverlayIsolated(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	before := panel.session.Config.Reviewers["large"]["PMQA"]
-	drivePanel(panel, keyMsg("right"))
+	driveKeys(panel, "down", "right")
 	after := panel.session.Config.Reviewers["large"]["PMQA"]
-	if after == before {
-		t.Fatal("right arrow did not change the reviewer")
-	}
-	drivePanel(panel, keyMsg("enter"))
-	data, err := os.ReadFile(filepath.Join(dir, config.OverlayFilename))
-	if err != nil || string(data) != string(original) {
-		t.Fatalf("overlay bytes changed: %s", data)
-	}
-	scopeCfg, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scopeCfg.KanbanAgent == "claude" {
-		t.Fatal("TUI save wrote overlay-only kanban_agent into the scope file")
-	}
-	if scopeCfg.TUI.Theme == "dark" || scopeCfg.TUI.Columns == 2 {
-		t.Fatalf("TUI save wrote overlay-only tui values into the scope file: %+v", scopeCfg.TUI)
-	}
-	if scopeCfg.Reviewers["large"]["PMQA"] != after {
-		t.Fatalf("scope PMQA=%s want %s", scopeCfg.Reviewers["large"]["PMQA"], after)
-	}
-	merged, err := config.Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if merged.KanbanAgent != "claude" {
-		t.Fatalf("runtime merge lost overlay: %s", merged.KanbanAgent)
-	}
-	if merged.TUI.Theme != "dark" || merged.TUI.Columns != 2 {
-		t.Fatalf("runtime merge lost overlay tui: %+v", merged.TUI)
-	}
+	testassert.NotEq(t, after, before, "right arrow did not change the reviewer")
+	driveKeys(panel, "enter")
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(dir, config.OverlayFilename)), string(original), "overlay bytes changed")
+	scopeCfg := mustLoadScope(t, true)
+	testassert.NotEq(t, scopeCfg.KanbanAgent, "claude", "TUI save wrote overlay-only kanban_agent into the scope file")
+	testassert.False(t, scopeCfg.TUI.Theme == "dark" || scopeCfg.TUI.Columns == 2, "TUI save wrote overlay-only tui values into the scope file: %+v", scopeCfg.TUI)
+	testassert.Eq(t, scopeCfg.Reviewers["large"]["PMQA"], after, "scope PMQA")
+	merged := mustLoadConfig(t, true)
+	testassert.Eq(t, merged.KanbanAgent, "claude", "runtime merge lost overlay")
+	testassert.False(t, merged.TUI.Theme != "dark" || merged.TUI.Columns != 2, "runtime merge lost overlay tui: %+v", merged.TUI)
 }
 
 func TestSaveColumnsLeavesOverlayTUIIsolated(t *testing.T) {
@@ -956,45 +767,20 @@ func TestSaveColumnsLeavesOverlayTUIIsolated(t *testing.T) {
 	})
 	t.Chdir(dir)
 	_ = newTestSession(t)
-	if _, err := saveColumns(2); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(dir, config.OverlayFilename))
-	if err != nil || string(data) != string(original) {
-		t.Fatalf("overlay bytes changed: %s", data)
-	}
-	scopeCfg, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scopeCfg.TUI.Theme == "dark" {
-		t.Fatal("saveColumns wrote overlay-only theme into the scope file")
-	}
-	if scopeCfg.TUI.Columns != 2 {
-		t.Fatalf("scope columns=%d", scopeCfg.TUI.Columns)
-	}
-	merged, err := config.Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if merged.TUI.Theme != "dark" {
-		t.Fatalf("runtime merge lost overlay theme: %s", merged.TUI.Theme)
-	}
-	if merged.TUI.Columns != 6 {
-		t.Fatalf("runtime merge lost overlay columns: %d", merged.TUI.Columns)
-	}
+	testassert.NoErr(t, testassert.ErrOf(saveColumns(2)))
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(dir, config.OverlayFilename)), string(original), "overlay bytes changed")
+	scopeCfg := mustLoadScope(t, true)
+	testassert.NotEq(t, scopeCfg.TUI.Theme, "dark", "saveColumns wrote overlay-only theme into the scope file")
+	testassert.Eq(t, scopeCfg.TUI.Columns, 2, "scope columns")
+	merged := mustLoadConfig(t, true)
+	testassert.Eq(t, merged.TUI.Theme, "dark", "runtime merge lost overlay theme")
+	testassert.Eq(t, merged.TUI.Columns, 6, "runtime merge lost overlay columns")
 }
 
 func TestFitOptionsFormKeepsFooterBlankLine(t *testing.T) {
 	height, gap := fitOptionsForm(10, 8)
-	if gap != "\n\n" {
-		t.Fatalf("footer gap=%q, want blank line before hint", gap)
-	}
-	if height != 6 {
-		t.Fatalf("form height=%d, want 6 (available minus blank+hint)", height)
-	}
+	testassert.Eq(t, gap, "\n\n", "footer gap=%q, want blank line before hint", gap)
+	testassert.Eq(t, height, 6, "form height=%d, want 6 (available minus blank+hint)", height)
 	height, gap = fitOptionsForm(3, 20)
-	if gap != "\n\n" || height != 3 {
-		t.Fatalf("natural fit: height=%d gap=%q", height, gap)
-	}
+	testassert.False(t, gap != "\n\n" || height != 3, "natural fit: height=%d gap=%q", height, gap)
 }

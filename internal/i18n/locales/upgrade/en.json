@@ -1,0 +1,21 @@
+{
+  "upgrade.copy_failed": "Failed to copy command: {{.V0}}",
+  "upgrade.copy_ok": "Copied upgrade command to clipboard.",
+  "upgrade.help_entry": "Upgrade instructions",
+  "upgrade.keys_hint": "y copy command · ↑↓ scroll · Esc close",
+  "upgrade.label_current": "Current version",
+  "upgrade.label_method": "Install method",
+  "upgrade.label_target": "Target version",
+  "upgrade.method_direct": "Direct download",
+  "upgrade.method_homebrew": "Homebrew ({{.V0}})",
+  "upgrade.note_brew_switch": "Formula {{.V0}} conflicts with {{.V1}}, so the command uninstalls {{.V0}} before installing {{.V1}}.",
+  "upgrade.note_data_preserved": "Your kanban data and configuration will be preserved.",
+  "upgrade.note_exit_first": "Exit running Kander before executing the command.",
+  "upgrade.note_manual_docs": "Prefer not to use Homebrew? See the upgrade guide: {{.V0}}",
+  "upgrade.note_recommend_brew": "Switching to Homebrew is strongly recommended for simpler upgrades. Install Homebrew first if needed: {{.V0}}",
+  "upgrade.note_windows_powershell": "Run the command in PowerShell (5.1 or 7). It verifies the SHA-256 checksum before running kander.exe install.",
+  "upgrade.section_command": "Upgrade command",
+  "upgrade.section_notes": "Notes",
+  "upgrade.status_entry": "u update {{.V0}}",
+  "upgrade.title": "Upgrade Available"
+}

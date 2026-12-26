@@ -5,15 +5,94 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
+const (
+	screenBorder = `[│┃║╎╏┆┇┊┋]`
+	screenBreak  = `[^\S\n]*` + screenBorder + `?[^\S\n]*\n[^\S\n]*` + screenBorder + `?[^\S\n]*`
+)
+
+var screenBreakPattern = regexp.MustCompile(screenBreak)
+
+func wrapTolerantPattern(literal string) string {
+	var pattern strings.Builder
+	var blank strings.Builder
+	previous := false
+	flushBlank := func() {
+		pattern.WriteString(`(?:` + regexp.QuoteMeta(blank.String()) + `|` + screenBreak + `)`)
+		blank.Reset()
+	}
+	for _, r := range literal {
+		if unicode.IsSpace(r) {
+			blank.WriteRune(r)
+			continue
+		}
+		switch {
+		case blank.Len() > 0:
+			flushBlank()
+		case previous:
+			pattern.WriteString(`(?:` + screenBreak + `)?`)
+		}
+		pattern.WriteString(regexp.QuoteMeta(string(r)))
+		previous = true
+	}
+	if blank.Len() > 0 {
+		flushBlank()
+	}
+	return pattern.String()
+}
+
+func screenText(matched string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, screenBreakPattern.ReplaceAllString(matched, ""))
+}
+
+func pollLaunchLoop(plan LaunchPlan, deadline time.Time, outerCtx context.Context, useCommandCtx bool, step func(context.Context) (done bool, err error), beforeSleep func(time.Duration)) error {
+	for nowFn().Before(deadline) && (outerCtx == nil || outerCtx.Err() == nil) {
+		if err := plan.interruption(); err != nil {
+			return err
+		}
+		stepCtx := outerCtx
+		var cancel context.CancelFunc
+		if useCommandCtx {
+			stepCtx, cancel = commandContext(deadline)
+			if stepCtx.Err() != nil {
+				cancel()
+				break
+			}
+		}
+		done, err := step(stepCtx)
+		if cancel != nil {
+			cancel()
+		}
+		if done || err != nil {
+			return err
+		}
+		remaining := deadline.Sub(nowFn())
+		if remaining <= 0 || (outerCtx != nil && outerCtx.Err() != nil) {
+			break
+		}
+		slice := min(notifyPollInterval, remaining)
+		if beforeSleep != nil {
+			beforeSleep(slice)
+		}
+		sleepFn(slice)
+	}
+	return nil
+}
+
 func applyAgentDelivery(plan *LaunchPlan, cfg *config.Config, agent string) error {
-	definition := config.AgentFor(cfg, agent)
-	plan.sessionFileDeclared = definition.Session != nil && definition.Session.File != nil
-	plan.processName = definition.ProcessName
+	definition := config.AgentFor(agent)
+	plan.sessionFileDeclared = definition.Session.File != nil
+	plan.agentDef = definition
 	plan.agent = agent
 	plan.extendedTimeouts = cfg.ExtendedLaunchTimeouts
 	if definition.PromptDelivery != nil {
@@ -21,6 +100,7 @@ func applyAgentDelivery(plan *LaunchPlan, cfg *config.Config, agent string) erro
 	} else {
 		plan.PromptDelivery = config.PromptDelivery{Mode: "argv"}
 	}
+	plan.rename = resolveSessionRename(definition, plan.PromptDelivery.Blocked)
 	bindProgramStatusApp(plan, definition)
 	return rejectPaneDirectLauncher(*plan)
 }
@@ -59,86 +139,95 @@ func rejectPaneDirectLauncher(plan LaunchPlan) error {
 	return nil
 }
 
-func attachPrompt(plan *LaunchPlan, args []string, prompt string) []string {
+func attachPromptWithTemplate(plan *LaunchPlan, template, args []string, prompt string) []string {
 	plan.Prompt = prompt
-	if plan.PromptDelivery.Mode == "pane" {
+	if plan.usesPanePrompt() || config.TemplateUsesPrompt(template) || config.TemplateUsesPromptFile(template) {
 		return args
 	}
 	return append(args, prompt)
 }
 
-func completePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
-	if plan.capabilities().ProgramStatus && plan.programStatusApp != "" {
-		if err := waitProgramStatus(plan, outcome); err != nil {
+func completePaneDelivery(plan LaunchPlan, outcome LaunchOutcome, label string) error {
+	if !plan.renameMovesPrompt() {
+		if err := waitBaselinePaneDelivery(plan, outcome); err != nil {
 			return err
 		}
-	} else {
-		deadline, err := waitAgentTUI(plan, outcome)
-		if err != nil {
+	}
+	if plan.rename.command != "" {
+		if err := renameAgentSession(plan, outcome, label); err != nil {
 			return err
 		}
-		waitAgentRecognized(plan, outcome, deadline)
+	}
+	plan.diagnostics.at(phaseBeforePrompt)
+	if plan.beforePrompt != nil {
+		if err := plan.beforePrompt(); err != nil {
+			return err
+		}
 	}
 	if err := deliverPromptToPane(plan, outcome); err != nil {
 		output := resumedAgentFailureOutput(plan, outcome)
-		return launchError("launch.pane_prompt_rejected", err.Error(), output)
+		return launchPaneError("launch.pane_prompt_rejected", err.Error(), output)
 	}
 	return nil
 }
 
-func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.Time) {
-	if caps := plan.capabilities(); !caps.AgentIdentity || caps.ProgramStatus {
-		return
+func waitBaselinePaneDelivery(plan LaunchPlan, outcome LaunchOutcome) error {
+	plan.diagnostics.at(phaseBaselineReady)
+	if plan.capabilities().ProgramStatus && plan.programStatusApp != "" {
+		return waitProgramStatus(plan, outcome)
 	}
-	for {
-		facts, err := plan.backend().PaneFacts(context.Background(), boundedSpawnConn(plan), outcome.Pane)
-		if err == nil && (facts.Gone || facts.Agent != "") {
-			return
-		}
-		remaining := deadline.Sub(nowFn())
-		if remaining <= 0 {
-			return
-		}
-		slice := notifyPollInterval
-		if remaining < slice {
-			slice = remaining
-		}
-		sleepFn(slice)
+	deadline, err := waitAgentTUI(plan, outcome)
+	if err != nil {
+		return err
 	}
+	return waitAgentRecognized(plan, outcome, deadline)
 }
 
-// waitProgramStatus is the delivery readiness of a program status terminal:
-// the pane has reported once (OSC 7501) and the reported app is the one the
-// agent declares. The screen is never read for readiness. A pane that stays
-// unreported within the ready budget, or reports another app, fails the
-// delivery before the prompt is sent.
+func waitAgentRecognized(plan LaunchPlan, outcome LaunchOutcome, deadline time.Time) error {
+	if caps := plan.capabilities(); !caps.AgentIdentity || caps.ProgramStatus {
+		return nil
+	}
+	return pollLaunchLoop(plan, deadline, nil, true, func(ctx context.Context) (bool, error) {
+		facts, err := plan.backend().PaneFacts(ctx, boundedSpawnConn(plan), outcome.Pane)
+		plan.diagnostics.observe(nil)
+		plan.diagnostics.facts(facts, err)
+		return err == nil && (facts.Gone || facts.Agent != ""), nil
+	}, nil)
+}
+
 func waitProgramStatus(plan LaunchPlan, outcome LaunchOutcome) error {
 	timeout := terminal.DefaultReadyTimeout
 	if ready := plan.PromptDelivery.Ready; ready != nil {
 		timeout = time.Duration(ready.TimeoutMS) * time.Millisecond
 	}
 	deadline := nowFn().Add(plan.launchTimeout(timeout))
-	for {
-		facts, err := plan.backend().PaneFacts(context.Background(), boundedSpawnConn(plan), outcome.Pane)
+	ready := false
+	err := pollLaunchLoop(plan, deadline, nil, true, func(ctx context.Context) (bool, error) {
+		facts, err := plan.backend().PaneFacts(ctx, boundedSpawnConn(plan), outcome.Pane)
+		plan.diagnostics.observe(nil)
+		plan.diagnostics.facts(facts, err)
 		switch {
 		case err != nil:
+			return false, nil
 		case facts.Gone:
-			return launchError("program_status.terminal_ended", outcome.Pane, facts.GoneDetail)
+			return true, launchError("program_status.terminal_ended", outcome.Pane, facts.GoneDetail)
 		case facts.AgentApp == plan.programStatusApp:
-			return nil
+			ready = true
+			return true, nil
 		case facts.AgentApp != "":
-			return launchError("program_status.app_mismatch", outcome.Pane, facts.AgentApp, plan.agent, plan.programStatusApp)
+			return true, launchError("program_status.app_mismatch", outcome.Pane, facts.AgentApp, plan.agent, plan.programStatusApp)
 		}
-		remaining := deadline.Sub(nowFn())
-		if remaining <= 0 {
-			return launchError("program_status.ready_timeout", outcome.Pane, plan.agent)
-		}
-		sleepFn(min(notifyPollInterval, remaining))
+		return false, nil
+	}, nil)
+	if err != nil {
+		return err
 	}
+	if ready {
+		return nil
+	}
+	return launchError("program_status.ready_timeout", outcome.Pane, plan.agent)
 }
 
-// waitAgentTUI waits for the agent TUI ready mark and returns the ready
-// deadline, which the rest of the delivery shares.
 func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 	delivery := plan.PromptDelivery
 	if delivery.Ready == nil {
@@ -150,67 +239,88 @@ func waitAgentTUI(plan LaunchPlan, outcome LaunchOutcome) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, launchError("launch.pane_ready_timeout", err.Error())
 	}
-	type blockedRule struct {
-		match  func(string) bool
-		reason string
-	}
-	var blocked []blockedRule
-	for _, item := range delivery.Blocked {
-		fn, err := compileDeliveryMatch(item.Match)
-		if err != nil {
-			return time.Time{}, launchError("launch.pane_ready_timeout", err.Error())
-		}
-		blocked = append(blocked, blockedRule{match: fn, reason: item.Reason})
+	blocked, err := compileBlockedRules(delivery.Blocked)
+	if err != nil {
+		return time.Time{}, launchError("launch.pane_ready_timeout", err.Error())
 	}
 	var lastOutput string
-	for {
-		output, readErr := readPaneOutput(plan, outcome)
-		if readErr == nil {
-			lastOutput = output
-			for _, rule := range blocked {
-				if rule.match(output) {
-					return time.Time{}, launchError("launch.pane_ready_blocked", rule.reason, output)
-				}
-			}
-			if readyFn(output) {
-				return deadline, nil
-			}
-		}
-		if !nowFn().Before(deadline) {
-			return time.Time{}, launchError("launch.pane_ready_timeout", lastOutput)
-		}
-		remaining := deadline.Sub(nowFn())
-		slice := notifyPollInterval
-		if remaining < slice {
-			slice = remaining
-		}
-		if plan.capabilities().WaitOutput {
-			ms := int(slice / time.Millisecond)
-			if ms < 1 {
-				ms = 1
-			}
+	ready := false
+	var beforeSleep func(time.Duration)
+	if plan.capabilities().WaitOutput {
+		beforeSleep = func(slice time.Duration) {
+			ms := max(int(slice/time.Millisecond), 1)
 			_ = plan.backend().WaitOutput(context.Background(), spawnConn(plan), outcome.Pane, delivery.Ready.Match, ms)
 		}
-		sleepFn(slice)
 	}
+	err = pollLaunchLoop(plan, deadline, nil, true, func(ctx context.Context) (bool, error) {
+		output, readErr := readPaneOutput(ctx, plan, outcome)
+		plan.diagnostics.observe(readErr)
+		if readErr != nil {
+			return false, nil
+		}
+		lastOutput = output
+		for _, rule := range blocked {
+			if rule.match(output) {
+				plan.diagnostics.blocked(rule.reason)
+				return true, rule.err(output)
+			}
+		}
+		if readyFn(output) {
+			ready = true
+			return true, nil
+		}
+		return false, nil
+	}, beforeSleep)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if ready {
+		return deadline, nil
+	}
+	return time.Time{}, launchPaneError("launch.pane_ready_timeout", lastOutput)
 }
 
-func compileDeliveryMatch(match string) (func(string) bool, error) {
-	if strings.HasPrefix(match, "regex:") {
-		re, err := regexp.Compile(strings.TrimPrefix(match, "regex:"))
+type blockedRule struct {
+	match          func(string) bool
+	reason, remedy string
+}
+
+func (r blockedRule) err(output string) error {
+	if r.remedy != "" {
+		return launchPaneError("launch.pane_ready_blocked_remedy", r.reason, r.remedy, output)
+	}
+	return launchPaneError("launch.pane_ready_blocked", r.reason, output)
+}
+
+func compileBlockedRules(items []config.PromptBlocked) ([]blockedRule, error) {
+	rules := make([]blockedRule, 0, len(items))
+	for _, item := range items {
+		fn, err := compileDeliveryMatch(item.Match)
 		if err != nil {
 			return nil, err
 		}
-		return re.MatchString, nil
+		rules = append(rules, blockedRule{fn, item.Reason, item.Remedy})
 	}
-	return func(s string) bool { return strings.Contains(s, match) }, nil
+	return rules, nil
 }
 
-func readPaneOutput(plan LaunchPlan, outcome LaunchOutcome) (string, error) {
+func compileDeliveryMatch(match string) (func(string) bool, error) {
+	pattern, ok := strings.CutPrefix(match, "regex:")
+	if !ok {
+		pattern = wrapTolerantPattern(match)
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	return re.MatchString, nil
+}
+
+func readPaneOutput(ctx context.Context, plan LaunchPlan, outcome LaunchOutcome) (string, error) {
 	if !plan.capabilities().Container || outcome.Pane == "" {
 		return "", launchError("launch.pane_delivery_requires_tmux_or_herdr")
 	}
-	output, err := plan.backend().ReadOutput(context.Background(), boundedSpawnConn(plan), outcome.Pane)
+	output, err := plan.backend().ReadOutput(ctx, boundedSpawnConn(plan), outcome.Pane)
 	if err != nil {
 		return "", err
 	}
@@ -218,7 +328,7 @@ func readPaneOutput(plan LaunchPlan, outcome LaunchOutcome) (string, error) {
 }
 
 func deliverPromptToPane(plan LaunchPlan, outcome LaunchOutcome) error {
-
+	plan.diagnostics.at(phasePrompt)
 	conn := boundedSpawnConn(plan)
 	if plan.capabilities().WaitOutput {
 		conn = spawnConn(plan)

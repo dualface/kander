@@ -2,7 +2,9 @@
 # Example board write guard hook: read the Claude Code PreToolUse JSON from stdin
 # and hand tool_input.file_path to kander guard-write for a verdict.
 # Exit code 0 allows; 2 blocks this tool call (stderr is echoed back to the agent).
-# Requires jq; a missing jq, payload or file_path allows the write, so non-board writes are never blocked.
+# Requires jq; a missing jq or kander command, an unreadable payload, or an empty file_path allows the write.
+# kander guard-write refuses a path in the main worktree's kanban/ of a bound checkout, and a task process
+# whose claim was lost, cannot be confirmed, or no longer belongs to its execution.
 # See docs/kanban-write-guard.md for usage. KANDER_BIN overrides the path to the kander command.
 
 set -u

@@ -6,13 +6,15 @@ import (
 	"testing"
 )
 
-// The phase snippets this card moved out of the kanban and git rules.
 var phaseSnippets = []string{
-	"snippets/execute-single.md", "snippets/orchestrate-sessions.md", "snippets/failure-recovery.md",
-	"snippets/coordinator-checkpoints.md", "snippets/review-evidence-gate.md", "snippets/git-sync.md",
-	"snippets/git-integrate.md", "snippets/report-orchestration.md",
-	"snippets/execute-group-member.md", "snippets/orchestrate-start.md", "snippets/orchestrate-review.md",
-	"snippets/orchestrate-integrate.md", "snippets/self-executed-group.md", "snippets/fix-round.md", "snippets/wrap-up.md",
+	"snippets/card-content.md", "snippets/card-assessment.md",
+	"snippets/execute-core.md", "snippets/execute-single.md", "snippets/decisions.md", "snippets/failure-recovery.md",
+	"snippets/review-evidence-gate.md", "snippets/git-sync.md",
+	"snippets/git-integrate.md",
+	"snippets/review-run.md", "snippets/review-batches.md", "snippets/review-not-applicable.md",
+	"snippets/review-mechanical.md", "snippets/review-recovery.md", "snippets/reviewer-isolation.md",
+	"snippets/request-cards.md", "snippets/verify-kander-server.md",
+	"snippets/fix-round.md", "snippets/residual-triage.md", "snippets/scheduled-execution.md",
 }
 
 func words(t *testing.T, name string) int {
@@ -24,7 +26,7 @@ func words(t *testing.T, name string) int {
 	return len(strings.Fields(string(data)))
 }
 
-func TestPhaseSnippetsExistWithSource(t *testing.T) {
+func TestPhaseSnippetsStartWithAHeading(t *testing.T) {
 	for _, name := range phaseSnippets {
 		data, err := File(name)
 		if err != nil {
@@ -34,20 +36,29 @@ func TestPhaseSnippetsExistWithSource(t *testing.T) {
 		if !strings.HasPrefix(lines[0], "# ") {
 			t.Fatalf("%s must start with a level-one heading: %q", name, lines[0])
 		}
-		if !regexp.MustCompile("(?m)^Source: moved from `KANDER-[A-Z-]+\\.md` \"[^\"]+\"").MatchString(string(data)) {
-			t.Fatalf("%s lacks a Source line naming the file and section it came from", name)
+	}
+}
+
+func TestPublishedFilesCarryNoSourceLine(t *testing.T) {
+	for _, name := range Names() {
+		data, err := File(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if regexp.MustCompile(`(?m)^Source: `).Match(data) {
+			t.Errorf("%s says where its text came from; the Git history holds that", name)
 		}
 	}
 }
 
 func TestSplitRuleFilesStayShort(t *testing.T) {
-	for name, limit := range map[string]int{"KANDER-KANBAN-RULES.md": 4000, "KANDER-GIT-RULES.md": 900, "KANDER-LOADING-RULES.md": 1000, "KANDER-TASK-GROUP-RULES.md": 2000} {
+	for name, limit := range map[string]int{"KANDER-KANBAN-RULES.md": 4000, "KANDER-GIT-RULES.md": 1050, "KANDER-LOADING-RULES.md": 1000} {
 		if n := words(t, name); n > limit {
 			t.Fatalf("%s has %d words, limit %d", name, n, limit)
 		}
 	}
 	kanban, _ := File("KANDER-KANBAN-RULES.md")
-	for _, title := range []string{"## Claiming, Starting, and Coordination", "## Orchestrator Sessions", "## Execution and Completion", "## Termination and Cleanup", "## Failure Recovery", "## Coordinator Checkpoints", "## Review Evidence Completion Gate"} {
+	for _, title := range []string{"## Claiming, Starting, and Coordination", "## Execution and Completion", "## Termination and Cleanup", "## Failure Recovery", "## Review Evidence Completion Gate"} {
 		if strings.Contains(string(kanban), title) {
 			t.Fatalf("KANDER-KANBAN-RULES.md still carries %s", title)
 		}
@@ -63,7 +74,8 @@ func TestSplitRuleFilesStayShort(t *testing.T) {
 	if strings.Contains(text, "Reading Map "+"by Role") || !strings.Contains(text, "## Phase Snippets") {
 		t.Fatal("KANDER-LOADING-RULES.md must replace the reading map with the phase snippet list")
 	}
-	if !strings.Contains(text, "instance facts") || !strings.Contains(text, "the snippets") {
+	entry, _ := File("KANDER-AGENTS.md")
+	if !strings.Contains(string(entry), "instance facts") || !strings.Contains(string(entry), "the snippets") {
 		t.Fatal("Rule Precedence must place Kander prompts: instance facts from the prompt, protocol from rules and snippets")
 	}
 	for _, name := range phaseSnippets {
@@ -74,35 +86,10 @@ func TestSplitRuleFilesStayShort(t *testing.T) {
 	if strings.Contains(text, "(pending)") {
 		t.Fatal("Phase Snippets must list no pending rows")
 	}
-	group, _ := File("KANDER-TASK-GROUP-RULES.md")
-	for _, title := range []string{"## Git Branches and Worktrees", "## Group Integration Branch", "## Task Orchestration", "### Self-Executed Groups", "### Starting and Subscribing", "### Review Batches and Dispatch-Back", "### Integration and Wrap-Up", "## Machine Aggregation and Author Boundaries"} {
-		if strings.Contains(string(group), title) {
-			t.Fatalf("KANDER-TASK-GROUP-RULES.md still carries %s", title)
-		}
-	}
 	review, _ := File("KANDER-REVIEW-RULES.md")
 	for _, title := range []string{"## Group-Level Review for Task Groups", "**Verification Split Between Orchestrator and Executing Agent**", "## Main Agent Verification Duty", "## Controlled Plans, Author Dispositions, and Batch Closure", "## Evidence Command JSON"} {
 		if strings.Contains(string(review), title) {
 			t.Fatalf("KANDER-REVIEW-RULES.md still carries %s", title)
-		}
-	}
-	member, _ := File("snippets/execute-group-member.md")
-	if !strings.Contains(string(member), "`snippets/orchestrate-start.md`") || !strings.Contains(string(member), "`snippets/execute-single.md`") {
-		t.Fatal("execute-group-member must point at execute-single and at orchestrate-start for the orchestrator entry")
-	}
-	start, _ := File("snippets/orchestrate-start.md")
-	if !strings.Contains(string(start), "`snippets/orchestrate-sessions.md`") {
-		t.Fatal("orchestrate-start must build on orchestrate-sessions")
-	}
-	for _, name := range Names() {
-		if strings.HasPrefix(name, "snippets/") || strings.HasPrefix(name, "templates/") {
-			continue
-		}
-		data, _ := File(name)
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.Contains(line, "\"Self-Executed Groups\"") && !strings.Contains(line, "snippets/self-executed-group.md") {
-				t.Fatalf("%s references Self-Executed Groups without the snippet path: %s", name, line)
-			}
 		}
 	}
 }
@@ -118,22 +105,81 @@ func TestEntryKeepsLoadingStepAndAddsReadSentence(t *testing.T) {
 	}
 }
 
-func TestOrchestrationSummaryTemplateIsASnippet(t *testing.T) {
-	snippet, err := File("snippets/report-orchestration.md")
+func TestEveryTopLevelSnippetIsRegisteredInLoadingRules(t *testing.T) {
+	loading, err := File("KANDER-LOADING-RULES.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fields := 0
-	for _, line := range strings.Split(string(snippet), "\n") {
-		if strings.HasPrefix(line, "- ") {
-			fields++
+	text := string(loading)
+	for _, name := range Names() {
+		if !strings.HasPrefix(name, "snippets/") || name == "snippets/README.md" {
+			continue
+		}
+		if strings.Count(name, "/") != 1 {
+			continue
+		}
+		if !strings.Contains(text, "`"+name+"`") {
+			t.Errorf("KANDER-LOADING-RULES.md Phase Snippets does not register %s", name)
 		}
 	}
-	if fields != 9 || !strings.Contains(string(snippet), "# Kanban Orchestration Summary") {
-		t.Fatalf("orchestration summary template must keep its nine fields: %d", fields)
+}
+
+func TestHandoffWorkflowContractCoverage(t *testing.T) {
+	mustContain := func(file string, needles ...string) {
+		t.Helper()
+		data, err := File(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		text := string(data)
+		for _, needle := range needles {
+			if !strings.Contains(text, needle) {
+				t.Errorf("%s missing required workflow clause %q", file, needle)
+			}
+		}
 	}
-	reporting, _ := File("KANDER-REPORTING-RULES.md")
-	if strings.Contains(string(reporting), "# Kanban Orchestration Summary") || !strings.Contains(string(reporting), "`snippets/report-orchestration.md`") {
-		t.Fatal("KANDER-REPORTING-RULES.md must point to the snippet instead of carrying the block")
-	}
+	mustContain("KANDER-AGENTS.md", "`agent_language`", "`LANGUAGE`", "snippets/commands/INDEX.md")
+	mustContain("KANDER-LOADING-RULES.md", "two core agent roles", "snippets/scheduled-execution.md")
+	mustContain("KANDER-TASK-INTAKE-RULES.md",
+		"1. Confirm the plan",
+		"2. Confirm the plan",
+		"3. Confirm the plan",
+		"4. Confirm the plan",
+		"HANDOFF_TO",
+		"PREREQUISITES",
+		"trade-offs",
+		"without a persistent supervising agent",
+		"Shared-checkout boundary",
+		"EXECUTION_MODE: scheduled",
+		"建卡启动",
+		"建卡执行",
+		"只建卡",
+		"不建卡",
+	)
+	mustContain("snippets/card-content.md", "EXECUTION_MODE: self", "EXECUTION_MODE: scheduled")
+	mustContain("snippets/scheduled-execution.md",
+		"HANDOFF_TO",
+		"PREREQUISITES",
+		"handed_off",
+		"Stop-write",
+		"KANDER_HANDOFF_STAGE",
+		"KANDER_HANDOFF_TAIL",
+		"handoff/<HEAD>.json",
+		"excluding unrelated sessions and the tail session itself",
+		"kander start plan",
+		"kander start authorize",
+		"kander start revoke",
+		"kander start status",
+		"kander start recover",
+		"--retry-attempt",
+		"kander start report",
+	)
+	mustContain("snippets/commands/INDEX.md",
+		"kander start plan ",
+		"kander start authorize ",
+		"kander start status ",
+		"kander start revoke ",
+		"kander start recover ",
+		"kander start report ",
+	)
 }

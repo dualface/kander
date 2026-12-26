@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/dualface/kander/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/executionledger"
 )
 
 type claimRecord struct {
@@ -17,9 +16,6 @@ type claimRecord struct {
 	ClaimID string `json:"claim_id"`
 }
 
-// NewClaimMetadata adds a fresh execution identity without changing published
-// metadata field names or the display timestamp. Rollback restores the old body;
-// takeover preserves it. Both launch and manual claim use this producer.
 func NewClaimMetadata(text string) (string, error) {
 	id, err := operationID()
 	if err != nil {
@@ -74,39 +70,72 @@ func stageReclaim(tx *Transaction, s Snapshot, target, text string, o MoveOption
 			released = &releases[i]
 		}
 	}
-	if released == nil && s.Entry.State != "review" {
-		if o.Decision != "" {
-			return "", nil, kanbanError("board.transaction_invalid", "--decision")
+	l, err := readExecutionLedger(tx, s)
+	if err != nil {
+		return "", nil, err
+	}
+	decided := strings.TrimSpace(o.Decision) != ""
+	if s.Entry.State != "review" {
+
+		var refusal error
+		switch {
+		case released != nil:
+			refusal = kanbanError("board.transaction_decision_required")
+		case o.Decision != "":
+			refusal = kanbanError("board.transaction_invalid", "--decision")
+		}
+		accepted, err := ledgerStep(s, l, func(k *ledgerKernel) executionledger.Event {
+			return executionledger.Claim{At: k.at(s.Revision), Owner: true, Decision: o.Decision != "", Released: released != nil, Chain: true}
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if !accepted && refusal != nil {
+			return "", nil, refusal
 		}
 		return text, nil, nil
 	}
-	if s.Entry.State != "review" || strings.TrimSpace(o.Decision) == "" {
-		return "", nil, kanbanError("board.transaction_decision_required")
-	}
 	handoff := lifecycleHandoff{Kind: "reclaim", OldCycle: planCycle(s), NewCycle: planCycle(Snapshot{Entry: s.Entry, Text: text}), Decision: o.Decision, Owner: o.Owner, CardRevision: s.Revision + 1}
-	if released != nil {
-		if err := verifyCardRelease(tx, s, *released); err != nil {
-			return "", nil, err
+	var refusal error
+	if !decided {
+		refusal = kanbanError("board.transaction_decision_required")
+	} else if released != nil {
+		if refusal = verifyCardRelease(tx, s, *released); refusal == nil {
+			handoff.DispatchID = released.Termination.Authorization.DispatchID
 		}
-		handoff.DispatchID = released.Termination.Authorization.DispatchID
-	} else if err := verifyDispatchlessHandoff(tx, s, releases, handoff); err != nil {
+	} else {
+		refusal = verifyDispatchlessHandoff(tx, s, releases, handoff)
+	}
+	accepted, err := ledgerStep(s, l, func(k *ledgerKernel) executionledger.Event {
+		return executionledger.Reclaim{At: k.at(s.Revision), Decision: decided, Proof: decided && refusal == nil}
+	})
+	if err != nil {
 		return "", nil, err
+	}
+	if !accepted {
+		return "", nil, firstError(refusal, kanbanError("board.transaction_decision_required"))
 	}
 	return appendLifecycleRecord(text, "LIFECYCLE_DECISION", lifecycleJSON(handoff)), &handoff, nil
 }
 
-// verifyDispatchlessHandoff proves that the old cycle never held a dispatch.
-// Only a release clears a binding, and a bound card refuses --owner, so a cycle
-// that held one has a release of its own. A completed dispatch of an earlier
-// cycle passes only when a release ended its binding before this handoff. A
-// settlement ends a completed binding the way a release ends any other.
+func cycleReleased(s Snapshot) (bool, error) {
+	releases, err := cardReleases(s)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(releases, func(r DispatchRelease) bool { return r.Cycle == planCycle(s) }), nil
+}
+
 func verifyDispatchlessHandoff(tx *Transaction, s Snapshot, releases []DispatchRelease, h lifecycleHandoff) error {
 	for _, r := range releases {
 		if r.Cycle == h.OldCycle {
-			return coordinatorError("dispatchless handoff hides a dispatch release")
+			return recordConflict("dispatchless handoff hides a dispatch release")
 		}
 	}
-	entries, err := fs.ListDirectory(tx.root, filepath.Join(s.Entry.Path, "dispatches"))
+	if !IsLegacyGroupCard(s.Text) {
+		return nil
+	}
+	entries, err := tx.listTaskSubdir(s, "dispatches")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -126,16 +155,12 @@ func verifyDispatchlessHandoff(tx *Transaction, s Snapshot, releases []DispatchR
 			return r.CardRevision > receipt.CardRevision && r.CardRevision < h.CardRevision
 		})
 		if !ended {
-			return coordinatorError("dispatchless handoff hides a dispatch binding")
+			return recordConflict("dispatchless handoff hides a dispatch binding")
 		}
 	}
 	return nil
 }
 
-// lifecycleHandoffs consumes only producer-owned records. Each link must bind a
-// verified release, or prove its old cycle never held a dispatch, and advance
-// both cycle and revision; old owners remain history. unrecorded holds the marked
-// links of the synthesized prefix, the only cycle changes a handoff need not record.
 func lifecycleHandoffs(tx *Transaction, s Snapshot, from string, unrecorded []ExecutionTransition) ([]lifecycleHandoff, error) {
 	if from == planCycle(s) {
 		return nil, nil
@@ -161,7 +186,7 @@ func lifecycleHandoffs(tx *Transaction, s Snapshot, from string, unrecorded []Ex
 			continue
 		}
 		if h.NewCycle == h.OldCycle || h.NewCycle == "" || strings.TrimSpace(h.Decision) == "" || h.Owner == "" || h.CardRevision > s.Revision || h.CardRevision <= revision {
-			return nil, coordinatorError("invalid lifecycle handoff")
+			return nil, recordConflict("invalid lifecycle handoff")
 		}
 		if h.DispatchID == "" {
 			if err := verifyDispatchlessHandoff(tx, s, releases, h); err != nil {
@@ -179,7 +204,7 @@ func lifecycleHandoffs(tx *Transaction, s Snapshot, from string, unrecorded []Ex
 				}
 			}
 			if !found {
-				return nil, coordinatorError("handoff lacks dispatch release original")
+				return nil, recordConflict("handoff lacks dispatch release original")
 			}
 		}
 		result = append(result, h)

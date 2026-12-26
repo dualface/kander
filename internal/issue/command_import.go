@@ -1,14 +1,16 @@
 package issue
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
-	"strconv"
+	"slices"
 	"strings"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 type issueImportOptions struct {
@@ -18,104 +20,85 @@ type issueImportOptions struct {
 	comments   bool
 	taskType   string
 	large      bool
+	difficulty string
+	risk       string
+	scale      string
 	language   string
-	json       bool
 }
 
-// runImport implements `kander issue import NUMBER`. The command resolves the
-// board root and the repository before it touches the network, so a usage or
-// location error never costs an API call.
-func runImport(factory func() IssueProvider, args []string, stdout, stderr io.Writer) int {
+func newImportCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.Command {
 	var options issueImportOptions
-	positional := 0
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		switch {
-		case arg == "-h" || arg == "--help":
-			fmt.Fprintln(stdout, usageText())
-			return 0
-		case arg == "--json":
-			options.json = true
-		case arg == "--comments":
-			options.comments = true
-		case arg == "--large":
-			options.large = true
-		case matchesLongOption(arg, "--repo"):
-			value, next, ok := optionValue(args, index, "--repo", stderr)
-			if !ok {
-				return 2
+	c := &cobra.Command{
+		Use: "import NUMBER",
+		Args: func(c *cobra.Command, args []string) error {
+			if err := numberArgs(c, args); err != nil {
+				return err
 			}
-			index = next
-			options.repository = value
-			options.hasRepo = true
-		case matchesLongOption(arg, "--type"):
-			value, next, ok := optionValue(args, index, "--type", stderr)
-			if !ok {
-				return 2
+			if options.large {
+				if derived, decided := board.DeriveSize(options.difficulty, options.scale); decided && derived != "large" {
+					return command.Usage("board.size_conflicts_assessment", "large", derived)
+				}
 			}
-			index = next
-			options.taskType = value
-		case matchesLongOption(arg, "--language"):
-			value, next, ok := optionValue(args, index, "--language", stderr)
-			if !ok {
-				return 2
-			}
-			index = next
-			options.language = value
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintln(stderr, config.Text("issue.error_unknown_argument", arg))
-			fmt.Fprintln(stderr, usageText())
-			return 2
-		default:
-			positional++
-			if positional > 1 {
-				fmt.Fprintln(stderr, config.Text("issue.error_unknown_argument", arg))
-				fmt.Fprintln(stderr, usageText())
-				return 2
-			}
-			number, err := strconv.Atoi(strings.TrimSpace(arg))
-			if err != nil || number <= 0 {
-				fmt.Fprintln(stderr, config.Text("issue.error_invalid_value", "NUMBER", arg))
-				return 2
-			}
-			options.number = number
+			return nil
+		},
+	}
+	c.RunE = func(_ *cobra.Command, args []string) error {
+		options.hasRepo, options.number = c.Flags().Changed("repo"), issueNumber(args)
+		return command.Exit(runImport(factory, options, stdout, stderr))
+	}
+	addRepoFlag(c, &options.repository)
+	c.Flags().BoolVar(&options.comments, "comments", false, "")
+	command.Checked(c.Flags(), &options.taskType, "type", "", func(value string) error {
+		if !slices.Contains(board.TaskTypes(), strings.TrimSpace(value)) {
+			return command.Usage("issue.error_invalid_value", "--type", value)
 		}
-	}
-	if positional == 0 {
-		fmt.Fprintln(stderr, config.Text("issue.error_missing_value", "NUMBER"))
-		fmt.Fprintln(stderr, usageText())
-		return 2
-	}
+		return nil
+	})
+	c.Flags().BoolVar(&options.large, "large", false, "")
+	command.Checked(c.Flags(), &options.difficulty, "difficulty", "", func(value string) error {
+		if !board.ValidDifficulty(value) {
+			return command.Usage("remote.assessment_value_invalid", "--difficulty", command.Escape(value), strings.Join(board.Difficulties, ", "))
+		}
+		return nil
+	})
+	command.Checked(c.Flags(), &options.risk, "risk", "", func(value string) error {
+		if !board.ValidRisk(value) {
+			return command.Usage("remote.assessment_value_invalid", "--risk", command.Escape(value), strings.Join(board.Risks, ", "))
+		}
+		return nil
+	})
+	command.Checked(c.Flags(), &options.scale, "scale", "", func(value string) error {
+		if !board.ValidScale(value) {
+			return command.Usage("remote.assessment_value_invalid", "--scale", command.Escape(value), strings.Join(board.Scales, ", "))
+		}
+		return nil
+	})
+	command.Checked(c.Flags(), &options.language, "language", "", func(value string) error {
+		if strings.TrimSpace(value) == "" {
+			return command.Usage("issue.error_missing_value", "--language")
+		}
+		if _, err := config.ValidateAgentLanguage(strings.TrimSpace(value)); err != nil {
+			return command.Usage("config.agent_language_invalid")
+		}
+		return nil
+	})
+	return c
+}
+
+func runImport(factory func() IssueProvider, options issueImportOptions, stdout, stderr io.Writer) int {
 	taskType := strings.TrimSpace(options.taskType)
-	if taskType != "" && !importTaskTypeAllowed(taskType) {
-		fmt.Fprintln(stderr, config.Text("issue.error_invalid_value", "--type", options.taskType))
-		return 2
-	}
 	language := strings.TrimSpace(options.language)
-	if options.language != "" && language == "" {
-		fmt.Fprintln(stderr, config.Text("issue.error_missing_value", "--language"))
-		return 2
-	}
-	if language != "" {
-		validated, err := config.ValidateAgentLanguage(language)
-		if err != nil {
-			fmt.Fprintln(stderr, config.Text("config.agent_language_invalid"))
-			return 2
-		}
-		language = validated
+	fromConfig := language == ""
+	if !fromConfig {
+		language, _ = config.ValidateAgentLanguage(language)
 	} else {
 		cfg, err := config.Load(false)
 		if err != nil {
-			fmt.Fprintln(stderr, formatError(err))
-			return 1
+			return fail(stderr, err, 1)
 		}
 		language = cfg.AgentLanguage
 	}
-	root, err := board.BoardRoot()
-	if err != nil {
-		fmt.Fprintln(stderr, formatError(err))
-		return 1
-	}
+
 	provider := factory()
 	repository, code := resolveRepository(provider, options.repository, options.hasRepo, stderr)
 	if code != 0 {
@@ -123,34 +106,20 @@ func runImport(factory func() IssueProvider, args []string, stdout, stderr io.Wr
 	}
 	ctx, cancel := commandContext()
 	defer cancel()
-	result, err := Import(ctx, provider, root, repository, options.number, ImportOptions{
-		Type:     taskType,
-		Large:    options.large,
-		Language: language,
-		Comments: options.comments,
-	})
-	if err != nil {
-		fmt.Fprintln(stderr, formatError(err))
-		return 1
+	importOptions := ImportOptions{
+		Type: taskType, Large: options.large,
+		Difficulty: options.difficulty, Risk: options.risk, Scale: options.scale,
+		Language: language, Comments: options.comments, languageFromConfig: fromConfig,
 	}
-	if options.json {
-		if err := writeImportJSON(stdout, result); err != nil {
-			fmt.Fprintln(stderr, formatError(err))
-			return 1
-		}
-		return 0
+	result, err := importCard(ctx, provider, repository, options.number, importOptions)
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	if command.JSON() {
+		return command.Result(importView(result))
 	}
 	writeImportText(stdout, result)
 	return 0
-}
-
-func importTaskTypeAllowed(value string) bool {
-	for _, allowed := range board.TaskTypes() {
-		if value == allowed {
-			return true
-		}
-	}
-	return false
 }
 
 func writeImportText(w io.Writer, result ImportResult) {
@@ -178,8 +147,8 @@ type issueImportJSON struct {
 	CommentsLoaded bool   `json:"comments_loaded"`
 }
 
-func writeImportJSON(w io.Writer, result ImportResult) error {
-	encoded, err := json.Marshal(issueImportJSON{
+func importView(result ImportResult) issueImportJSON {
+	return issueImportJSON{
 		TaskID:         result.TaskID,
 		State:          result.State,
 		Path:           result.Path,
@@ -187,10 +156,5 @@ func writeImportJSON(w io.Writer, result ImportResult) error {
 		SourceKey:      result.SourceKey,
 		SourceURL:      result.SourceURL,
 		CommentsLoaded: result.CommentsLoaded,
-	})
-	if err != nil {
-		return err
 	}
-	_, err = fmt.Fprintf(w, "%s\n", encoded)
-	return err
 }

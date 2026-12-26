@@ -1,9 +1,14 @@
 package check
 
 import (
+	"bytes"
 	"context"
 	"slices"
 )
+
+func AnalyzeDelivery(ctx context.Context, dir, baseRef, targetRef string) (DeliveryResult, int) {
+	return runDelivery(ctx, newGitRunner(gitExecInDir(dir)), baseRef, targetRef)
+}
 
 func runDelivery(ctx context.Context, git gitRunner, baseRef, targetRef string) (DeliveryResult, int) {
 	base, errInfo := git.resolve(ctx, baseRef)
@@ -135,4 +140,15 @@ func countBlob(ctx context.Context, git gitRunner, commit string, path []byte) (
 		return 0, false, nil
 	}
 	return physicalLines(blob), true, nil
+}
+
+func physicalLines(blob []byte) int {
+	if len(blob) == 0 {
+		return 0
+	}
+	n := bytes.Count(blob, []byte{'\n'})
+	if blob[len(blob)-1] != '\n' {
+		n++
+	}
+	return n
 }

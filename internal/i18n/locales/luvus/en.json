@@ -23,7 +23,7 @@
   "luvus.close_failed": "failed to close luvus pane {{.V0}}: {{.V1}}",
   "luvus.menu_choice": "new tab in the current luvus session",
   "luvus.doctor_not_in_path": "The configured launcher is luvus, but luvus is not in PATH; install luvus or use the board options panel to select another launcher.",
-  "luvus.doctor_not_inside": "[-] launcher=luvus requires running inside a luvus pane (LUVUS_ENV=1)",
+  "luvus.doctor_not_inside": "launcher=luvus requires running inside a luvus pane (LUVUS_ENV=1)",
   "luvus.doctor_pane_id_missing": "The configured launcher is luvus, but LUVUS_PANE_ID is empty; start Kander from a luvus pane.",
-  "luvus.doctor_ready": "[-] launcher=luvus opens a pane in a new luvus tab and starts the Agent"
+  "luvus.doctor_ready": "launcher=luvus opens a pane in a new luvus tab and starts the Agent"
 }

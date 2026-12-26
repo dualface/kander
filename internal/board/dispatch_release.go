@@ -4,12 +4,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
-	"time"
-	"unicode/utf8"
 )
 
-// DispatchTermination preserves the explicit terminal decision independently of
-// mutable dispatch state. Legacy releases retain the already-terminal facts.
 type DispatchTermination struct {
 	Authorization ExecutionAuthorization `json:"authorization"`
 	State         DispatchState          `json:"state"`
@@ -18,7 +14,6 @@ type DispatchTermination struct {
 	Decision      string                 `json:"decision_reference,omitempty"`
 }
 
-// DispatchRelease binds the removal of authority to one card revision and cycle.
 type DispatchRelease struct {
 	Termination  DispatchTermination `json:"termination"`
 	Cycle        string              `json:"cycle"`
@@ -26,78 +21,6 @@ type DispatchRelease struct {
 	Decision     string              `json:"decision_reference,omitempty"`
 	At           string              `json:"at"`
 	Legacy       bool                `json:"legacy,omitempty"`
-}
-
-// EndDispatch records explicit termination and removes the active binding in
-// one transaction. A legacy terminal binding needs a decision to release only,
-// and so does ending an accepted round.
-func EndDispatch(root, task, id string, expected uint64, state DispatchState, reason string, decisions ...string) error {
-	decision := ""
-	if len(decisions) > 1 {
-		return dispatchError(id)
-	}
-	if len(decisions) == 1 {
-		decision = decisions[0]
-	}
-	if (state != DispatchFailed && state != DispatchCancelled) || strings.TrimSpace(reason) == "" || !utf8.ValidString(reason) || !utf8.ValidString(decision) {
-		return dispatchError(id)
-	}
-	return WithTransaction(root, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
-		d, err := readDispatch(tx, task, id)
-		if err != nil {
-			return err
-		}
-		s, err := tx.Snapshot(task)
-		if err != nil {
-			return err
-		}
-		if d.Revision != expected || authFrom(s.Text) != d.Authorization || d.State == DispatchCompleted || d.Release != nil || d.Revision == ^uint64(0) {
-			return dispatchError(id)
-		}
-		if err = requireDispatchCycle(d, s); err != nil {
-			return err
-		}
-		// Unbinding an accepted round leaves its executor running with no fence,
-		// so somebody must have decided that.
-		if d.State == DispatchAccepted && strings.TrimSpace(decision) == "" {
-			return kanbanError("board.dispatch_end_decision_required", id)
-		}
-		legacy := d.State == DispatchFailed || d.State == DispatchCancelled
-		if legacy && (d.State != state || strings.TrimSpace(decision) == "") {
-			return dispatchError(id)
-		}
-		terminal := DispatchTermination{Authorization: d.Authorization, State: d.State, Revision: d.Revision, Reason: d.Reason}
-		d.Revision++
-		if !legacy {
-			d.State, d.Reason = state, reason
-			terminal = DispatchTermination{Authorization: d.Authorization, State: state, Revision: d.Revision, Reason: reason, Decision: decision}
-			if err := tx.Put(task, dispatchPath(id, "termination"), reviewJSON(terminal)); err != nil {
-				return err
-			}
-		}
-		release := DispatchRelease{Termination: terminal, Cycle: planCycle(s), CardRevision: s.Revision + 1, Decision: decision, At: time.Now().UTC().Format(time.RFC3339Nano), Legacy: legacy}
-		d.Release = &release
-		if err := tx.Put(task, dispatchPath(id, "release"), reviewJSON(release)); err != nil {
-			return err
-		}
-		if err := putDispatch(tx, d); err != nil {
-			return err
-		}
-		text, err := clearDispatchBinding(s.Text)
-		if err != nil {
-			return err
-		}
-		text = appendLifecycleRecord(text, "DISPATCHES", lifecycleJSON(release))
-		return tx.Put(task, "spec.md", text)
-	})
-}
-
-func clearDispatchBinding(text string) (string, error) {
-	text, err := setMetadata(text, "DISPATCH_ID", "")
-	if err != nil {
-		return "", err
-	}
-	return setMetadata(text, "EXECUTION_EPOCH", "")
 }
 
 func validateDispatchRelease(tx *Transaction, d Dispatch) error {

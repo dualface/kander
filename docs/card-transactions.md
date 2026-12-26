@@ -1,14 +1,16 @@
 # Card Transactions, Controlled Updates, and Recovery
 
-This document defines Kander's card storage model, file-level transaction protocol, lock ordering hierarchy, and crash-recovery guarantees.
+This document defines Kander's card storage model, SQLite WAL transaction protocol, concurrency isolation, and crash-recovery guarantees.
 
-Task identity is anchored on `task_id`; file paths are merely the runtime lookup result. The `internal/board` package relocates paths under lock and never uses cached paths for blind asynchronous writes.
+The server stores each project's board and server control state in `<data>/projects/<dir>/project.sqlite`, where `dir` is the project's fixed directory name in `projects.json`; a rename does not change it. Clients send edits to the bound service project. Legacy v2-beta projects that still use the file `board/` layout are migrated automatically into `project.sqlite` when the online server starts (preserving `board.v2-legacy` as a backup); offline `kander server maintain --project NAME --maintenance` remains available as an optional manual command.
+
+Task identity is anchored on `task_id`; the `tasks` row in `project.sqlite` is the authoritative state record. `internal/board` resolves tasks inside each SQLite transaction and never relies on stale cached state for asynchronous writes.
 
 ---
 
 ## 1. Core Principles & Transaction Commands
 
-All card modifications go through controlled CLI commands or the `board.WithTransaction` API:
+All card modifications go through controlled CLI commands or the `(*board.Store).Write` / `board.Tx` API:
 
 ```sh
 # Inspection & Document updates
@@ -25,95 +27,87 @@ kander move <task-id> trash --result trashed --reason <reason> --decision <decis
 
 ### Invariants
 
-1. **Card Identity**: Cards are stored as directory cards containing `spec.md` and optional attachments.
-2. **Optimistic Locking (CAS)**: Mutations require an `--expect-revision`. Every successful write increments the task revision by 1.
-3. **State Source of Truth**: State is solely determined by the card's residence directory (`backlog/`, `todo/`, `working/`, `review/`, `done/`, `archived/`, `trash/`).
-4. **Contract Freeze**: After moving past `todo`, task size, groups, and core contracts cannot be modified without an explicit `--contract-decision-file` revision record. The one exception: a `working` or `review` card may toggle line-start markers of top-level `ACCEPTANCE_CRITERIA` items between `- [ ]` and `- [x]` without a decision record.
+1. **Card Identity**: Each card has one row in `tasks` plus its `spec.md` and optional attachments in `task_documents` (exported as a directory card by `kander server export`).
+2. **Optimistic locking (CAS)** — `kander update` requires `--expect-revision`. For `kander move` the flag is optional and incompatible with `--owner`. Replaying a saved result leaves the revision unchanged.
+3. **State Source of Truth**: State is solely determined by the `tasks.state` column (`backlog`, `todo`, `working`, `handed_off`, `review`, `done`, `archived`, `trash`).
+4. **Contract Freeze**: Once the card first enters `todo`, task size, handoff relations, and core contracts cannot be modified without an explicit `--contract-decision-file` revision record. The one exception: a `working` or `review` card may toggle line-start markers of top-level `ACCEPTANCE_CRITERIA` items between `- [ ]` and `- [x]` without a decision record. The transition table of `kander move`, this freeze, and the member exclusion of a move into `archived` or `trash` are decided by the generated `cardlifecycle` kernel, and the execution ledger's transitions by the `executionledger` kernel ([Formal verification](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)).
 5. **Line Endings of the Body**: `kander update --document spec.md` replaces every CRLF with LF in the stored body and in the submission before it compares managed fields, managed sections, and the frozen contract. A difference in line endings alone is therefore never a change, and a real change is still refused. The accepted body is stored with the line ending of the card: CRLF when the stored body contains a CRLF, LF otherwise, so it never mixes the two. An LF submission to an LF card is stored byte for byte. Other documents and attachments keep their bytes.
-6. **Archived Is Final**: `archived` has no outgoing transition. `Transaction.Put`, `PutBytes`, and `Relocate` reject a card whose committed state is `archived` (`board.archived_final`), so update, moves, review publication and interpretation, dispositions, dispatch records, and WINDOW/SESSION write-back all fail before staging anything. The move into `archived/` still sees the previous state, and `init` recovery and legacy-card migration replay their own records. The archive cleanup of [Review evidence](review-evidence.md#pruning-on-archive) is the one exception: it deletes review copies under archived cards outside any card transaction, under the exclusive board lock, and never rewrites a card document.
+6. **Archived Is Final**: `archived` has no outgoing transition. Card write operations reject a card whose committed state is `archived` (`board.archived_final`), so update, moves, review publication and interpretation, dispositions, and WINDOW/SESSION write-back all fail before mutating any row. The move into `archived` still sees the previous state. The archive cleanup of [Review evidence](review-evidence.md#pruning-on-archive) (`Tx.PruneArchived`) is the one exception: it deletes review copies under archived cards in a SQLite write transaction and never rewrites `spec.md`, `plan.md`, `report.md`, or other user attachments.
+
+When a card declares `DIFFICULTY`, `RISK` and `SCALE`, all three belong to the frozen contract. Once present, those lines cannot be removed. From `todo` onward a document update cannot lower a known assessment, even with a contract decision. Where difficulty and scale determine `SIZE`, Kander derives it during the update. Task lists show only explicit assessments. A legacy card can still use `SIZE` for routing.
+
+A document PUT records its result under the request’s idempotency key in `receipts` in the same SQLite write transaction. Retrying a successful PUT replays its original revision. Retrying a recorded revision conflict returns that conflict even if the expected revision now matches. Read the card again and use a fresh key for a revised edit.
 
 ---
 
-## 2. Lock Hierarchy & Isolation
+## 2. SQLite Storage Layout & Isolation
 
-To prevent deadlocks across concurrent multi-task operations, locks must be acquired in a strict, deterministic sequence:
+Every project runs on one SQLite WAL database (`project.sqlite`, opened via `modernc.org/sqlite` with `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, and `busy_timeout=5000`). A single process opens each project store under the server's data-directory lock:
 
-```text
-1. board.lock          (Shared for reads/writes, Exclusive for new/move/recovery)
-       |
-       v
-2. group locks         (Sorted lexicographically by group ID)
-       |
-       v
-3. task locks          (Sorted lexicographically by task ID)
-       |
-       v
-4. journal.lock        (Brief Exclusive lock: atomic pending->committed moves & cleanup)
-```
+- **Readers (`Store.Read` / `ReadTx`)** run concurrently against a consistent WAL snapshot without blocking other readers or writers.
+- **Writers (`Store.Write` / `Tx`)** serialize through `BEGIN IMMEDIATE` transactions (bounded by a Go write mutex per store), eliminating multi-file lock-ordering hierarchies and cross-file deadlock surfaces.
 
-### Control Files Layout (`kanban/.kander/`)
+### Tables in `project.sqlite`
 
-| Path | Purpose |
+| Table | Purpose |
 |---|---|
-| `locks/board.lock` | Global board mutex (POSIX `flock` / Windows `LockFileEx`). |
-| `locks/<task-id>.lock` | Stable inode/handle per task; readers share, writers are exclusive. |
-| `locks/journal.lock` | Protects atomic write-ahead log operations and directory partitioning. |
-| `versions/<task-id>.json` | Tracks `{revision, operation_id, contract_frozen}`. |
-| `operations/pending/` | Holds durable pre-commit transaction records. |
-| `operations/committed/` | Holds committed historical transaction records. |
+| `tasks` | Authoritative task rows (`task_id`, `state`, `revision`, `contract_frozen`, denormalized header/assessment/lifecycle columns). |
+| `tasks_fts` | FTS5 trigram virtual table synchronized with `tasks` for fast substring title search. |
+| `task_documents` | `spec.md`, `plan.md`, `report.md`, review copies, and binary attachments (`BLOB`). |
+| `group_documents` | Internal control records, review evidence and read-only historical records |
+| `claims`, `group_claims`, `start_orders` | Task claims, retained historical group leases (read-only, inspected by `kander server retirement`), and authorized starts. |
+| `receipts`, `roster_parts`, `import_records` | Idempotency receipts, liveness roster parts, and v1 import records. |
+| `project_policy`, `project_policy_audit`, `binding_audit`, `rename_audit` | Project policy, audit trail, and the audit trails of repository rebinding and project renames. |
+| `event_outbox`, `pending_control_events` | Transactional event outbox replayed into `<data>/events.sqlite` and control-event handoff rows. |
+| `project_meta` | Schema version, residual activation marker, and project metadata. |
 
 ---
 
-## 3. Two-Phase Commit & Crash Recovery
+## 3. Atomic Transactions & Crash Recovery
 
-Multi-file updates (e.g. updating task specs, moving state folders, writing review sidecars) are written via a Two-Phase Commit (2PC) write-ahead log.
+Multi-table updates (updating `spec.md`, changing `tasks.state`, writing review sidecars, updating claims, recording idempotency receipts, and staging `event_outbox` rows) commit in one SQLite WAL transaction:
 
 ```text
-[1. Prepare Phase]
-   Write operation JSON -> operations/pending/<operation-id>.json (phase: "prepared")
-   FS sync (Atomic replacement via internal/fs)
+[1. BEGIN IMMEDIATE]
+   Acquire single-writer slot; read consistent rows and run generated decision kernels.
 
-[2. Apply Phase]
-   Create attachment dirs -> Write files -> Relocate card directories -> Update versions
+[2. Apply]
+   Update tasks / task_documents / group_documents / claims / receipts / event_outbox.
 
-[3. Commit Phase]
-   Under journal.lock:
-   Rewrite marker to phase: "committed"
-   Atomic rename: pending/<id>.json -> committed/<id>.json
+[3. COMMIT]
+   SQLite flushes the WAL frame atomically. On crash before COMMIT, SQLite rolls back
+   the entire transaction automatically on next open.
 ```
 
-### Crash Scenarios & `kander init` Redo
+### Crash Recovery & Event Outbox Replay
 
-If a crash or kill signal interrupts an operation:
-- **Pending Record with phase `"prepared"`**: Reader operations will fail closed with a `pending-recovery` error. Readers never automatically repair.
-- **Recovery Command**: Running `kander init` acquires the exclusive `board.lock`, reads the pending journal, and replays unfinished file copies and directory relocations until complete.
-- **Pending Record with phase `"committed"`**: The commit succeeded before the final rename. `kander init` completes the rename into `committed/` without re-applying old disk images.
-
----
-
-## 4. Journal Retention & Partition Migration
-
-- **Committed Retention**: After each commit and recovery cycle, `kander` runs best-effort pruning under `journal.lock`. The constant `committedJournalRetention = 100` preserves the 100 most recent records (by modification time) to bound scan overhead.
-- **Migration Protection**: Any record with an active `.kander/migrations/<operation-id>` staging directory is preserved regardless of the 100-record threshold.
-- **Partition Layout**: Modern Kander partitions operations into `pending/` and `committed/`. Legacy flat `operations/<id>.json` layouts trigger a prompt to run `kander init --maintenance`.
+- **No half-committed multi-file state**: Because card state, documents, claims, receipts, and `event_outbox` rows share one SQLite transaction, a process crash never leaves an unapplied 2PC journal record (`board/.kander/operations/pending/` is retired).
+- **Outbox replay**: After a crash between `project.sqlite` commit and appending to `<data>/events.sqlite`, server startup drains `event_outbox` into `<data>/events.sqlite` before accepting requests so subscribers never miss committed events.
+- **Offline maintenance**: online server startup migrates legacy v2-beta `board/` projects automatically; running `kander server maintain --project NAME --maintenance` while the server is stopped remains an optional manual way to migrate a project into `project.sqlite` and verify schema/integrity (`kander server maintain --project NAME` checks an already-migrated project). Resetting the server-wide event store is a separate command without `--project`: `kander server maintain --maintenance --reset-events` (combining `--project` and `--reset-events` is rejected by the CLI).
 
 ---
 
-## 5. Review & Durable Dispatch Extensions
+## 4. WAL Checkpointing & Cleanup
 
-1. **Review Artifacts**: The `Transaction.PutBytes` API stores binary attachments losslessly. In the recovery journal, non-UTF-8 files are encoded with `"binary": true` and base64 payloads.
-2. **Durable Dispatch Authorization**: Updates originating from an active dispatch must supply `--dispatch-id` and `--execution-epoch`. Card updates validate both the operation revision and execution authorization before committing.
+- **WAL maintenance & GC**: `kander server gc` runs `Tx.CompactReviewRuns`, expired idempotency receipt cleanup, stale roster cleanup, and a SQLite `PRAGMA wal_checkpoint(TRUNCATE)` on `project.sqlite` to bound WAL growth. Archive pruning (`Tx.PruneArchived`) runs inside the archive move's own SQLite write transaction and during project startup/recovery, not as part of `kander server gc`.
+- **No separate sidecar index**: `tasks` and `tasks_fts` live in `project.sqlite` and update in the same transaction as every card write, so there is no asynchronous index rebuild lag.
+
+---
+
+## 5. Review artifacts
+
+**Review Artifacts**: `Tx.PutDocument` / `Tx.PutGroupDocument` store binary attachments losslessly as `BLOB` values without base64 journal encoding.
 
 ## 6. First Ledger Write on a Legacy Card
 
 A legacy card is a card an old binary started: it has a schema 1 start attempt and no stored transition. Its current record is synthesized on every read. The first write turns that record into a stored record. These rules keep the card working afterwards:
 
-- **Writers.** The first write can come from `RecordExecutionWindow`, `RecordExecutionSession`, `RecordExecutionProcess`, `stageWindowRestore`, `BeginTakeover`, a reclaim, or a coordinator reset.
+- **Writers.** The first write can come from `RecordExecutionWindowEntry`, `RecordExecutionSessionEntry`, `BeginTakeoverEntry`, internal `stageWindowRestore`, or a reclaim (`RecordExecutionProcess` exists only as a test-compatibility helper).
 - **Attempt originals are immutable.** `pending.json` and `result.json` of the attempt never change.
 - **The record keeps the completion fact.** A synthesized record of a running attempt copies `FinishedRevision`, because the reader refuses a running record below its revision.
 - **The record equals the card.** `OWNER`, `SESSION` and `WINDOW` come from the card.
 - **An old takeover gets its own record.** `OWNER` is part of the identity the attempt originals fix, so a card whose `OWNER` differs from the attempt reads as a record with a derived ID. The first write stores that record, a `handed-off` original of the attempt, and one `handoff` link from the attempt to the record. The caller's own link follows it. A change of `SESSION` or `WINDOW` alone needs no new record.
 - **The synthesized prefix is fixed.** Stored links are numbered after the prefix, so the prefix never depends on the current card. The attempts fix its length. Once a stored link exists, the links a claim or a reclaim adds read the card facts from the first stored link. For that reason the old takeover link is stored, never synthesized.
-- **An old reclaim gets a marked link.** `kander move <id> working --owner <agent>` of 1.0.0, on a `review/` card no release preceded, wrote `OWNER`, `STARTED_AT` and a claim line, and no handoff. `SESSION` and `WINDOW` stayed. The prefix of such a card ends in a synthesized `reclaim` link to the cycle of the card, with `Unrecorded` set, and the current record is a `reclaim` record of that cycle. The card has no session of its own, so a plain `kander resume` refuses it with `launch.execution_has_no_session`, and `kander resume --agent` replaces it. `OWNER` can stay the same.
+- **An old reclaim gets a marked link.** `kander move <id> working --owner <agent>` of 1.0.0, on a `review/` card no release preceded, wrote `OWNER`, `STARTED_AT` and a claim line, and no handoff. `SESSION` and `WINDOW` stayed. The prefix of such a card ends in a synthesized `reclaim` link to the cycle of the card, with `Unrecorded` set, and the current record is a `reclaim` record of that cycle. The card has no session of its own, and `kander resume --agent` replaces it. `OWNER` can stay the same.
 - **When an old reclaim reads that way.** The attempts must leave a live record or a handoff, the cycle at the end of the prefix must differ, and the card must hold at least 2 claim lines. A cycle that changed without a second claim line stays off the chain. With a stored link, the cycle at the end of the prefix is `FromCycle` of the first stored link and the first link names the derived record, so the first write keeps the same prefix. The mark is never stored: `Unrecorded` has no JSON form, and a stored link cannot carry it.
 - **Nothing is relaxed.** The reader still compares every stored record with its originals, so a stored record that lost `FinishedRevision` or changed `OWNER` stays damage.

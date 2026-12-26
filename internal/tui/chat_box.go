@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/dualface/kander/internal/launch"
+	"github.com/dualface/kander/v2/internal/launch"
 )
 
 type chatPhase int
@@ -59,9 +59,6 @@ type chatStartResult struct {
 // openChat shows the chat box with the kept draft and resolves the agent and
 // launcher in the background, so a slow configuration read never blocks the key.
 func (a *App) openChat() {
-	if a.offerBoardInit(boardInitChat) {
-		return
-	}
 	if a.StartChat == nil {
 		a.showFocusNotice(t("tui.chat_no_board"))
 		return

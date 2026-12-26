@@ -1,13 +1,12 @@
 package board
 
 import (
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
-	"github.com/dualface/kander/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 var (
@@ -32,8 +31,6 @@ func metadataValueRe(name string) *regexp.Regexp {
 	return actual.(*regexp.Regexp)
 }
 
-// MetadataFrom reads a `- field:` metadata value from the card header; a line
-// with the same spelling in a body section is ordinary text.
 func MetadataFrom(text, name string) string {
 	match := metadataValueRe(name).FindStringSubmatch(CardHeader(text))
 	if match == nil {
@@ -42,41 +39,6 @@ func MetadataFrom(text, name string) string {
 	return match[1]
 }
 
-// readDocument reads the task document as UTF-8, byte for byte. Paths that compare
-// disk bytes (migration, recovery, replay) use it; readers of the card's meaning
-// use readCardText.
-func readDocument(entry Entry) (string, error) {
-	data, err := fs.ReadRegularFile(boardRootFromEntry(entry), entry.Document)
-	if err != nil {
-		return "", kanbanError(
-			"board.task_path_must_not_contain_a_symlink_reparse_point", err.Error(),
-		)
-	}
-	if !utf8.Valid(data) {
-		return "", kanbanError("board.task_document_is_not_valid_utf_8", entry.Document)
-	}
-	return string(data), nil
-}
-
-// readCardText reads the task document for its meaning: a card written before the
-// schema rename comes back with English schema names. The disk is not touched.
-func readCardText(entry Entry) (string, error) {
-	text, _, err := readCardTextLegacy(entry)
-	return text, err
-}
-
-// readCardTextLegacy is readCardText that also reports whether the card on disk
-// uses the legacy Chinese schema names.
-func readCardTextLegacy(entry Entry) (string, bool, error) {
-	text, err := readDocument(entry)
-	if err != nil {
-		return "", false, err
-	}
-	text, legacy := normalizeLegacyCard(text)
-	return text, legacy, nil
-}
-
-// TitleFrom returns the first level-one heading.
 func TitleFrom(text string) string {
 	for _, line := range strings.Split(text, "\n") {
 		if strings.HasPrefix(line, "# ") {
@@ -86,8 +48,12 @@ func TitleFrom(text string) string {
 	return untitled()
 }
 
-// SectionBody returns the body of a ## section.
 func SectionBody(text, heading string) (string, bool) {
+	body, ok := rawSectionBody(text, heading)
+	return strings.TrimSpace(body), ok
+}
+
+func rawSectionBody(text, heading string) (string, bool) {
 	re := regexp.MustCompile(`(?m)^## ` + regexp.QuoteMeta(heading) + `\s*$`)
 	loc := re.FindStringIndex(text)
 	if loc == nil {
@@ -99,12 +65,11 @@ func SectionBody(text, heading string) (string, bool) {
 	if next != nil {
 		end = loc[1] + next[0]
 	}
-	return strings.TrimSpace(text[loc[1]:end]), true
+	return text[loc[1]:end], true
 }
 
 func resultFrom(text string) string { return MetadataFrom(text, FieldResult) }
 
-// TaskGroupFrom also recognizes legacy group metadata in the discussion section.
 func TaskGroupFrom(text string) string {
 	if value := MetadataFrom(text, FieldTaskGroup); value != "" {
 		return value
@@ -112,8 +77,6 @@ func TaskGroupFrom(text string) string {
 	return legacyTaskGroupFrom(text)
 }
 
-// legacyTaskGroupFrom reads the group value from the discussion section, which
-// older cards used instead of the metadata field.
 func legacyTaskGroupFrom(text string) string {
 	discussion, ok := SectionBody(text, SectionDiscussion)
 	if !ok {
@@ -127,6 +90,21 @@ func legacyTaskGroupFrom(text string) string {
 }
 
 func taskGroupFrom(text string) string { return TaskGroupFrom(text) }
+
+func PrerequisiteIDsFrom(text, taskID string) ([]string, error) {
+	return prerequisiteIDsFrom(text, taskID)
+}
+
+func TaskSatisfiesPrerequisite(state, text string) bool {
+	return TaskSummarySatisfiesPrerequisite(state, MetadataFrom(text, FieldResult))
+}
+
+func TaskSummarySatisfiesPrerequisite(state, result string) bool {
+	if state == "done" {
+		return true
+	}
+	return state == "archived" && strings.TrimSpace(result) == "completed"
+}
 
 func prerequisiteIDsFrom(text, taskID string) ([]string, error) {
 	discussion, ok := SectionBody(text, SectionDiscussion)
@@ -169,12 +147,19 @@ func prerequisiteIDsFrom(text, taskID string) ([]string, error) {
 	for i, part := range raw {
 		values[i] = strings.TrimSpace(part)
 	}
+	seen := make(map[string]struct{}, len(values))
 	for _, part := range values {
 		if part == "" || !(taskIDRe.MatchString(part) || taskGroupRe.MatchString(part)) {
 			return nil, kanbanError(
 				"board.task_has_invalid_prerequisite_syntax", taskID, value,
 			)
 		}
+		if _, dup := seen[part]; dup {
+			return nil, kanbanError(
+				"board.task_has_duplicate_prerequisite_id", taskID, part,
+			)
+		}
+		seen[part] = struct{}{}
 	}
 	return values, nil
 }
@@ -233,19 +218,23 @@ func validateReady(text string) error {
 	return nil
 }
 
-// validateReviewRecords checks that the post-creation self-review (plus the independent card review for large cards and task-group member cards) left a
-// machine-checkable conclusion line in the card's discussion section. It only proves the step was explicitly acknowledged, never its quality.
 func validateReviewRecords(entry Entry, text string) error {
 	discussion, ok := SectionBody(text, SectionDiscussion)
 	if !ok || !selfReviewRe.MatchString(discussion) {
 		return kanbanError("board.task_requires_self_review_record")
 	}
-	if entry.Kind == "large" || taskGroupFrom(text) != "" {
+	if RequiresCardReview(entry.Kind, text) {
 		if !cardReviewRe.MatchString(discussion) {
 			return kanbanError("board.task_requires_card_review_record")
 		}
 	}
 	return nil
+}
+
+func storedTerminalResult(target, text string) bool {
+	return workflow.CompletionAllows(completionevidence.StoredTerminalResult{
+		Target: moveTargets[target], Result: moveResults[resultFrom(text)],
+	})
 }
 
 func validateTarget(entry Entry, targetState, text string) error {
@@ -254,50 +243,55 @@ func validateTarget(entry Entry, targetState, text string) error {
 		if err := validateReady(text); err != nil {
 			return err
 		}
+		if err := validateAssessment(text); err != nil {
+			return err
+		}
 		if err := validateReviewRecords(entry, text); err != nil {
 			return err
 		}
 		if _, err := IntegrationTargetOf(text); err != nil {
 			return err
 		}
+		if out, err := ValidateHandoffToSyntax(entry.TaskID, HandoffToFrom(text)); err != nil {
+			return err
+		} else if out != "" && TaskGroupFrom(text) != "" {
+			return kanbanError("board.handoff_group_forbidden", entry.TaskID)
+		}
 		return cardPinProblem(text)
+	case "handed_off":
+		if HandoffToFrom(text) == "" {
+			return kanbanError("board.handoff_target_required", entry.TaskID)
+		}
+		if TaskGroupFrom(text) != "" {
+			return kanbanError("board.handoff_group_forbidden", entry.TaskID)
+		}
 	case "review":
+		if HandoffToFrom(text) != "" {
+			return kanbanError("board.handoff_non_tail_cannot_complete", entry.TaskID)
+		}
 		if MetadataFrom(text, FieldTaskBranch) == "" {
 			return kanbanError("board.before_moving_to_review_set")
 		}
 	case "done":
-		if resultFrom(text) != "completed" {
+		if HandoffToFrom(text) != "" {
+			return kanbanError("board.handoff_non_tail_cannot_complete", entry.TaskID)
+		}
+		if !storedTerminalResult(targetState, text) {
 			return kanbanError("board.before_moving_to_done_set_completed")
 		}
-		if entry.Kind == "small" {
+		if !UsesReport(entry.Kind, text) {
 			summary, ok := SectionBody(text, SectionSummary)
 			if !ok || summary == "" || ContainsPlaceholder(summary) {
 				return kanbanError("board.complete_the_summary_before_moving_a_small_task_to")
 			}
-		} else {
-			report := filepath.Join(entry.Path, "report.md")
-			data, err := fs.ReadRegularFile(boardRootFromEntry(entry), report)
-			if err != nil {
-				if isNotExist(err) {
-					return kanbanError("board.complete_report_md_before_moving_a_large_task_to")
-				}
-				return kanbanError("board.cannot_read_large_task_report_md", err.Error())
-			}
-			if !utf8.Valid(data) {
-				return kanbanError("board.large_task_report_md_is_not_valid_utf_8", report)
-			}
-			if strings.TrimSpace(string(data)) == "" {
-				return kanbanError("board.complete_report_md_before_moving_a_large_task_to")
-			}
 		}
 	case "archived":
-		result := resultFrom(text)
-		if _, ok := archiveResults[result]; !ok {
+		if !storedTerminalResult(targetState, text) {
 			allowed := "cancelled, completed, duplicate, wontfix"
 			return kanbanError("board.before_moving_to_archived_set_a_valid_result", allowed)
 		}
 	case "trash":
-		if resultFrom(text) != "trashed" {
+		if !storedTerminalResult(targetState, text) {
 			return kanbanError("board.before_moving_to_trash_set_trashed")
 		}
 	}

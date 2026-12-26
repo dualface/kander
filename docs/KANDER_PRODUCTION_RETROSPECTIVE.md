@@ -1,10 +1,10 @@
 # Kander in Production
 
-**English** | [简体中文](KANDER_PRODUCTION_RETROSPECTIVE_CN.md)
+**English** | [简体中文](KANDER_PRODUCTION_RETROSPECTIVE_CN.md) | [日本語](KANDER_PRODUCTION_RETROSPECTIVE_JA.md) | [한국어](KANDER_PRODUCTION_RETROSPECTIVE_KO.md)
 
 Kander is not a multi-agent demo. It is a workflow system that has been shaped by real software development.
 
-Since August 2026, Kander has been used continuously on **QuickTUI**, a real cross-platform product covering iOS, Android, backend services, networking, authentication, code generation, testing, and integration work. By 2026-10-29, the workflow had handled **1,980 real engineering tasks** on QuickTUI and 2,477 across 5 projects. See [Production Stats](production-stats.md) for the numbers and definitions.
+Since August 2026, Kander has been used continuously on **QuickTUI**, a cross-platform product covering iOS, Android, backend services, networking, authentication, code generation, testing, and integration work. A Kander v2 server snapshot on 2026-12-14 recorded **4,222 completed cards out of 4,377** across nine registered projects. The `quicktui` board accounted for **2,877** completions. See the [v2 server snapshot](production-stats.md#kander-v2-server-snapshot) for the counts and method.
 
 That matters because many of Kander's core ideas did not come from a whiteboard. They came from actual failures, review findings, race conditions, broken assumptions, integration conflicts, and recovery cases encountered during day-to-day development.
 
@@ -98,7 +98,7 @@ Fix
 Incremental re-review
 ```
 
-This matters because reviewers can also be wrong. Of 3,328 finding dispositions in production, 206 (6.2%) were rejections after verification. Kander treats review as an auditable engineering process rather than an oracle call.
+This matters because reviewers can also be wrong. Of 3,328 finding dispositions in the October 2026 study, 206 (6.2%) were rejections after verification. Kander treats review as an auditable engineering process rather than an oracle call.
 
 ## Controlled parallelism instead of agent count
 
@@ -153,11 +153,11 @@ Security reviewer
 
 The goal is not to find one model that is best at everything. It is to let different models contribute where they are strongest. For a configuration example, see [Multi-Model Routing](multi-model-routing.md).
 
-The boards record which model executed and which model reviewed each task. Across 2,865 review runs, the role mattered more than the model: PMQA runs found must-fix issues in 47% of runs, Security runs in 16%. Only 3.8% of must-fix findings were rejected after verification. [Production Stats](production-stats.md) lists the send-back, finding, rejection, and deferral rates per model.
+The boards record which model executed and which model reviewed each task. In the five-project study through 2026-10-29, review role mattered more than model choice. PMQA found must-fix issues in 47% of its runs and Security in 16%. The study covered 2,865 review runs, and 3.8% of must-fix findings were rejected after verification. The [historical study](production-stats.md#historical-v1-review-and-model-study) lists the send-back, finding, rejection, and deferral rates per model.
 
 ## The workflow itself has been trained by production
 
-Across more than 2,400 real tasks, Kander has accumulated experience about:
+Across the 2,477 completed cards in the October study, Kander accumulated experience about:
 
 - which tasks are safe to parallelize;
 - where hidden lifecycle and concurrency bugs appear;

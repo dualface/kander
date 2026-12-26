@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "operation_id": "68eecea8bd70beefbbcc434e8c0a84a4",
+  "phase": "committed",
+  "revisions": {
+    "20261209-old-member-task": 3
+  },
+  "groups": [
+    "00000000-prune-group",
+    "00000000-review-archive-group",
+    "00000000-service-group"
+  ],
+  "directories": [
+    ".kander/groups/00000000-review-archive-group",
+    ".kander/groups/00000000-review-archive-group/exclusions",
+    ".kander/groups/00000000-prune-group",
+    ".kander/groups/00000000-prune-group/pending"
+  ],
+  "files": [
+    {
+      "path": ".kander/groups/00000000-review-archive-group/exclusions/20261209-old-member-task.json",
+      "after": "{\n  \"schema\": 1,\n  \"exclusion_id\": \"68eecea8bd70beefbbcc434e8c0a84a4\",\n  \"task_id\": \"20261209-old-member-task\",\n  \"task_group\": \"20261209-reopened-group\",\n  \"from_state\": \"backlog\",\n  \"state\": \"archived\",\n  \"result\": \"cancelled\",\n  \"cycle\": \"f14f9d201c682838cbabe547d4238c55c8b89806121c3eac8674f4616a4731c0\",\n  \"reason\": \"withdraw scope\",\n  \"decision\": \"withdraw-old\",\n  \"recorded_at\": \"2026-12-09 11:07\"\n}\n"
+    }
+  ],
+  "entries": [
+    {
+      "from": "backlog/20261209-old-member-task",
+      "to": "archived/20261209-old-member-task",
+      "kind": "large",
+      "text": "# Demo old-member\n\n- TYPE: Feature\n- SIZE: small\n- TASK_GROUP: 20261209-reopened-group\n- LANGUAGE: en\n- CREATED_AT: 2026-12-09 11:07\n- SUBMITTER:\n- ASSIGNEE:\n- DECISION_MODE: leader\n- OWNER:\n- SESSION:\n- WINDOW:\n- STARTED_AT:\n- FINISHED_AT:\n- TASK_BRANCH:\n- RESULT: cancelled\n\n## GOAL\n\n- Hard requirement for every conversation related to this task: communicate with the user in \"en\".\n\nfilled\n\n## USER_DECISIONS\n\nN/A\n\n## EXPECTED_OUTCOME\n\nfilled\n\n## ACCEPTANCE_CRITERIA\n\n- [ ] filled\n\n## THREAT_MODEL\n\nN/A\n\n## OUT_OF_SCOPE\n\n- filled\n\n## DISCUSSION\n\nSELF_REVIEW: PASS\n\nCARD_REVIEW: PASS\n\n## IMPLEMENTATION\n\nfilled\n\n## SUMMARY\n\nfilled\n\n## LIFECYCLE_DECISION\n\n{\"at\":\"2026-12-09 11:07\",\"decision_reference\":\"withdraw-old\",\"duplicate_of\":\"\",\"reason\":\"withdraw scope\"}\n"
+    }
+  ]
+}

@@ -1,149 +1,112 @@
 package tui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/flow"
-	"github.com/dualface/kander/internal/i18n"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/flow"
+	"github.com/dualface/kander/v2/internal/i18n"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
+	"github.com/dualface/kander/v2/internal/install/installtest"
+	"github.com/dualface/kander/v2/internal/menu"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestFlowRootAndReadOnlySession(t *testing.T) {
 	app, panel := openPanel(t)
-	root := ansi.Strip(panel.form.View())
-	if a, b, c := strings.Index(root, config.Text("rules.modules")), strings.Index(root, config.Text("flow.title")), strings.Index(root, config.Text("tui.environment_check")); a < 0 || b <= a || c <= b {
-		t.Fatalf("wrong root order: %s", root)
-	}
+	root := panelFormText(panel)
+	a, b, c := strings.Index(root, config.Text("tui.workflow")), strings.Index(root, config.Text("flow.title")), strings.Index(root, config.Text("tui.environment_check"))
+	testassert.False(t, a < 0 || b <= a || c <= b, "wrong root order: %s", root)
 	before := config.Clone(panel.session.Config)
 	path := os.Getenv(config.EnvConfig)
-	disk, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	disk := testkit.ReadFile(t, path)
 	moveRootTo(t, panel, sectionFlow)
-	drivePanel(panel, keyMsg("enter"))
-	if panel.report == nil || panel.report.title != config.Text("flow.title") || panel.dirty || app.pendingWork != nil || app.pendingShell != nil {
-		t.Fatal("flow must open a synchronous, clean, read-only report")
-	}
-	if panel.flowScale != "large" {
-		t.Fatalf("default scale=%q", panel.flowScale)
-	}
-	drivePanel(panel, keyMsg("esc"))
-	if panel.report != nil || panel.form == nil || panel.section != sectionFlow || panel.current != "" || panel.flowScale != "" {
-		t.Fatal("Escape must restore the root and selected flow entry")
-	}
-	if !reflect.DeepEqual(before, panel.session.Config) {
-		t.Fatal("viewing changed configuration")
-	}
-	pumpPanel(panel, panel.dispatch(sectionRules))
-	*panel.bind.rules[config.RuleReview] = false
-	panel.bind.apply(panel)
-	drivePanel(panel, keyMsg("esc"))
+	driveKeys(panel, "enter")
+	testassert.False(t, panel.report == nil || panel.report.title != config.Text("flow.title") || panel.dirty || app.pendingWork != nil || app.pendingShell != nil, "flow must open a synchronous, clean, read-only report")
+	driveKeys(panel, "esc")
+	testassert.False(t, panel.report != nil || !panel.hasForm() || panel.section != sectionFlow || panel.current != "", "Escape must restore the root and selected flow entry")
+	testassert.DeepEq(t, before, panel.session.Config, "viewing changed configuration")
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
+	setFieldValue(t, panel, gitBranchModeFocusKey, config.GitBranchModeMainOnly)
+	driveKeys(panel, "esc")
 	panel.dispatch(sectionFlow)
-	if !panel.dirty || !strings.Contains(panel.report.title, config.Text("tui.unsaved")) {
-		t.Fatal("unsaved state must be retained and visible")
-	}
+	testassert.False(t, !panel.dirty || !strings.Contains(panel.report.title, config.Text("tui.unsaved")), "unsaved state must be retained and visible")
 	text := flowReportText(panel)
-	if !strings.Contains(text, config.Text("flow.review_off")) {
-		t.Fatalf("expected review-off note: %s", text)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil || string(disk) != string(after) {
-		t.Fatal("read-only flow wrote disk configuration")
-	}
+	testassert.False(t, !strings.Contains(text, config.Text("flow.stage_plan")) || !strings.Contains(text, config.Text("flow.stage_integrate")), "expected the plan and integration stages: %s", text)
+	testassert.Eq(t, testkit.ReadFile(t, path), disk, "read-only flow wrote disk configuration")
 }
 
-func TestFlowScaleTabsAndChart(t *testing.T) {
+func TestUnifiedFlowChart(t *testing.T) {
 	_, panel := openPanel(t)
-	panel.session.Config.KanbanAgents["large"] = "codex"
-	panel.session.Config.KanbanAgents["small"] = "claude"
-	panel.session.Config.Models.Kanban["codex"]["large_model"] = "large-only"
-	panel.session.Config.Models.Kanban["codex"]["large_effort"] = "high"
-	panel.session.Config.Models.Kanban["claude"]["small_model"] = "small-only"
-	panel.session.Config.Models.Kanban["claude"]["small_effort"] = "low"
+	panel.session.Config.KanbanAgents["frontier"] = "codex"
+	panel.session.Config.KanbanAgents["hard"] = "codex"
+	panel.session.Config.KanbanAgents["standard"] = "claude"
+	panel.session.Config.KanbanAgents["routine"] = "claude"
+	panel.session.Config.Models.Kanban["codex"]["frontier_model"] = "frontier-only"
+	panel.session.Config.Models.Kanban["codex"]["frontier_effort"] = "max"
+	panel.session.Config.Models.Kanban["codex"]["hard_model"] = "hard-only"
+	panel.session.Config.Models.Kanban["codex"]["hard_effort"] = "high"
+	panel.session.Config.Models.Kanban["claude"]["standard_model"] = "standard-only"
+	panel.session.Config.Models.Kanban["claude"]["standard_effort"] = "medium"
+	panel.session.Config.Models.Kanban["claude"]["routine_model"] = "routine-only"
+	panel.session.Config.Models.Kanban["claude"]["routine_effort"] = "low"
 	panel.dispatch(sectionFlow)
 
 	text := flowReportText(panel)
-	if !strings.Contains(text, "▸ "+config.Text("tui.review_group_large")) {
-		t.Fatalf("missing large tab: %s", text)
+	for _, want := range []string{"frontier: frontier-only (max)", "hard: hard-only (high)", "standard: standard-only (medium)", "routine: routine-only (low)"} {
+		testassert.Contains(t, text, want, "chart missing %q: %s", want, text)
 	}
-	if !strings.Contains(text, "large-only (high)") || strings.Contains(text, "small-only") {
-		t.Fatalf("large chart should show large model only: %s", text)
-	}
-	if !strings.Contains(text, "┌") || !strings.Contains(text, "└") {
-		t.Fatalf("expected flowchart boxes: %s", text)
-	}
+	testassert.False(t, !strings.Contains(text, "┌") || !strings.Contains(text, "└"), "expected flowchart boxes: %s", text)
 
-	drivePanel(panel, keyMsg("right"))
-	if panel.flowScale != "small" {
-		t.Fatalf("right scale=%q", panel.flowScale)
-	}
-	text = flowReportText(panel)
-	if !strings.Contains(text, "▸ "+config.Text("tui.review_group_small")) {
-		t.Fatalf("missing small tab: %s", text)
-	}
-	if !strings.Contains(text, "small-only (low)") || strings.Contains(text, "large-only") {
-		t.Fatalf("small chart should show small model only: %s", text)
-	}
-	drivePanel(panel, keyMsg("left"))
-	if panel.flowScale != "large" {
-		t.Fatalf("left scale=%q", panel.flowScale)
+	for _, key := range []string{"right", "left"} {
+		drivePanel(panel, keyMsg(key))
+		testassert.Eq(t, flowReportText(panel), text, "chart changed on %s", key)
 	}
 }
 
 func TestFlowNarrowReportScrolling(t *testing.T) {
 	for _, lang := range []string{"en", "cn", "ja"} {
 		t.Run(lang, func(t *testing.T) {
+			langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 			config.ApplyLanguageArgument([]string{"--lang", lang})
-			defer config.ApplyLanguageArgument(nil)
 			app, panel := openPanel(t)
 			app.Width, app.Height = 72, 12
 			panel.session.Config.Models.Kanban["codex"]["large_model"] = strings.Repeat("model-", 8)
 			panel.dispatch(sectionFlow)
-			if panel.innerWidth() != 60 {
-				t.Fatalf("inner width %d", panel.innerWidth())
-			}
+			testassert.Eq(t, panel.innerWidth(), 60, "inner width")
 			panel.view()
 			for _, line := range strings.Split(panel.report.view.View(), "\n") {
-				if !utf8.ValidString(line) || ansi.StringWidth(line) > 60 || strings.Contains(line, "�") {
-					t.Fatalf("broken narrow output: %q", line)
-				}
+				testassert.False(t, !utf8.ValidString(line) || ansi.StringWidth(line) > 60 || strings.Contains(line, "�"), "broken narrow output: %q", line)
 			}
 			for _, msg := range []tea.Msg{tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyPgDown}} {
 				old := panel.report.view.YOffset
 				panel.Update(msg)
-				if panel.report.view.YOffset <= old {
-					t.Fatal("keyboard must scroll report")
-				}
+				testassert.False(t, panel.report.view.YOffset <= old, "keyboard must scroll report")
 			}
 			old := panel.report.view.YOffset
 			panel.Update(tea.KeyMsg{Type: tea.KeyPgUp})
-			if panel.report.view.YOffset >= old {
-				t.Fatal("PgUp must scroll upward")
-			}
+			testassert.False(t, panel.report.view.YOffset >= old, "PgUp must scroll upward")
 			old = panel.report.view.YOffset
 			panel.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
-			if panel.report.view.YOffset <= old {
-				t.Fatal("wheel must scroll report")
-			}
+			testassert.False(t, panel.report.view.YOffset <= old, "wheel must scroll report")
 			panel.report.view.Height = panel.report.view.TotalLineCount()
 			panel.report.view.GotoTop()
 			text := ansi.Strip(panel.report.view.View())
 			for _, line := range strings.Split(text, "\n") {
-				if !utf8.ValidString(line) || ansi.StringWidth(line) > 60 {
-					t.Fatalf("broken wrapped line: %q", line)
-				}
+				testassert.False(t, !utf8.ValidString(line) || ansi.StringWidth(line) > 60, "broken wrapped line: %q", line)
 			}
-			if !strings.Contains(text, i18n.Text(lang, "tui.review_group_large")) {
-				t.Fatal("missing localized large-task tab")
+			for _, scale := range config.TaskScales {
+				testassert.NotContains(t, text, i18n.Text(lang, "tui.review_group_"+scale), "unexpected scale tab")
 			}
 		})
 	}
@@ -151,31 +114,25 @@ func TestFlowNarrowReportScrolling(t *testing.T) {
 
 func TestFlowShowsUnsavedModelsAndCLIDefault(t *testing.T) {
 	_, panel := openPanel(t)
-	panel.session.Config.Models.Kanban["codex"]["large_model"] = "unsaved-large"
+	panel.session.Config.Models.Kanban["codex"]["hard_model"] = "unsaved-hard"
 	panel.session.Config.Models.ReviewRoles["PMQA"]["large_model"] = "unsaved-pm"
-	panel.session.Config.Models.Kanban["codex"]["small_model"] = ""
+	panel.session.Config.Models.Kanban["codex"]["standard_model"] = ""
+	panel.session.Config.Models.Kanban["codex"]["routine_model"] = ""
 	panel.session.Config.Models.Kanban["codex"]["model"] = ""
 	panel.session.Config.ReviewStages["large"]["PMQA"] = "required"
 	panel.session.Config.ReviewStages["large"]["Security"] = "skip"
 	panel.dispatch(sectionFlow)
 	text := flowReportText(panel)
-	for _, want := range []string{"unsaved-large", "unsaved-pm"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q: %s", want, text)
-		}
+	for _, want := range []string{"unsaved-hard", "unsaved-pm"} {
+		testassert.Contains(t, text, want, "missing %q: %s", want, text)
 	}
-	drivePanel(panel, keyMsg("right"))
-	text = flowReportText(panel)
-	if !strings.Contains(text, config.Text("flow.cli_default")) {
-		t.Fatalf("small empty model should show CLI default: %s", text)
-	}
+	testassert.Contains(t, text, config.Text("flow.cli_default"), "unset execution model should show CLI default: %s", text)
 }
 
 func TestRenderFlowChartReviewLoops(t *testing.T) {
 	text := newFlowText()
-	chartFor := func(primary, security string, review bool) flow.Chart {
+	chartFor := func(primary, security string) flow.Chart {
 		cfg := config.DefaultConfig()
-		cfg.Rules[config.RuleReview] = review
 		cfg.ReviewStages["large"] = map[string]string{"PMQA": primary, "Security": security}
 		return flow.BuildChart(cfg, "large")
 	}
@@ -186,52 +143,47 @@ func TestRenderFlowChartReviewLoops(t *testing.T) {
 		want, absent []string
 		returns      int
 	}{
-		{"rail", chartFor("required", "required", true), 120,
+		{"rail", chartFor("required", "required"), 120,
 			[]string{text.plan, text.execute, "PMQA · " + text.required, "Security · " + text.required,
 				text.needsFix, text.decideFix, text.fix, text.securityFix, text.rereview, text.integrate, text.done},
 			[]string{"↺", "◆"}, 2},
-		{"compact", chartFor("required", "required", true), 40,
+		{"compact", chartFor("required", "required"), 40,
 			[]string{text.needsFix, text.fix, "↺ PMQA", "↺ Security", text.done},
 			[]string{"◀", "◆"}, 0},
-		{"security skipped", chartFor("required", "skip", true), 120,
+		{"security skipped", chartFor("required", "skip"), 120,
 			[]string{"PMQA", text.needsFix, text.integrate},
 			[]string{"Security", text.decideFix, text.securityFix}, 1},
-		{"primary skipped", chartFor("skip", "required", true), 120,
+		{"primary skipped", chartFor("skip", "required"), 120,
 			[]string{"Security", text.decideFix, text.integrate},
 			[]string{"PMQA", text.needsFix}, 1},
-		{"both skipped", chartFor("skip", "skip", true), 120,
+		{"self", chartFor("self", "required"), 120,
+			[]string{"PMQA · " + text.self, text.selfReviewer, "Security · " + text.required, text.needsFix, text.decideFix},
+			nil, 2},
+		{"both self", chartFor("self", "self"), 120,
+			[]string{"PMQA · " + text.self, "Security · " + text.self, text.selfReviewer, text.needsFix, text.decideFix},
+			[]string{text.required, text.auto}, 2},
+		{"both skipped", chartFor("skip", "skip"), 120,
 			[]string{text.plan, text.execute, text.integrate, text.done},
-			[]string{"PMQA", "Security", text.needsFix, text.decideFix, text.rereview}, 0},
-		{"review off", chartFor("required", "required", false), 60,
-			[]string{text.plan, text.execute, text.reviewOff, text.integrate, text.done},
 			[]string{"PMQA", "Security", text.needsFix, text.decideFix, text.rereview}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lines := renderFlowChart(tc.chart, tc.width, text)
 			joined := strings.Join(lines, "\n")
 			for _, line := range lines {
-				if displayWidth(line) > tc.width {
-					t.Fatalf("line wider than %d: %q", tc.width, line)
-				}
+				testassert.False(t, displayWidth(line) > tc.width, "line wider than %d: %q", tc.width, line)
 			}
 			for _, want := range tc.want {
-				if !strings.Contains(joined, want) {
-					t.Fatalf("missing %q:\n%s", want, joined)
-				}
+				testassert.Contains(t, joined, want, "missing %q:\n%s", want, joined)
 			}
 			for _, absent := range tc.absent {
-				if strings.Contains(joined, absent) {
-					t.Fatalf("unexpected %q:\n%s", absent, joined)
-				}
+				testassert.NotContains(t, joined, absent, "unexpected %q:\n%s", absent, joined)
 			}
-			if got := strings.Count(joined, "◀"); got != tc.returns {
-				t.Fatalf("loop returns=%d want %d:\n%s", got, tc.returns, joined)
-			}
+			testassert.Eq(t, strings.Count(joined, "◀"), tc.returns, "loop returns")
 		})
 	}
 }
 
-func TestFlowMainPathOrderAndSwitches(t *testing.T) {
+func TestFlowMainPathOrder(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ReviewStages["large"] = map[string]string{"PMQA": "required", "Security": "required"}
 	text := newFlowText()
@@ -239,46 +191,33 @@ func TestFlowMainPathOrderAndSwitches(t *testing.T) {
 	previous := -1
 	for _, label := range []string{text.plan, text.execute, "PMQA", "Security", text.integrate, text.done} {
 		index := strings.Index(joined, label)
-		if index <= previous {
-			t.Fatalf("main path out of order at %q:\n%s", label, joined)
-		}
+		testassert.False(t, index <= previous, "main path out of order at %q:\n%s", label, joined)
 		previous = index
 	}
 	primary := strings.Index(joined, "PMQA")
 	security := strings.Index(joined, "Security")
 	delivery := strings.Index(joined, text.integrate)
 	for _, segment := range []string{joined[primary:security], joined[security:delivery]} {
-		if strings.Count(segment, "◀") != 1 || strings.Count(segment, text.rereview) != 1 {
-			t.Fatalf("each role needs exactly one local return:\n%s", segment)
-		}
-	}
-	cfg.Rules[config.RuleTaskIntake], cfg.Rules[config.RuleGit] = false, false
-	joined = strings.Join(renderFlowChart(flow.BuildChart(cfg, "large"), 120, text), "\n")
-	if strings.Contains(joined, text.plan) || strings.Contains(joined, text.integrate) || !strings.Contains(joined, text.done) {
-		t.Fatalf("disabled intake/Git stages still visible, or completion missing:\n%s", joined)
+		testassert.False(t, strings.Count(segment, "◀") != 1 || strings.Count(segment, text.rereview) != 1, "each role needs exactly one local return:\n%s", segment)
 	}
 }
 
 func TestFlowWidthsAndLocales(t *testing.T) {
 	for _, lang := range []string{"en", "cn", "ja"} {
 		t.Run(lang, func(t *testing.T) {
+			langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 			config.ApplyLanguageArgument([]string{"--lang", lang})
-			defer config.ApplyLanguageArgument(nil)
 			cfg := config.DefaultConfig()
-			agent := cfg.KanbanAgents["large"]
-			cfg.Models.Kanban[agent]["large_model"] = strings.Repeat("model-長い-", 12)
+			agent := cfg.KanbanAgents["hard"]
+			cfg.Models.Kanban[agent]["hard_model"] = strings.Repeat("model-長い-", 12)
 			text := newFlowText()
-			for _, modes := range [][2]string{{"required", "required"}, {"skip", "required"}, {"required", "skip"}, {"skip", "skip"}} {
+			for _, modes := range [][2]string{{"required", "required"}, {"skip", "required"}, {"required", "skip"}, {"skip", "skip"}, {"self", "self"}} {
 				cfg.ReviewStages["large"] = map[string]string{"PMQA": modes[0], "Security": modes[1]}
 				for _, width := range []int{24, 40, 72, 120} {
 					lines := renderFlowChart(flow.BuildChart(cfg, "large"), width, text)
 					for _, line := range lines {
-						if !utf8.ValidString(line) || displayWidth(line) > width || strings.Contains(line, "�") {
-							t.Fatalf("locale=%s width=%d broken line: %q", lang, width, line)
-						}
-						if strings.Contains(line, "flow.") {
-							t.Fatalf("untranslated label: %q", line)
-						}
+						testassert.False(t, !utf8.ValidString(line) || displayWidth(line) > width || strings.Contains(line, "�"), "locale=%s width=%d broken line: %q", lang, width, line)
+						testassert.NotContains(t, line, "flow.", "untranslated label: %q", line)
 					}
 				}
 			}
@@ -286,111 +225,45 @@ func TestFlowWidthsAndLocales(t *testing.T) {
 	}
 }
 
-func TestFlowScopeTabsAndScaleKeys(t *testing.T) {
+func TestFlowScopeTabs(t *testing.T) {
 	_, panel := openPanel(t)
-	agent := panel.session.Config.KanbanAgents["large"]
+	agent := panel.session.Config.KanbanAgents["hard"]
 	dir := t.TempDir()
 	path := filepath.Join(dir, config.OverlayFilename)
 	raw := map[string]any{
 		"models": map[string]any{
 			"kanban": map[string]any{
 				agent: map[string]any{
-					"large_model": "project-flow-model",
+					"hard_model": "project-flow-model",
 				},
 			},
 		},
 	}
-	if err := panel.session.AttachOverlay(config.ModeGlobal, config.OverlayLocation{ProjectRoot: dir, Path: path}, raw); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, panel.session.AttachOverlay(config.OverlayLocation{ProjectRoot: dir, Path: path}, raw))
 	panel.dispatch(sectionFlow)
 
 	text := flowReportText(panel)
-	if strings.Contains(text, "project-flow-model") {
-		t.Fatalf("global chart leaked project model: %s", text)
-	}
-	plain := ansi.Strip(panelView(panel))
-	if !strings.Contains(plain, uiText("tui.tab_global")) || !strings.Contains(plain, uiText("tui.tab_project")) {
-		t.Fatalf("flow missing Global/Project tabs:\n%s", plain)
-	}
-	if !strings.Contains(plain, uiText("tui.flow_scale_scroll_esc")) || !strings.Contains(plain, uiText("tui.switch_scope_tabs")) {
-		t.Fatalf("flow status bar missing keys:\n%s", plain)
-	}
-	if !flowHintHasBlankLine(panel, uiText("tui.flow_scale_scroll_esc")) {
-		t.Fatal("need a blank line between the chart and the status bar")
-	}
+	testassert.NotContains(t, text, "project-flow-model", "global chart leaked project model: %s", text)
+	plain := panelText(panel)
+	testassert.False(t, !strings.Contains(plain, uiText("tui.tab_global")) || !strings.Contains(plain, uiText("tui.tab_project")), "flow missing Global/Project tabs:\n%s", plain)
+	testassert.False(t, !strings.Contains(plain, uiText("tui.scroll_esc_back")) || !strings.Contains(plain, uiText("tui.switch_scope_tabs")), "flow status bar missing keys:\n%s", plain)
+	testassert.True(t, flowHintHasBlankLine(panel, uiText("tui.scroll_esc_back")), "need a blank line between the chart and the status bar")
 
-	drivePanel(panel, keyMsg("tab"))
-	if panel.session.Target != config.TargetOverlay {
-		t.Fatalf("tab target=%s", panel.session.Target)
-	}
-	if panel.flowScale != "large" || panel.report == nil {
-		t.Fatalf("tab must keep the flowchart open, scale=%q report=%v", panel.flowScale, panel.report != nil)
-	}
-	text = flowReportText(panel)
-	if !strings.Contains(text, "project-flow-model") {
-		t.Fatalf("project chart missing overlay model: %s", text)
-	}
+	driveKeys(panel, "tab")
+	testassert.Eq(t, panel.session.Target, config.TargetOverlay, "tab target")
+	testassert.True(t, panel.viewingFlow(), "tab must keep the flowchart open")
+	testassert.Contains(t, flowReportText(panel), "project-flow-model", "project chart missing overlay model")
 
-	drivePanel(panel, keyMsg("right"))
-	if panel.flowScale != "small" {
-		t.Fatalf("right scale=%q", panel.flowScale)
-	}
-	drivePanel(panel, keyMsg("left"))
-	if panel.flowScale != "large" {
-		t.Fatalf("left scale=%q", panel.flowScale)
-	}
-
-	drivePanel(panel, keyMsg("shift-tab"))
-	if panel.session.Target != config.TargetScope {
-		t.Fatalf("shift-tab target=%s", panel.session.Target)
-	}
-	if panel.flowScale != "large" {
-		t.Fatalf("shift-tab changed scale to %s", panel.flowScale)
-	}
-	text = flowReportText(panel)
-	if strings.Contains(text, "project-flow-model") {
-		t.Fatalf("global chart kept project model: %s", text)
-	}
+	driveKeys(panel, "shift-tab")
+	testassert.Eq(t, panel.session.Target, config.TargetScope, "shift-tab target")
+	testassert.NotContains(t, flowReportText(panel), "project-flow-model", "global chart kept project model")
 
 	panel.view()
-	if len(panel.tabHits) < 2 {
-		t.Fatalf("tabHits=%d", len(panel.tabHits))
-	}
+	testassert.True(t, len(panel.tabHits) >= 2, "tabHits=%d", len(panel.tabHits))
 	hit := panel.tabHits[1]
-	x := panel.headerX + (hit.x0+hit.x1)/2
-	y := panel.headerY + panel.tabLabelRow
-	pumpPanel(panel, panel.HandleMouse(x, y, mouseBtn1Clicked))
-	if panel.session.Target != config.TargetOverlay {
-		t.Fatalf("click target=%s", panel.session.Target)
-	}
-	if panel.report == nil || panel.flowScale != "large" {
-		t.Fatal("clicking a scope tab closed the flowchart")
-	}
-}
-
-func TestFlowHintOmitsScopeWhenSingleTab(t *testing.T) {
-	_, panel := openPanel(t)
-	attachTempOverlay(t, panel.session, config.ModeProject)
-	panel.dispatch(sectionFlow)
-	plain := ansi.Strip(panelView(panel))
-	if strings.Contains(plain, " · "+uiText("tui.switch_scope_tabs")) || strings.Contains(plain, uiText("tui.tab_global")) {
-		t.Fatalf("single-tab flow listed Global/Project keys:\n%s", plain)
-	}
-	if !strings.Contains(plain, uiText("tui.flow_scale_scroll_esc")) {
-		t.Fatalf("missing scale keys:\n%s", plain)
-	}
-	if !flowHintHasBlankLine(panel, uiText("tui.flow_scale_scroll_esc")) {
-		t.Fatal("need a blank line between the chart and the status bar")
-	}
-	drivePanel(panel, keyMsg("tab"))
-	if panel.flowScale != "large" {
-		t.Fatalf("tab changed scale to %s", panel.flowScale)
-	}
-	drivePanel(panel, keyMsg("right"))
-	if panel.flowScale != "small" {
-		t.Fatalf("right scale=%s", panel.flowScale)
-	}
+	pumpPanel(panel, panel.HandleMouse(panel.headerX+(hit.x0+hit.x1)/2, panel.headerY+panel.tabLabelRow, mouseBtn1Clicked))
+	testassert.Eq(t, panel.session.Target, config.TargetOverlay, "click target")
+	testassert.True(t, panel.viewingFlow(), "clicking a scope tab closed the flowchart")
 }
 
 func flowHintHasBlankLine(panel *optionsPanel, hint string) bool {
@@ -411,4 +284,412 @@ func flowReportText(panel *optionsPanel) string {
 		text += line.Text + "\n"
 	}
 	return text
+}
+
+func TestFlowCombinedReviewIsOneNode(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ReviewMode["large"] = config.ReviewModeCombined
+	cfg.ReviewStages["large"] = map[string]string{"PMQA": "required", "Security": "required"}
+	text := newFlowText()
+	joined := strings.Join(renderFlowChart(flow.BuildChart(cfg, "large"), 120, text), "\n")
+	testassert.False(t, !strings.Contains(joined, flow.CombinedRole) || strings.Count(joined, "◀") != 1 || strings.Contains(joined, text.securityFix), "combined chart:\n%s", joined)
+	previous := -1
+	for _, label := range []string{text.plan, text.execute, flow.CombinedRole, text.integrate, text.done} {
+		index := strings.Index(joined, label)
+		testassert.False(t, index <= previous, "main path out of order at %q:\n%s", label, joined)
+		previous = index
+	}
+}
+
+func TestDoctorSyncPreservesPendingSettings(t *testing.T) {
+	app, panel := openPanel(t)
+	panel.dirty = true
+	panel.session.Config.Language = "en"
+	panel.session.Config.Models.ReviewRoles["PMQA"]["model"] = "pending-model"
+	before := config.DefaultConfig()
+	after := config.DefaultConfig()
+	after.WelcomeComplete = true
+	for _, scale := range config.TaskScales {
+		after.Reviewers[scale]["Security"] = "claude"
+	}
+	after.Models.ReviewRoles["Security"]["model"] = "opus"
+	_ = app
+	panel.finishDoctor(doctorResult{before: before, after: after})
+	got := panel.session.Config
+	testassert.False(t, got.Language != "en" || got.Models.ReviewRoles["PMQA"]["model"] != "pending-model", "doctor discarded pending edits")
+	testassert.False(t, got.Reviewers["large"]["Security"] != "claude" || got.Models.ReviewRoles["Security"]["model"] != "opus" || !got.WelcomeComplete, "settings still contain stale values after repair")
+}
+
+func TestDoctorInstallDecision(t *testing.T) {
+	for _, action := range []string{"default", "escape", "confirm", "available", "offpath"} {
+		t.Run(action, func(t *testing.T) {
+
+			home := testkit.IsolatedHome(t)
+			installtest.IsolateAgentConfigEnv(t)
+			t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
+			t.Setenv("PATH", t.TempDir())
+			app, panel := openPanel(t)
+			tools := menu.TerminalTools{}
+			switch action {
+			case "available":
+				tools.Tmux.Path = "tmux"
+			case "offpath":
+
+				tools.Herdr.OffPath = filepath.Join(home, ".local", "bin", "herdr")
+			}
+			pumpPanel(panel, app.applyWork(terminalToolsResult{tools: tools}))
+			if action == "available" || action == "offpath" {
+				testassert.False(t, app.pendingWork == nil || app.pendingShell != nil, "usable tools should proceed without installation")
+				return
+			}
+			testassert.False(t, panel.current != sectionDoctor || panel.installHerdr || app.pendingShell != nil, "must wait for explicit installation confirmation")
+			switch action {
+			case "escape":
+				drivePanel(panel, keyMsg("esc"))
+			case "confirm":
+				drivePanel(panel, keyMsg("y"))
+			default:
+				drivePanel(panel, keyMsg("n"))
+			}
+			if action == "confirm" {
+				testassert.False(t, app.pendingShell == nil || app.pendingWork != nil, "installation must finish before further checks")
+				run := app.pendingShell
+				app.pendingShell = nil
+				run()
+			} else if app.pendingShell != nil {
+				t.Fatal("skipping installation must not execute the installer")
+			}
+			testassert.NotNil(t, app.pendingWork, "doctor must continue after the installation decision")
+			wait := app.pendingCmd
+			app.pendingCmd = nil
+			app.applyWork(app.pendingWork())
+			drainCheck(t, app, wait)
+			testassert.False(t, panel.report == nil || panel.current != "", "doctor must show its report")
+			if action == "confirm" {
+				failed := false
+				for _, line := range panel.report.lines {
+					if line.Level == menu.LevelWarning && strings.Contains(line.Text, "herdr") {
+						failed = true
+					}
+				}
+				testassert.True(t, failed, "installation failure must be retained in the report")
+			}
+			drivePanel(panel, keyMsg("enter"))
+			testassert.False(t, !panel.hasForm() || panel.report != nil || app.Options == nil, "must return to settings after the report")
+		})
+	}
+}
+
+type fakeDoctor struct {
+	first, then []menu.ReportLine
+	release     chan struct{}
+	returned    chan struct{}
+}
+
+func stubDoctor(t *testing.T, first, then []menu.ReportLine) *fakeDoctor {
+	t.Helper()
+	fake := &fakeDoctor{first: first, then: then, release: make(chan struct{}), returned: make(chan struct{})}
+	old := doctorReport
+	doctorReport = func(_ menu.TerminalTools, show func(menu.ReportLine)) bool {
+		defer close(fake.returned)
+		for _, line := range fake.first {
+			show(line)
+		}
+		<-fake.release
+		for _, line := range fake.then {
+			show(line)
+		}
+		return true
+	}
+	t.Cleanup(func() { doctorReport = old })
+	return fake
+}
+
+func startCheck(t *testing.T, app *App, panel *optionsPanel) chan any {
+	t.Helper()
+	tools := menu.TerminalTools{}
+	tools.Tmux.Path = "tmux"
+	pumpPanel(panel, app.applyWork(terminalToolsResult{tools: tools}))
+	testassert.False(t, app.pendingWork == nil || app.pendingCmd == nil, "the check did not start")
+	work := app.pendingWork
+	app.pendingWork = nil
+	result := make(chan any, 1)
+	go func() { result <- work() }()
+	return result
+}
+
+func nextBatch(t *testing.T, app *App, cmd teaCmd) teaCmd {
+	t.Helper()
+	msg, ok := runCmd(cmd)
+	testassert.True(t, ok, "no doctor lines arrived")
+	work, isWork := msg.(workMsg)
+	testassert.True(t, isWork, "unexpected message %T", msg)
+	return app.applyWork(work.payload)
+}
+
+func reportTexts(panel *optionsPanel) []string {
+	var texts []string
+	for _, line := range panel.report.lines {
+		texts = append(texts, line.Text)
+	}
+	return texts
+}
+
+func drainCheck(t *testing.T, app *App, wait teaCmd) {
+	t.Helper()
+	for i := 0; wait != nil; i++ {
+		testassert.False(t, i > 1000, "the check never ended")
+		wait = nextBatch(t, app, wait)
+	}
+}
+
+func TestEnvironmentCheckShowsDoctorLinesWhileItRuns(t *testing.T) {
+	app, panel := openPanel(t)
+	fake := stubDoctor(t, []menu.ReportLine{{Level: menu.LevelOK, Text: "worker running"}}, []menu.ReportLine{{Level: menu.LevelOK, Text: "Claude  2.1"}})
+	applied := false
+	oldApply := applyDoctorConfig
+	applyDoctorConfig = func(*menu.Session, *config.Config, *config.Config, bool) error { applied = true; return nil }
+	t.Cleanup(func() { applyDoctorConfig = oldApply })
+	result := startCheck(t, app, panel)
+	testassert.False(t, panel.report == nil || panel.report.title != config.Text("tui.environment_check"), "the report did not open when the check started")
+	wait := app.pendingCmd
+	app.pendingCmd = nil
+	wait = nextBatch(t, app, wait)
+	testassert.True(t, slices.Contains(reportTexts(panel), "worker running"), "the first doctor line is missing while doctor runs: %v", reportTexts(panel))
+	select {
+	case <-fake.returned:
+		t.Fatal("doctor ended before the test released it")
+	default:
+	}
+	pumpPanel(panel, panel.Update(keyMsg("esc")))
+	testassert.NotNil(t, panel.report, "the running check report closed")
+	close(fake.release)
+	testassert.Nil(t, app.applyWork(<-result), "the background work answered for the feed")
+	testassert.NotNil(t, panel.doctorFeed, "the check ended before its last lines arrived")
+	drainCheck(t, app, wait)
+	testassert.False(t, panel.doctorFeed != nil || panel.status != "", "the check still runs after its last batch")
+	testassert.DeepEq(t, reportTexts(panel), []string{"worker running", "Claude  2.1"}, "report lines")
+	testassert.True(t, applied, "the repaired configuration was not applied")
+}
+
+func TestEnvironmentCheckKeepsABatchTakenBeforeTheEnd(t *testing.T) {
+	app, panel := openPanel(t)
+	fake := stubDoctor(t, []menu.ReportLine{{Level: menu.LevelOK, Text: "first"}}, []menu.ReportLine{{Level: menu.LevelOK, Text: "last"}})
+	result := startCheck(t, app, panel)
+	wait := app.pendingCmd
+	app.pendingCmd = nil
+	taken, ok := runCmd(wait)
+	testassert.True(t, ok, "no first batch")
+	close(fake.release)
+	app.applyWork(<-result)
+
+	wait = app.applyWork(taken.(workMsg).payload)
+	drainCheck(t, app, wait)
+	testassert.DeepEq(t, reportTexts(panel), []string{"first", "last"}, "report lines")
+	testassert.Nil(t, panel.doctorFeed, "the check did not end")
+}
+
+func TestEnvironmentCheckReportsTheRepairError(t *testing.T) {
+	app, panel := openPanel(t)
+	fake := stubDoctor(t, []menu.ReportLine{{Level: menu.LevelOK, Text: "worker running"}}, nil)
+	oldApply := applyDoctorConfig
+	applyDoctorConfig = func(*menu.Session, *config.Config, *config.Config, bool) error { return errors.New("repair failed") }
+	t.Cleanup(func() { applyDoctorConfig = oldApply })
+	result := startCheck(t, app, panel)
+	wait := app.pendingCmd
+	app.pendingCmd = nil
+	close(fake.release)
+	app.applyWork(<-result)
+	drainCheck(t, app, wait)
+	last := panel.report.lines[len(panel.report.lines)-1]
+	testassert.False(t, last.Level != menu.LevelWarning || last.Text != "repair failed", "last line %+v", last)
+}
+
+func TestEnvironmentCheckKeepsTheHerdrOutputFirst(t *testing.T) {
+	app, panel := openPanel(t)
+	fake := stubDoctor(t, nil, []menu.ReportLine{{Level: menu.LevelOK, Text: "doctor line"}})
+	panel.doctorLines = []menu.ReportLine{{Level: menu.LevelInfo, Text: "herdr installed"}}
+	panel.startDoctor(func() menu.TerminalTools { return menu.TerminalTools{} })
+	work, wait := app.pendingWork, app.pendingCmd
+	app.pendingWork, app.pendingCmd = nil, nil
+	close(fake.release)
+	app.applyWork(work())
+	drainCheck(t, app, wait)
+	testassert.DeepEq(t, reportTexts(panel), []string{"herdr installed", "doctor line"}, "report lines")
+}
+
+func renderReport(panel *optionsPanel) {
+	panel.content(themePalette(panel.app.Theme), 60, 8)
+}
+
+func TestEnvironmentCheckReportFollowsItsNewestLines(t *testing.T) {
+	app, panel := openPanel(t)
+	many := func(text string) []menu.ReportLine {
+		lines := make([]menu.ReportLine, 30)
+		for i := range lines {
+			lines[i] = menu.ReportLine{Level: menu.LevelInfo, Text: text}
+		}
+		return lines
+	}
+	fake := stubDoctor(t, many("early"), many("late"))
+	result := startCheck(t, app, panel)
+	wait := app.pendingCmd
+	app.pendingCmd = nil
+	wait = nextBatch(t, app, wait)
+	renderReport(panel)
+	testassert.True(t, panel.report.view.AtBottom(), "the report does not show its newest lines")
+	close(fake.release)
+	app.applyWork(<-result)
+	drainCheck(t, app, wait)
+	renderReport(panel)
+	testassert.True(t, panel.report.view.AtBottom(), "the lines of the last batch are below the window")
+	panel.Update(keyMsg("up"))
+	panel.appendReport(many("more"))
+	renderReport(panel)
+	testassert.False(t, panel.report.view.AtBottom(), "the report jumped to the end after the reader scrolled up")
+	panel.report.view.GotoBottom()
+	panel.report.keepFollowing()
+	panel.appendReport(many("again"))
+	renderReport(panel)
+	testassert.True(t, panel.report.view.AtBottom(), "the report did not follow again at its end")
+}
+
+func TestEnvironmentCheckEndsAfterThePanelClosed(t *testing.T) {
+	app, panel := openPanel(t)
+	many := make([]menu.ReportLine, 500)
+	for i := range many {
+		many[i] = menu.ReportLine{Level: menu.LevelInfo, Text: "line"}
+	}
+	fake := stubDoctor(t, nil, many)
+	result := startCheck(t, app, panel)
+	wait := app.pendingCmd
+	app.pendingCmd = nil
+	app.Options = nil
+	close(fake.release)
+	select {
+	case <-fake.returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("doctor blocked after the panel closed")
+	}
+	testassert.Nil(t, app.applyWork(<-result), "a closed panel took the result")
+	msg, ok := runCmd(wait)
+	testassert.False(t, !ok || msg == nil, "the wait for doctor lines did not end")
+	testassert.Nil(t, app.applyWork(msg.(workMsg).payload), "a closed panel kept waiting for doctor lines")
+}
+
+func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
+	app, panel := openPanel(t)
+	app.Height = 80
+	pumpPanel(panel, panel.openSection(sectionExecution))
+	plain := panelText(panel)
+	launcher := strings.Index(plain, optionTitle(uiText("menu.launcher")))
+	timeouts := strings.Index(plain, optionTitle(uiText("tui.extended_launch_timeouts")))
+	testassert.False(t, launcher < 0 || timeouts < launcher, "launcher=%d timeouts=%d\n%s", launcher, timeouts, plain)
+	setFieldBool(t, panel, launchTimeoutsFocusKey(), true)
+	testassert.True(t, panel.session.Config.ExtendedLaunchTimeouts, "switch edit did not reach the session")
+	testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
+	saved, err := config.ValidateJSON([]byte(testkit.ReadFile(t, os.Getenv(config.EnvConfig))))
+	testassert.NoErr(t, err)
+	testassert.True(t, saved.ExtendedLaunchTimeouts, "saved extended")
+}
+
+func TestExtendedLaunchTimeoutsChineseTitle(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	config.ApplyLanguageArgument([]string{"--lang", "cn"})
+	testassert.Eq(t, uiText("tui.extended_launch_timeouts"), "延长启动超时", "cn title")
+}
+
+func TestExtendedLaunchTimeoutsSeparatedByBlankLines(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	config.ApplyLanguageArgument([]string{"--lang", "cn"})
+	testassert.Eq(t, uiText("tui.extended_launch_timeouts_tip"), "延长启动超时为 120s", "cn tip")
+	app, panel := openPanel(t)
+	app.Height = 80
+	pumpPanel(panel, panel.openSection(sectionExecution))
+	lines := strings.Split(panelText(panel), "\n")
+	title := optionTitle(uiText("tui.extended_launch_timeouts"))
+	blank := func(line string) bool {
+		return strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃")) == ""
+	}
+	for i, line := range lines {
+		if !strings.Contains(line, title) {
+			continue
+		}
+		testassert.False(t, i == 0 || i+1 >= len(lines) || !blank(lines[i-1]) || !blank(lines[i+1]), "switch not separated by blank lines:\n%s", strings.Join(lines, "\n"))
+		return
+	}
+	t.Fatalf("switch missing:\n%s", strings.Join(lines, "\n"))
+}
+
+func TestWorkflowPageHasOnlyBranchModeAndIssueResult(t *testing.T) {
+	useInterfaceLanguage(t, "cn")
+	_, panel := openPanel(t)
+	var labels []string
+	for _, option := range menuOptionRows(panel) {
+		labels = append(labels, option.title)
+	}
+	joined := strings.Join(labels, "\n")
+	testassert.False(t, !strings.Contains(joined, "流程设置") || strings.Contains(joined, "规则模块"), "root menu entries:\n%s", joined)
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
+	testassert.False(t, panel.current != sectionWorkflow || len(panel.focusableIndices()) != 2 || len(panel.rows) != 2, "workflow page: section %q, %d focusable of %d rows", panel.current, len(panel.focusableIndices()), len(panel.rows))
+	testassert.False(t, fieldIndex(panel, gitBranchModeFocusKey) != 0 || fieldIndex(panel, issueResultFocusKey) != 1, "workflow page fields mismatch")
+	testassert.False(t, rowByKey(panel, gitBranchModeFocusKey) == nil || rowByKey(panel, issueResultFocusKey) == nil, "workflow page lacks the branch mode or the issue result field")
+}
+
+func TestWorkflowPageRestoreControlOnTheProjectTab(t *testing.T) {
+	_, panel := openPanel(t)
+	attachProjectTab(t, panel.session)
+	testassert.NoErr(t, panel.session.SetGitBranchMode(config.GitBranchModeMainOnly))
+	pumpPanel(panel, panel.openSection(sectionWorkflow))
+	testassert.False(t, !hasRestoreRow(panel) || len(panel.focusableIndices()) != 3 || fieldIndex(panel, gitBranchModeFocusKey) != 0 || fieldIndex(panel, issueResultFocusKey) != 1, "project workflow page: restore %v, %d focusable", hasRestoreRow(panel), len(panel.focusableIndices()))
+}
+
+func TestWorkflowPageSavesIssueResultOnDone(t *testing.T) {
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	_, panel := openPanel(t)
+	for _, mode := range []string{config.IssueResultAsk, config.IssueResultOff, config.IssueResultAuto} {
+		pumpPanel(panel, panel.openSection(sectionWorkflow))
+		setFieldValue(t, panel, issueResultFocusKey, mode)
+		pumpPanel(panel, panel.finishSection())
+		testassert.Eq(t, mustLoadConfig(t, false).Issue.ResultOnDone, mode, "saved issue.result_on_done")
+	}
+}
+
+func TestWorkflowPageHasNoInstallRulesFields(t *testing.T) {
+	_, panel := openPanel(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	check := func(scope string) {
+		for _, r := range panel.rows {
+			key := r.key
+			testassert.False(t, key == "install_rules" || key == "install_rules:codex" || key == "install_rules:claude", "%s workflow page exposes install_rules field %q", scope, key)
+		}
+	}
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
+	check("scope")
+	attachProjectTab(t, panel.session)
+	pumpPanel(panel, panel.openSection(sectionWorkflow))
+	check("project")
+}
+
+func TestWorkflowPageSavesGitBranchModeToScope(t *testing.T) {
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	_, panel := openPanel(t)
+	for _, mode := range []string{config.GitBranchModeMainOnly, config.GitBranchModeMainDevelop} {
+		pumpPanel(panel, panel.openSection(sectionWorkflow))
+		setFieldValue(t, panel, gitBranchModeFocusKey, mode)
+		pumpPanel(panel, panel.finishSection())
+		testassert.Eq(t, mustLoadScope(t, false).Git.BranchMode, mode, "saved git.branch_mode")
+	}
+}
+
+func TestWorkflowPageSavesGitBranchModeToProjectOverlay(t *testing.T) {
+	_, panel := openPanel(t)
+	_, path := attachProjectTab(t, panel.session)
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
+	setFieldValue(t, panel, gitBranchModeFocusKey, config.GitBranchModeMainOnly)
+	testassert.NoErr(t, panel.persistNow())
+	raw := mustReadOverlay(t, path)
+	git, _ := raw["git"].(map[string]any)
+	testassert.False(t, git["branch_mode"] != config.GitBranchModeMainOnly || len(raw) != 1, "overlay %#v", raw)
+	testassert.Eq(t, mustLoadScope(t, true).Git.BranchMode, config.GitBranchModeMainDevelop, "project save wrote into the scope file")
 }

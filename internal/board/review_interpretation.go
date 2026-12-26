@@ -7,23 +7,20 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/reviewfindings"
 )
 
-// FindingsSchemaReceiver keeps report formatting separate from execution facts.
-// Older runs retain their original validation and closure representation.
 const FindingsSchemaReceiver = 2
 
 var errInterpretationPending = errors.New("review interpretation pending")
 
-// ReviewReportQuote binds an interpretation to exact, one-based report lines.
 type ReviewReportQuote struct {
 	StartLine int    `json:"start_line"`
 	EndLine   int    `json:"end_line"`
 	Quote     string `json:"quote"`
 }
 
-// ReviewInterpretation is an accountable reading of the complete report, not
-// a proof that natural-language findings were exhaustively identified.
 type ReviewInterpretation struct {
 	RunID      string                  `json:"run_id"`
 	ReportHash string                  `json:"report_hash"`
@@ -78,8 +75,6 @@ func validateInterpretation(m ReviewInterpretation, run ReviewRun, report []byte
 	return nil
 }
 
-// readInterpretation verifies all copies, including orphaned card copies when
-// the control record is absent. Missing evidence must not become a new mapping.
 func readInterpretation(tx *Transaction, run ReviewRun, report []byte) (ReviewInterpretation, bool, error) {
 	var m ReviewInterpretation
 	exists, err := readReviewJSON(tx, interpretationName(run.RunID), &m)
@@ -113,29 +108,11 @@ func readInterpretation(tx *Transaction, run ReviewRun, report []byte) (ReviewIn
 	return m, exists, nil
 }
 
-func receiverFindings(tx *Transaction, run ReviewRun, report []byte) (ReviewFindings, error) {
-	m, exists, err := readInterpretation(tx, run, report)
-	if err != nil {
-		return ReviewFindings{}, err
-	}
-	if exists {
-		return m.Findings, nil
-	}
-	f, err := ParseReviewFindings(report)
-	if err != nil {
-		return f, fmt.Errorf("%w: %w", errInterpretationPending, reviewError("report needs review interpret: "+err.Error()))
-	}
-	return f, nil
-}
-
-// InterpretReview publishes one immutable interpretation atomically to every
-// member. It never changes the original run, report, manifest, or execution exit.
-func InterpretReview(root string, m ReviewInterpretation) error {
-	run, err := ReadReviewRun(root, m.RunID)
-	if err != nil {
+func (tx *Tx) InterpretReviewFull(m ReviewInterpretation) error {
+	if _, err := tx.ReadReviewRun(m.RunID); err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		run, err := reviewRunForConsumption(tx, m.RunID)
 		if err != nil {
 			return err
@@ -154,21 +131,31 @@ func InterpretReview(root string, m ReviewInterpretation) error {
 		if err != nil {
 			return err
 		}
+		facts, _, _ := reportFindingsFacts(report)
+		facts.interp = exists
 		if exists {
+
 			m.RecordedAt = old.RecordedAt
-			if !reflect.DeepEqual(old, m) {
+			st := projectReviewFindings(run, facts)
+			if _, ok := stepFindings(st, reviewfindings.Interpret{Valid: true, Same: reflect.DeepEqual(old, m), Lineage: true}); !ok {
 				return reviewError("immutable interpretation conflict")
 			}
-			return validateFindingLineage(tx, run, m.Findings)
+			lineage := validateFindingLineage(tx, run, m.Findings)
+			if _, ok := stepFindings(st, reviewfindings.Interpret{Valid: true, Same: true, Lineage: lineage == nil}); !ok {
+				return firstError(lineage, reviewError("interpretation replay refused"))
+			}
+			return nil
 		}
 		if _, err = reviewRunForMutation(tx, m.RunID); err != nil {
 			return err
 		}
-		if _, err = ParseReviewFindings(report); err == nil {
+		st := projectReviewFindings(run, facts)
+		if !reviewfindings.InterpWritable(st, findingsParams) {
 			return reviewError("structured findings already available; interpretation cannot replace them")
 		}
-		if err = validateFindingLineage(tx, run, m.Findings); err != nil {
-			return err
+		lineage := validateFindingLineage(tx, run, m.Findings)
+		if _, ok := stepFindings(st, reviewfindings.Interpret{Valid: true, Same: true, Lineage: lineage == nil}); !ok {
+			return firstError(lineage, reviewError("interpretation refused"))
 		}
 		m.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		targets, err := reviewCopyTargets(tx, run.TaskIDs)
@@ -184,23 +171,21 @@ func InterpretReview(root string, m ReviewInterpretation) error {
 	})
 }
 
-// ReviewNeedsInterpretation reports a normal pending state, while archive damage
-// remains an error. Callers can show an actionable receipt after publication.
-func ReviewNeedsInterpretation(root, runID string) (pending bool, err error) {
-	run, err := ReadReviewRun(root, runID)
+func (r *ReadTx) ReviewNeedsInterpretation(runID string) (bool, error) {
+	run, err := r.ReadReviewRun(runID)
 	if err != nil || run.FindingsSchema != FindingsSchemaReceiver || run.ExecutionStatus != "ok" {
 		return false, err
 	}
-	err = WithTransaction(root, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
-		if err := verifyPublishedReview(tx, run); err != nil {
-			return err
-		}
-		_, err := runFindings(tx, run)
-		if errors.Is(err, errInterpretationPending) {
-			pending = true
-			return nil
-		}
-		return err
-	})
-	return
+	return reviewNeedsInterpretation(r.boardReadTx(), run)
+}
+
+func reviewNeedsInterpretation(tx *Transaction, run ReviewRun) (bool, error) {
+	if err := verifyPublishedReview(tx, run); err != nil {
+		return false, err
+	}
+	v, err := loadReviewFindings(tx, run)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", run.RunID, err)
+	}
+	return reviewfindings.Pending(v.state, findingsParams), nil
 }

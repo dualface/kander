@@ -1,0 +1,22 @@
+{
+  "whatsnew.diff_groups": "Task groups and orchestrate are retired; use automatic handoff for multi-card sequences.",
+  "whatsnew.diff_rules": "Agent global configs are no longer edited. Rules live in each repo's AGENTS.md (commit them).",
+  "whatsnew.diff_server": "Boards are stored by the background server. Existing kanban/ folders stay on disk but are no longer updated.",
+  "whatsnew.diff_title": "Changes from 1.x",
+  "whatsnew.dismiss_failed": "Failed to save preference: {{.V0}}",
+  "whatsnew.docs_link": "Details: https://github.com/dualface/kander/blob/main/docs/whats-new-2.0.md",
+  "whatsnew.help_entry": "What's new in 2.0",
+  "whatsnew.intro": "Kander 2.0 moves boards to a background server, adding cross-project views, multi-host runs, and automatic handoff.",
+  "whatsnew.item_handoff_desc": "Chain cards with dependencies or handoff links; once authorized, Kander starts them in order.",
+  "whatsnew.item_handoff_label": "Automatic handoff",
+  "whatsnew.item_multi_host_desc": "Share one server across machines and pick which host runs each task.",
+  "whatsnew.item_multi_host_label": "Multi-host runs",
+  "whatsnew.item_overview_desc": "Press p to see active tasks across all projects and Enter to switch.",
+  "whatsnew.item_overview_label": "Cross-project view",
+  "whatsnew.item_token_desc": "Route models by task difficulty, and use combined or self-review modes to lower token usage.",
+  "whatsnew.item_token_label": "Routing & reviews",
+  "whatsnew.item_web_desc": "Run kander web to open the board, task details, and settings in your browser.",
+  "whatsnew.item_web_label": "Web UI",
+  "whatsnew.keys_hint": "Enter/Esc close · x don't show again · ↑↓ scroll",
+  "whatsnew.title": "What's new in Kander 2.0"
+}

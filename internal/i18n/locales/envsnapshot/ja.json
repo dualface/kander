@@ -1,0 +1,18 @@
+{
+  "envsnapshot.note_recorded": "対話環境のスナップショット（{{.V0}} が記録）",
+  "envsnapshot.record_failed": "対話環境のスナップショットを記録できませんでした: {{.V0}}",
+  "envsnapshot.too_open": "{{.V0}} には端末環境の資格情報が含まれ、他のユーザーが読み取れます（モード {{.V1}}）。端末で kander doctor を実行すると 0600 で書き直されます。削除してもかまいません",
+  "envsnapshot.cwd_not_home": "対話スナップショットは {{.V0}} がホーム ディレクトリの外で記録しました。そこで有効なプロジェクト環境（venv、conda、direnv）は、worker がスナップショットに戻ったときすべてのプロジェクトに及びます。ホーム ディレクトリで kander doctor を実行すると記録し直します",
+  "envsnapshot.diff_skipped_not_running": "環境の比較を省略しました: worker が実行されていません",
+  "envsnapshot.diff_skipped_no_names": "環境の比較を省略しました: worker は変数名を記録していません（古い worker）",
+  "envsnapshot.diff_consistent": "環境の比較: この端末と worker の環境は一致しています",
+  "envsnapshot.diff_heading": "環境の比較: この端末と worker の環境が異なります（変数名と PATH 項目のみ）",
+  "envsnapshot.diff_terminal_only": "この端末のみ: {{.V0}}",
+  "envsnapshot.diff_worker_only": "worker のみ: {{.V0}}",
+  "envsnapshot.diff_values": "値が異なる: {{.V0}}",
+  "envsnapshot.diff_path_terminal_only": "この端末の PATH のみの項目: {{.V0}}",
+  "envsnapshot.diff_path_worker_only": "worker の PATH のみの項目: {{.V0}}",
+  "envsnapshot.diff_path_service": "worker がスキャンとサービス環境から追加した PATH 項目（差異ではありません）: {{.V0}}",
+  "envsnapshot.diff_values_no_digest": "値は比較していません: worker はダイジェストを記録していません",
+  "envsnapshot.diff_values_other_key": "値は比較していません: クライアント ホームのダイジェスト キーがないか、worker が使ったキーではありません。worker を再起動すると現在のキーでダイジェストを記録します"
+}

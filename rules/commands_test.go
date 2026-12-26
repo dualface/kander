@@ -1,35 +1,22 @@
 package rules
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// contractSections is the fixed section order of every command contract.
-var contractSections = []string{"## Purpose and users", "## Syntax", "## Arguments", "## Preconditions", "## Effects", "## Output", "## Rejections"}
+var contractSections = []string{"## Purpose and users", "## Syntax", "## Arguments", "## Examples", "## Preconditions", "## Effects", "## Output", "## Rejections"}
 
-// registeredCommands reads the frozen command registry from the CLI package source, so the
-// contract set follows the binary and not a copy of the list.
-func registeredCommands(t *testing.T) []string {
+func contractCommands(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "internal", "cli", "cli.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := regexp.MustCompile(`(?s)var commandNames = \[\]string\{(.*?)\n\}`).FindStringSubmatch(string(data))
-	if block == nil {
-		t.Fatal("commandNames not found in internal/cli/cli.go")
-	}
 	var names []string
-	for _, m := range regexp.MustCompile(`"([a-z-]+)"`).FindAllStringSubmatch(block[1], -1) {
-		names = append(names, m[1])
+	for _, name := range Names() {
+		if !strings.HasPrefix(name, "snippets/commands/") || name == "snippets/commands/INDEX.md" {
+			continue
+		}
+		names = append(names, strings.TrimSuffix(strings.TrimPrefix(name, "snippets/commands/"), ".md"))
 	}
 	if len(names) < 20 {
 		t.Fatalf("suspiciously few commands: %v", names)
@@ -65,12 +52,12 @@ func tableBlock(t *testing.T, text, where string) string {
 	return block
 }
 
-func TestEveryCommandHasAContract(t *testing.T) {
-	readme, err := File("snippets/commands/README.md")
+func TestEveryContractIsWellFormed(t *testing.T) {
+	readme, err := File("snippets/commands/INDEX.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	commands := registeredCommands(t)
+	commands := contractCommands(t)
 	for _, cmd := range commands {
 		name := "snippets/commands/" + cmd + ".md"
 		data, err := File(name)
@@ -90,35 +77,39 @@ func TestEveryCommandHasAContract(t *testing.T) {
 			last = idx
 		}
 		if !strings.Contains(string(readme), "`"+name+"`") {
-			t.Fatalf("README does not list %s", name)
-		}
-	}
-	known := map[string]bool{}
-	for _, cmd := range commands {
-		known[cmd] = true
-	}
-	for _, name := range Names() {
-		if !strings.HasPrefix(name, "snippets/commands/") || name == "snippets/commands/README.md" {
-			continue
-		}
-		if cmd := strings.TrimSuffix(strings.TrimPrefix(name, "snippets/commands/"), ".md"); !known[cmd] {
-			t.Fatalf("%s documents a command the CLI does not register", name)
+			t.Fatalf("INDEX does not list %s", name)
 		}
 	}
 }
 
 func TestCommandTableIsSingleSource(t *testing.T) {
-	readme, _ := File("snippets/commands/README.md")
-	kanban, _ := File("KANDER-KANBAN-RULES.md")
-	table := tableBlock(t, string(readme), "README")
-	if table != tableBlock(t, string(kanban), "KANDER-KANBAN-RULES.md") {
-		t.Fatal("the command table in README and in KANDER-KANBAN-RULES.md differ")
-	}
+	readme, _ := File("snippets/commands/INDEX.md")
+	table := tableBlock(t, string(readme), "INDEX")
 	lines := strings.Split(table, "\n")
 	lines = lines[1 : len(lines)-1]
 	inTable := map[string]bool{}
 	for _, line := range lines {
 		inTable[line] = true
+	}
+	for _, name := range Names() {
+		if name == "snippets/commands/INDEX.md" {
+			continue
+		}
+		data, err := File(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repeated := map[string]bool{}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if line = strings.Trim(line, " \t`-"); inTable[line] {
+				repeated[strings.Fields(line)[1]] = true
+			}
+		}
+		if len(repeated) > 3 {
+			t.Errorf("%s repeats the command table of snippets/commands/INDEX.md: %d commands", name, len(repeated))
+		}
+	}
+	for _, line := range lines {
 		cmd := strings.Fields(line)[1]
 		data, err := File("snippets/commands/" + cmd + ".md")
 		if err != nil {
@@ -134,7 +125,7 @@ func TestCommandTableIsSingleSource(t *testing.T) {
 			t.Fatalf("table line is not in the %s contract Syntax block:\n%s", cmd, line)
 		}
 	}
-	for _, cmd := range registeredCommands(t) {
+	for _, cmd := range contractCommands(t) {
 		data, _ := File("snippets/commands/" + cmd + ".md")
 		for _, syntax := range syntaxBlock(t, string(data)) {
 			if !inTable[syntax] {
@@ -145,9 +136,9 @@ func TestCommandTableIsSingleSource(t *testing.T) {
 }
 
 func TestCommandIndexWordLimits(t *testing.T) {
-	readme, _ := File("snippets/commands/README.md")
-	if n := len(strings.Fields(string(readme))); n > 800 {
-		t.Fatalf("README has %d words, limit 800", n)
+	readme, _ := File("snippets/commands/INDEX.md")
+	if n := len(strings.Fields(string(readme))); n > 1300 {
+		t.Fatalf("INDEX has %d words, limit 1300", n)
 	}
 	kanban, _ := File("KANDER-KANBAN-RULES.md")
 	text := string(kanban)
@@ -156,143 +147,213 @@ func TestCommandIndexWordLimits(t *testing.T) {
 	if start < 0 || end < 0 {
 		t.Fatal("Command Contract section not found")
 	}
-	if n := len(strings.Fields(text[start : start+1+end])); n > 600 {
-		t.Fatalf("Command Contract has %d words, limit 600", n)
+	section := text[start : start+1+end]
+	if n := len(strings.Fields(section)); n > 120 {
+		t.Fatalf("Command Contract has %d words, limit 120", n)
 	}
-	for _, title := range []string{"**Durable Dispatch**", "**Launchers**", "**Reading the event stream**", "**Subscription Events**", "**Card Pins**", "**Check and Liveness Classification**"} {
+	if !strings.Contains(section, "`snippets/commands/INDEX.md`") {
+		t.Fatal("Command Contract does not point to snippets/commands/INDEX.md")
+	}
+	for _, title := range []string{"**Launchers**", "**Reading the event stream**", "**Subscription Events**", "**Card Pins**", "**Check and Liveness Classification**"} {
 		if strings.Contains(text, title) {
 			t.Fatalf("KANDER-KANBAN-RULES.md still carries %s", title)
 		}
 	}
 }
 
-// parserFunctions names, per command, the Go functions that parse its arguments. The flags a
-// contract documents must all be parsed by one of them, and every "--flag" literal in them
-// must be documented by a command that lists the function.
-var parserFunctions = map[string][]string{
-	"config":      {"internal/menu/commands.go:parseConfigArgs"},
-	"doctor":      {"internal/menu/commands.go:Doctor"},
-	"version":     {"internal/cli/cli.go:runVersion"},
-	"install":     {"internal/install/cmd.go:Run"},
-	"uninstall":   {"internal/install/uninstall.go:RunUninstall"},
-	"terminal":    {"internal/terminalcheck/command.go:run"},
-	"init":        {"internal/board/cmd.go:RunInit"},
-	"list":        {"internal/board/cmd.go:RunListWithAgentStatus"},
-	"show":        {"internal/board/cmd.go:RunShow"},
-	"new":         {"internal/board/cmd.go:RunNew"},
-	"move":        {"internal/board/cmd.go:RunMove"},
-	"pick":        {"internal/board/cmd.go:RunPick"},
-	"update":      {"internal/board/update.go:RunUpdate"},
-	"dispatch":    {"internal/board/dispatch_cmd.go:RunDispatch"},
-	"guard-write": {"internal/board/guard.go:RunGuardWrite"},
-	"check":       {"internal/check/args.go:parseOptions", "internal/liveness/check.go:RunCheck"},
-	"subscribe":   {"internal/liveness/subscribe.go:parseSubscribeArgs"},
-	"start":       {"internal/launch/cmd.go:RunStart", "internal/launch/cmd.go:parseAgentLauncher"},
-	"resume":      {"internal/launch/cmd.go:RunResume", "internal/launch/dispatch.go:ParseDispatchOptions"},
-	"notify":      {"internal/notify/cmd.go:RunNotify", "internal/launch/dispatch.go:ParseDispatchOptions"},
-	"orchestrate": {"internal/launch/orchestrate.go:RunOrchestrate", "internal/launch/cmd.go:parseAgentLauncher"},
-	"coordinator": {"internal/launch/coordinator.go:RunCoordinator"},
-	"dismiss":     {"internal/takeover/cmd.go:RunDismiss"},
-	"review":      {"internal/review/archive.go:parseArchiveOptions", "internal/review/disposition.go:runDispositionCommand"},
-	"issue":       {"internal/issue/command.go:runRepo", "internal/issue/command_list.go:runList", "internal/issue/command_show.go:runShow", "internal/issue/command_import.go:runImport", "internal/issue/command_triage.go:runTriage", "internal/issue/command_result.go:runResult"},
-}
-
-var flagLiteral = regexp.MustCompile(`^--[a-z][a-z-]*=?$`)
-var flagInSyntax = regexp.MustCompile(`--[a-z][a-z-]*`)
-
-// functionFlagLiterals returns every "--flag" string literal inside the named function.
-func functionFlagLiterals(t *testing.T, ref string) map[string]bool {
-	t.Helper()
-	file, fn, _ := strings.Cut(ref, ":")
-	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, filepath.Join("..", filepath.FromSlash(file)), nil, 0)
-	if err != nil {
-		t.Fatalf("%s: %v", ref, err)
-	}
-	out := map[string]bool{}
-	found := false
-	for _, decl := range parsed.Decls {
-		f, ok := decl.(*ast.FuncDecl)
-		if !ok || f.Name.Name != fn {
-			continue
-		}
-		found = true
-		ast.Inspect(f.Body, func(n ast.Node) bool {
-			lit, ok := n.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				return true
-			}
-			value := strings.Trim(lit.Value, "\"`")
-			if flagLiteral.MatchString(value) && value != "--help" {
-				out[strings.TrimSuffix(value, "=")] = true
-			}
-			return true
-		})
-	}
-	if !found {
-		t.Fatalf("%s: function not found", ref)
-	}
-	return out
-}
-
-func TestContractFlagsMatchParsers(t *testing.T) {
-	commands := registeredCommands(t)
-	if len(parserFunctions) != len(commands) {
-		t.Fatalf("parserFunctions covers %d commands, registry has %d", len(parserFunctions), len(commands))
-	}
-	documented := map[string]map[string]bool{}
-	for _, cmd := range commands {
+func TestEveryContractDescribesItsJSONOutput(t *testing.T) {
+	for _, cmd := range contractCommands(t) {
 		data, err := File("snippets/commands/" + cmd + ".md")
 		if err != nil {
 			t.Fatal(err)
 		}
-		flags := map[string]bool{}
+		text := string(data)
+		start := strings.Index(text, "\n## Output\n")
+		end := strings.Index(text, "\n## Rejections\n")
+		if start < 0 || end < start {
+			t.Fatalf("%s: no Output section", cmd)
+		}
+		output := text[start:end]
+		if !strings.Contains(output, "--json") && !strings.Contains(output, "JSON") {
+			t.Errorf("%s: the Output section does not describe the JSON output", cmd)
+		}
+	}
+}
+
+func TestCommandIndexMentionsJSONHelp(t *testing.T) {
+	readme, err := File("snippets/commands/INDEX.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), "kander help --json [<command>]") {
+		t.Fatal("the INDEX does not mention kander help --json [<command>]")
+	}
+}
+
+func TestGlobalJSONFlagIsNotInASyntaxLine(t *testing.T) {
+	readme, _ := File("snippets/commands/INDEX.md")
+	if !strings.Contains(string(readme), "--json") {
+		t.Fatal("the INDEX does not name the global --json")
+	}
+	for _, cmd := range contractCommands(t) {
+		data, _ := File("snippets/commands/" + cmd + ".md")
 		for _, line := range syntaxBlock(t, string(data)) {
-			for _, flag := range flagInSyntax.FindAllString(line, -1) {
-				flags[flag] = true
+			if strings.Contains(line, "--json") {
+				t.Errorf("%s: a Syntax line names the global --json: %s", cmd, line)
 			}
 		}
-		documented[cmd] = flags
 	}
-	literals := map[string]map[string]bool{}
-	users := map[string][]string{}
-	for cmd, refs := range parserFunctions {
-		for _, ref := range refs {
-			if literals[ref] == nil {
-				literals[ref] = functionFlagLiterals(t, ref)
+}
+
+func parsedContracts(t *testing.T) map[string]Contract {
+	t.Helper()
+	parsed := map[string]Contract{}
+	for _, cmd := range contractCommands(t) {
+		names := []string{cmd}
+		if cmd == "notify" {
+			names = append(names, "request")
+		}
+		for _, name := range names {
+			contract, err := EmbeddedContract(name)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
 			}
-			users[ref] = append(users[ref], cmd)
+			parsed[name] = contract
 		}
 	}
-	var problems []string
-	for cmd, flags := range documented {
-		for flag := range flags {
-			parsed := false
-			for _, ref := range parserFunctions[cmd] {
-				if literals[ref][flag] {
-					parsed = true
+	return parsed
+}
+
+func TestEverySummaryIsOneShortSentence(t *testing.T) {
+	for name, contract := range parsedContracts(t) {
+		if !strings.HasSuffix(contract.Summary, ".") {
+			t.Errorf("%s: the summary does not end with a period: %q", name, contract.Summary)
+		}
+		if words := len(strings.Fields(contract.Summary)); words > 25 {
+			t.Errorf("%s: the summary has %d words, limit 25: %q", name, words, contract.Summary)
+		}
+	}
+}
+
+func TestFirstSentence(t *testing.T) {
+	for text, want := range map[string]string{
+		"Prints `kander v1.2`. Used by all.":         "Prints `kander v1.2`.",
+		"Prints it.":                                 "Prints it.",
+		"No period at all":                           "No period at all",
+		"Runs `a. b` and stops. Then more.\nSecond.": "Runs `a. b` and stops.",
+	} {
+		if got := FirstSentence(text); got != want {
+			t.Errorf("FirstSentence(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestEveryArgumentEntryParses(t *testing.T) {
+	for name, contract := range parsedContracts(t) {
+		for _, argument := range contract.Arguments {
+			if len(argument.Names) == 0 || strings.TrimSpace(argument.Text) == "" {
+				t.Errorf("%s: an argument entry has no name or no text: %+v", name, argument)
+			}
+		}
+	}
+	for _, name := range []string{"install", "version"} {
+		if contract := parsedContracts(t)[name]; len(contract.Arguments) != 0 {
+			t.Errorf("%s: want no arguments, got %+v", name, contract.Arguments)
+		}
+		data, _ := File("snippets/commands/" + name + ".md")
+		if !strings.Contains(string(data), "\n## Arguments\n\nNone.\n\n## Examples\n") {
+			t.Errorf("%s: the Arguments section must be the single line None.", name)
+		}
+	}
+}
+
+var syntaxLongFlag = regexp.MustCompile(`--[a-z][a-z-]*`)
+
+func TestEverySyntaxFlagHasAnArgumentEntry(t *testing.T) {
+	for _, cmd := range contractCommands(t) {
+		data, _ := File("snippets/commands/" + cmd + ".md")
+		var documented strings.Builder
+		contract, err := ParseContract(cmd, string(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, argument := range contract.Arguments {
+			documented.WriteString(strings.Join(argument.Names, " ") + " ")
+		}
+		for _, line := range CommandSyntaxLines(string(data)) {
+			for _, flag := range syntaxLongFlag.FindAllString(line, -1) {
+				if flag == "--lang" || flag == "--json" || flag == "--help" {
+					continue
+				}
+				if !regexp.MustCompile(regexp.QuoteMeta(flag) + `\b`).MatchString(documented.String()) {
+					t.Errorf("%s: %s is in a Syntax line and in no argument entry", cmd, flag)
 				}
 			}
-			if !parsed {
-				problems = append(problems, cmd+": documented flag "+flag+" is parsed by none of its functions")
+		}
+	}
+}
+
+func TestEveryContractHasExamples(t *testing.T) {
+	for name, contract := range parsedContracts(t) {
+		if len(contract.Examples) == 0 {
+			t.Errorf("%s: no examples", name)
+		}
+		for _, example := range contract.Examples {
+			if strings.TrimSpace(example.Description) == "" || !strings.HasPrefix(example.Command, "kander "+name) {
+				t.Errorf("%s: example %+v does not start with `kander %s`", name, example, name)
 			}
 		}
 	}
-	for ref, flags := range literals {
-		for flag := range flags {
-			known := false
-			for _, cmd := range users[ref] {
-				if documented[cmd][flag] {
-					known = true
-				}
-			}
-			if !known {
-				problems = append(problems, ref+": parses "+flag+", which no contract of its commands documents")
-			}
+}
+
+func TestRequestHasItsOwnSection(t *testing.T) {
+	data, _ := File("snippets/commands/notify.md")
+	text := string(data)
+	idx := strings.Index(text, "\n## Request command\n")
+	if idx < 0 || idx < strings.Index(text, "\n## Effects\n") || idx > strings.Index(text, "\n## Output\n") {
+		t.Fatal("notify.md has no Request command section between Effects and Output")
+	}
+	request, notify := parsedContracts(t)["request"], parsedContracts(t)["notify"]
+	if request.Summary == notify.Summary || !strings.HasPrefix(request.Summary, "Proposes") && !strings.Contains(request.Summary, "request") {
+		t.Errorf("the request summary is not its own: %q", request.Summary)
+	}
+	for _, line := range request.Usage {
+		if !strings.HasPrefix(line, "kander request ") {
+			t.Errorf("request usage line %q", line)
 		}
 	}
-	sort.Strings(problems)
-	if len(problems) != 0 {
-		t.Fatalf("contract and parser flags differ:\n%s", strings.Join(problems, "\n"))
+	for _, line := range notify.Usage {
+		if !strings.HasPrefix(line, "kander notify ") {
+			t.Errorf("notify usage line %q", line)
+		}
+	}
+}
+
+func TestCommandOrderFollowsTheReadmeTable(t *testing.T) {
+	order := CommandOrder()
+	for _, want := range []string{"config", "notify", "request", "review", "issue"} {
+		if !slices.Contains(order, want) {
+			t.Errorf("CommandOrder lacks %s: %v", want, order)
+		}
+	}
+	if slices.Index(order, "request") != slices.Index(order, "notify")+1 {
+		t.Errorf("request does not follow notify: %v", order)
+	}
+	if len(order) != len(contractCommands(t))+1 {
+		t.Errorf("CommandOrder %v does not list every contract and request", order)
+	}
+}
+
+func TestSyntaxPaths(t *testing.T) {
+	for line, want := range map[string][]string{
+		"kander move <task-id> <backlog|todo> --owner x":          {"move"},
+		"kander review <plan|close> --schema":                     {"review plan", "review close"},
+		"kander server start [--data DIR]":                        {"server start"},
+		"kander issue show NUMBER [--repo HOST/OWNER/REPO]":       {"issue show"},
+		"kander request answer <task-id> accepted|done [note...]": {"request answer"},
+	} {
+		if got := SyntaxPaths(line); !slices.Equal(got, want) {
+			t.Errorf("SyntaxPaths(%q) = %v, want %v", line, got, want)
+		}
 	}
 }

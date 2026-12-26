@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// The seal timing rule of a single card must keep the explicit N/A plan, which
-// is sealed at creation, out of its "create unsealed" instruction: a card that
-// followed it with review off could not complete (unsealed-plan).
 func TestSingleCardSealTimingKeepsNAPlansSealed(t *testing.T) {
-	data, err := File("snippets/execute-single.md")
+	data, err := File("snippets/execute-core.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,12 +19,12 @@ func TestSingleCardSealTimingKeepsNAPlansSealed(t *testing.T) {
 			rule = line
 		}
 	}
-	for _, want := range []string{"When a review role runs, create the card's review plan unsealed", "the explicit N/A plan of `snippets/review-evidence-gate.md` stays sealed at creation", "`append-cycle-batch`", "`seal` omitted or `false`"} {
+	for _, want := range []string{"When a review role runs, create the card's review plan unsealed", "the explicit N/A plan of `snippets/review-not-applicable.md` stays sealed at creation", "`append-cycle-batch`", "`seal` omitted or `false`"} {
 		if !strings.Contains(rule, want) {
 			t.Fatalf("seal timing rule lacks %q:\n%s", want, rule)
 		}
 	}
-	gate, err := File("snippets/review-evidence-gate.md")
+	gate, err := File("snippets/review-not-applicable.md")
 	if err != nil {
 		t.Fatal(err)
 	}

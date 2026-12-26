@@ -2,129 +2,248 @@ package issue
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// RepositoryResolver resolves the canonical repository identity for an
-// explicit [HOST/]OWNER/REPO reference or for a working directory. Providers
-// such as internal/issue/ghcli implement it; the command layer never imports a
-// concrete provider.
 type RepositoryResolver interface {
 	ResolveRepository(ctx context.Context, directory string, explicit string) (Repository, error)
 }
 
-// Command returns the `kander issue` runner bound to a provider factory. The
-// factory runs once per invocation so every call re-reads the environment.
-func Command(factory func() IssueProvider) func(args []string) int {
-	return func(args []string) int {
-		return runWith(factory, args, os.Stdout, os.Stderr)
+var (
+	importCard      = importThroughServer
+	startTriage     = triageThroughServer
+	openResultBoard = openResultBoardThroughServer
+)
+
+func importThroughServer(ctx context.Context, provider IssueProvider, repository Repository, number int, options ImportOptions) (ImportResult, error) {
+	session, _, finish, err := openServerSession(ctx, true)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	defer finish()
+	if options.languageFromConfig {
+		options.Language = session.cfg.AgentLanguage
+	}
+	return ImportRemote(session.ctx, session.session, provider, repository, number, options)
+}
+
+func triageThroughServer(ctx context.Context, provider IssueProvider, repository Repository, number int, options TriageOptions) (TriageOutcome, error) {
+	session, cwd, finish, err := openServerSession(ctx, true)
+	if err != nil {
+		return TriageOutcome{}, err
+	}
+	defer finish()
+	return StartRemoteTriage(session.ctx, session.session, provider, remote.ProjectDir(cwd), repository, number, options, false)
+}
+
+func openResultBoardThroughServer(ctx context.Context) (context.Context, string, func(), error) {
+	session, cwd, finish, err := openServerSession(ctx, false)
+	if err != nil {
+		return ctx, "", func() {}, err
+	}
+	root, err := session.session.LocalDataRoot()
+	if err != nil {
+		finish()
+		return ctx, "", func() {}, err
+	}
+	return WithRemoteResult(session.ctx, session.session, cwd), root, finish, nil
+}
+
+type serverSession struct {
+	ctx     context.Context
+	session *remote.Session
+	cfg     *config.Config
+}
+
+func openServerSession(ctx context.Context, missingOK bool) (serverSession, string, func(), error) {
+	cfg, err := config.Load(missingOK)
+	if err != nil {
+		return serverSession{}, "", nil, err
+	}
+	if err := remote.RequireBinding(cfg); err != nil {
+		return serverSession{}, "", nil, err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return serverSession{}, "", nil, err
+	}
+	session, err := remote.Open(ctx, cfg, cwd)
+	if err != nil {
+		return serverSession{}, "", nil, err
+	}
+	operationCtx, finish := session.OperationContext(ctx)
+	return serverSession{ctx: operationCtx, session: session, cfg: cfg}, cwd, finish, nil
+}
+
+func NewCommand(factory func() IssueProvider) *cobra.Command {
+	return newCommand(factory, os.Stdout, os.Stderr)
+}
+
+func newCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.Command {
+	return command.Group("issue",
+		newRepoCommand(factory, stdout, stderr),
+		newListCommand(factory, stdout, stderr),
+		newShowCommand(factory, stdout, stderr),
+		command.RequireProject(newImportCommand(factory, stdout, stderr)),
+		command.RequireProject(newResultCommand(factory, stdout, stderr), "schema"),
+		command.RequireProject(newTriageCommand(factory, stdout, stderr)),
+	)
+}
+
+func nonBlank(name string) func(string) error {
+	return func(value string) error {
+		if strings.TrimSpace(value) == "" {
+			return command.Usage("issue.error_missing_value", "--"+name)
+		}
+		return nil
 	}
 }
 
-func runWith(factory func() IssueProvider, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprintln(stderr, usageText())
-		return 2
-	}
-	switch args[0] {
-	case "-h", "--help", "help":
-		fmt.Fprintln(stdout, usageText())
-		return 0
-	case "repo":
-		return runRepo(factory, args[1:], stdout, stderr)
-	case "list":
-		return runList(factory, args[1:], stdout, stderr)
-	case "show":
-		return runShow(factory, args[1:], stdout, stderr)
-	case "import":
-		return runImport(factory, args[1:], stdout, stderr)
-	case "result":
-		return runResult(factory, args[1:], stdout, stderr)
-	case "triage":
-		return runTriage(factory, args[1:], stdout, stderr)
-	default:
-		fmt.Fprintln(stderr, config.Text("issue.error_unknown_argument", args[0]))
-		fmt.Fprintln(stderr, usageText())
-		return 2
-	}
+func addRepoFlag(c *cobra.Command, repository *string) {
+	command.Checked(c.Flags(), repository, "repo", "", nonBlank("repo"))
 }
 
-func usageText() string {
-	return config.CommandUsage("issue")
+func numberArgs(c *cobra.Command, args []string) error {
+	if err := command.Args(1, 1)(c, args); err != nil {
+		return err
+	}
+	if number, err := strconv.Atoi(strings.TrimSpace(args[0])); err != nil || number <= 0 {
+		return command.Usage("issue.error_invalid_value", "NUMBER", args[0])
+	}
+	return nil
 }
 
-// commandContext bounds one provider interaction the same way for every
-// subcommand.
-func commandContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 60*time.Second)
+func issueNumber(args []string) int {
+	number, _ := strconv.Atoi(strings.TrimSpace(args[0]))
+	return number
 }
 
 type repoOptions struct {
 	repository string
 	hasRepo    bool
-	json       bool
 }
 
-func runRepo(factory func() IssueProvider, args []string, stdout, stderr io.Writer) int {
+func newRepoCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.Command {
 	var options repoOptions
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		switch {
-		case arg == "-h" || arg == "--help":
-			fmt.Fprintln(stdout, usageText())
-			return 0
-		case arg == "--json":
-			options.json = true
-		case matchesLongOption(arg, "--repo"):
-			value, next, ok := optionValue(args, index, "--repo", stderr)
-			if !ok {
-				return 2
-			}
-			index = next
-			options.repository = value
-			options.hasRepo = true
-		default:
-			fmt.Fprintln(stderr, config.Text("issue.error_unknown_argument", arg))
-			fmt.Fprintln(stderr, usageText())
-			return 2
-		}
+	c := &cobra.Command{Use: "repo", Args: command.Args(0, 0)}
+	c.RunE = func(*cobra.Command, []string) error {
+		options.hasRepo = c.Flags().Changed("repo")
+		return command.Exit(runRepo(factory, options, stdout, stderr))
 	}
+	addRepoFlag(c, &options.repository)
+	return c
+}
+
+func runRepo(factory func() IssueProvider, options repoOptions, stdout, stderr io.Writer) int {
 	repository, code := resolveRepository(factory(), options.repository, options.hasRepo, stderr)
 	if code != 0 {
 		return code
 	}
-	if options.json {
-		if err := writeRepositoryJSON(stdout, repository); err != nil {
-			fmt.Fprintln(stderr, formatError(err))
-			return 1
-		}
-		return 0
+	if command.JSON() {
+		return command.Result(repositoryView(repository))
 	}
 	writeRepositoryText(stdout, repository)
 	return 0
 }
 
-// resolveRepository resolves the working directory once and maps every failure
-// to the shared command error format. The caller passes the provider it built
-// so one invocation never constructs two providers.
+type triageCommandOptions struct {
+	repository string
+	hasRepo    bool
+	number     int
+	card       string
+	agent      string
+	launcher   string
+}
+
+func newTriageCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.Command {
+	var options triageCommandOptions
+	c := &cobra.Command{Use: "triage NUMBER", Args: numberArgs}
+	c.RunE = func(_ *cobra.Command, args []string) error {
+		options.hasRepo, options.number = c.Flags().Changed("repo"), issueNumber(args)
+		return command.Exit(runTriage(factory, options, stdout, stderr))
+	}
+	addRepoFlag(c, &options.repository)
+	command.Checked(c.Flags(), &options.card, "card", "", nonBlank("card"))
+	command.Checked(c.Flags(), &options.agent, "agent", "", nonBlank("agent"))
+	command.Checked(c.Flags(), &options.launcher, "launcher", "", nonBlank("launcher"))
+	return c
+}
+
+func runTriage(factory func() IssueProvider, options triageCommandOptions, stdout, stderr io.Writer) int {
+	if err := gateLauncher(options.launcher); err != nil {
+		return failTriage(stderr, err, 1)
+	}
+	provider := factory()
+	repository, code := resolveRepository(provider, options.repository, options.hasRepo, stderr)
+	if code != 0 {
+		return code
+	}
+
+	ctx, cancel := commandContext()
+	defer cancel()
+	triageOptions := TriageOptions{CardID: options.card, Agent: options.agent, Launcher: options.launcher}
+	outcome, err := startTriage(ctx, provider, repository, options.number, triageOptions)
+	if err != nil {
+		return failTriage(stderr, err, 1)
+	}
+	identity := triageIdentity(repository, options.number)
+	if command.JSON() {
+		for _, warning := range outcome.Warnings {
+			command.Notify("launch_warning", warning)
+		}
+		return command.Result(triageView{Agent: outcome.Agent, Launcher: outcome.Launcher, Issue: identity, Address: outcome.Address})
+	}
+	if outcome.Address == "" {
+		fmt.Fprintln(stdout, config.Text("issue.triage_started_no_address", outcome.Agent, outcome.Launcher, identity))
+	} else {
+		fmt.Fprintln(stdout, config.Text("issue.triage_started", outcome.Agent, outcome.Launcher, identity, outcome.Address))
+	}
+	for _, warning := range outcome.Warnings {
+		fmt.Fprintln(stdout, warning)
+	}
+	return 0
+}
+
+type triageView struct {
+	Agent    string `json:"agent"`
+	Launcher string `json:"launcher"`
+	Issue    string `json:"issue"`
+	Address  string `json:"address"`
+}
+
+func triageIdentity(repository Repository, number int) string {
+	return repository.Owner + "/" + repository.Name + "#" + strconv.Itoa(number)
+}
+
+func formatTriageError(err error) string {
+	return "kander issue: " + TriageError(err)
+}
+
+func commandContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 60*time.Second)
+}
+
 func resolveRepository(provider IssueProvider, explicit string, hasRepo bool, stderr io.Writer) (Repository, int) {
 	directory, err := os.Getwd()
 	if err != nil {
-		fmt.Fprintln(stderr, formatError(err))
-		return Repository{}, 1
+		return Repository{}, fail(stderr, err, 1)
 	}
 	ctx, cancel := commandContext()
 	defer cancel()
 	if provider == nil {
-		fmt.Fprintln(stderr, config.Text("issue.error_cli_unavailable", "no repository provider is registered"))
-		return Repository{}, 1
+		return Repository{}, fail(stderr, errors.New(config.Text("issue.error_cli_unavailable", "no repository provider is registered")), 1)
 	}
 	value := explicit
 	if !hasRepo {
@@ -132,8 +251,7 @@ func resolveRepository(provider IssueProvider, explicit string, hasRepo bool, st
 	}
 	repository, err := provider.ResolveRepository(ctx, directory, value)
 	if err != nil {
-		fmt.Fprintln(stderr, formatError(err))
-		return Repository{}, 1
+		return Repository{}, fail(stderr, err, 1)
 	}
 	return repository, 0
 }
@@ -158,15 +276,6 @@ func repositoryView(repository Repository) repositoryJSON {
 	}
 }
 
-func writeRepositoryJSON(w io.Writer, repository Repository) error {
-	encoded, err := json.Marshal(repositoryView(repository))
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(w, "%s\n", encoded)
-	return err
-}
-
 func writeRepositoryText(w io.Writer, repository Repository) {
 	fmt.Fprintln(w, config.Text("issue.repo_identity", repository.Host, repository.Owner, repository.Name, repository.URL))
 	visibility := config.Text("issue.repo_visibility_public")
@@ -183,41 +292,43 @@ func formatError(err error) string {
 	return "kander issue: " + Message(err)
 }
 
-// splitLongOption recognizes --name=value and returns the inline value.
-func splitLongOption(arg, name string) (string, bool) {
-	prefix := name + "="
-	if !strings.HasPrefix(arg, prefix) {
-		return "", false
+func init() { command.RegisterClassifier(classify) }
+
+func classify(err error) (code, message string, ok bool) {
+	var structured *Error
+	if !errors.As(err, &structured) {
+		return "", "", false
 	}
-	return strings.TrimPrefix(arg, prefix), true
+	return "issue_" + strings.ReplaceAll(string(structured.Kind), "-", "_"), Message(err), true
 }
 
-// matchesLongOption reports whether arg is the long option name, in either the
-// `--name value` or the `--name=value` form. Every long option accepts both.
-func matchesLongOption(arg, name string) bool {
-	return arg == name || strings.HasPrefix(arg, name+"=")
+func fail(stderr io.Writer, err error, status int) int {
+	return failWith(stderr, err, status, Message)
 }
 
-// optionValue consumes the value of a long option that takes one argument.
-// The caller matches the option with matchesLongOption, so both the
-// `--name value` and the `--name=value` form arrive here; an empty value is a
-// usage error rather than an option that silently falls back to its default.
-// It returns the value, the next index and whether parsing succeeded.
-func optionValue(args []string, index int, name string, stderr io.Writer) (string, int, bool) {
-	value := ""
-	next := index
-	if inline, ok := splitLongOption(args[index], name); ok {
-		value = inline
-	} else if index+1 >= len(args) {
-		fmt.Fprintln(stderr, config.Text("issue.error_missing_value", name))
-		return "", index, false
-	} else {
-		value = args[index+1]
-		next = index + 1
+func failTriage(stderr io.Writer, err error, status int) int {
+	return failWith(stderr, err, status, TriageError)
+}
+
+func failWith(stderr io.Writer, err error, status int, text func(error) string) int {
+	status = explicitStatus(err, status)
+	msg := text(err)
+	if command.JSON() {
+		return command.FailStatus(status, &command.Failure{Err: err, Status: status, Code: codeOf(err), Message: msg})
 	}
-	if strings.TrimSpace(value) == "" {
-		fmt.Fprintln(stderr, config.Text("issue.error_missing_value", name))
-		return "", index, false
+	fmt.Fprintln(stderr, "kander issue: "+msg)
+	return status
+}
+
+func explicitStatus(err error, status int) int {
+	var failure *command.Failure
+	if errors.As(err, &failure) && failure.Status != 0 {
+		return failure.Status
 	}
-	return value, next, true
+	return status
+}
+
+func codeOf(err error) string {
+	code, _ := command.Describe(err)
+	return code
 }

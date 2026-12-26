@@ -23,7 +23,7 @@
   "luvus.close_failed": "关闭 luvus pane {{.V0}} 失败: {{.V1}}",
   "luvus.menu_choice": "luvus 当前会话新标签",
   "luvus.doctor_not_in_path": "配置的 launcher 是 luvus, 但 luvus 不在 PATH 中; 请安装 luvus 或在看板选项面板改选其他启动方式.",
-  "luvus.doctor_not_inside": "[-] launcher=luvus 需要当前处于 luvus pane (LUVUS_ENV=1)",
+  "luvus.doctor_not_inside": "launcher=luvus 需要当前处于 luvus pane (LUVUS_ENV=1)",
   "luvus.doctor_pane_id_missing": "配置的 launcher 是 luvus, 但 LUVUS_PANE_ID 为空; 请在 luvus pane 中启动 Kander.",
-  "luvus.doctor_ready": "[-] launcher=luvus 会在 luvus 新标签中打开 pane 并启动 Agent"
+  "luvus.doctor_ready": "launcher=luvus 会在 luvus 新标签中打开 pane 并启动 Agent"
 }

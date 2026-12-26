@@ -1,19 +1,26 @@
 package launch
 
 import (
-	"runtime"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/spf13/cobra"
 )
 
-// titleBackend is the tmux backend under another launcher name. It records the
-// display title and label of every container created and answers every
-// placement with a fixed warning.
 type titleBackend struct {
 	terminal.Backend
 	mu      sync.Mutex
@@ -26,8 +33,6 @@ type createdContainer struct{ title, label string }
 
 func (b *titleBackend) Name() string { return "title-test" }
 
-// The registry is global, so the backend claims only its own addresses and
-// never takes part in auto resolution.
 func (b *titleBackend) AutoDetect(func(string) string) bool { return false }
 
 func (b *titleBackend) ParseAddress(value string) (terminal.Address, bool) {
@@ -61,14 +66,10 @@ func (b *titleBackend) PlaceContainer(_ terminal.Conn, _ terminal.Address, targe
 
 var titleProbe = &titleBackend{}
 
-// useTitleBackend registers the title backend once (the registry keeps the
-// first backend of a name) and selects it as the launcher.
 func useTitleBackend(t *testing.T, warning string) *titleBackend {
 	t.Helper()
 	tmux, ok := terminal.Lookup("tmux")
-	if !ok {
-		t.Fatal("tmux backend missing")
-	}
+	testassert.True(t, ok, "tmux backend missing")
 	titleProbe.mu.Lock()
 	titleProbe.Backend, titleProbe.created, titleProbe.placed, titleProbe.warning = tmux, nil, nil, warning
 	titleProbe.mu.Unlock()
@@ -76,135 +77,159 @@ func useTitleBackend(t *testing.T, warning string) *titleBackend {
 	return titleProbe
 }
 
-// wantPlacement checks that the one container was created and placed with no
-// display title, so the backend names its tab by the label, and that the label
-// starts with prefix.
 func wantPlacement(t *testing.T, probe *titleBackend, prefix string) {
 	t.Helper()
-	if len(probe.created) != 1 || len(probe.placed) != 1 || probe.created[0] != probe.placed[0] {
-		t.Fatalf("created=%+v placed=%+v", probe.created, probe.placed)
-	}
-	if title := probe.created[0].title; title != "" {
-		t.Fatalf("title=%q, want none", title)
-	}
-	if label := probe.created[0].label; !strings.HasPrefix(label, prefix) {
-		t.Fatalf("label=%q, want prefix %q", label, prefix)
-	}
+	testassert.False(t, len(probe.created) != 1 || len(probe.placed) != 1 || probe.created[0] != probe.placed[0], "created=%+v placed=%+v", probe.created, probe.placed)
+	testassert.Eq(t, probe.created[0].title, "", "title")
+	label := probe.created[0].label
+	testassert.True(t, strings.HasPrefix(label, prefix), "label=%q, want prefix %q", label, prefix)
 }
 
-// start sets no display title, so the tab is named by the kb- label, and lets
-// the backend warn.
 func TestStartPlacesContainerWithLabel(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("tmux fakes are POSIX")
-	}
+	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
 	probe := useTitleBackend(t, "tab not named")
 	id, _ := makeTodo(t, root, "tab-title")
-	result, err := Start(root, "claude", "title-test", id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	result, err := localStart(root, "claude", "title-test", id)
+	testassert.NoErr(t, err)
 	wantPlacement(t, probe, "kb-")
-	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "tab not named") || !strings.HasPrefix(result.Warnings[0], "警告") {
-		t.Fatalf("warnings=%q", result.Warnings)
-	}
+	testassert.False(t, len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "tab not named") || !strings.HasPrefix(result.Warnings[0], "警告"), "warnings=%q", result.Warnings)
 }
 
-// resume takeover and the notify recovery process name the tab by the kb-
-// label as well, and print the placement warning when the caller collects none.
-func TestResumeAndNotifyRecoveryPlaceContainerWithLabel(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("tmux fakes are POSIX")
-	}
-	root, _, _ := setupBoard(t)
-	freezeClock(t)
-	id, path := makeTodo(t, root, "tab-resume")
-	startThenReview(t, root, "claude", id, path)
-	probe := useTitleBackend(t, "tab not named")
-	cleanups := recordCleanup(t)
-
-	// A named agent with a decision makes this a takeover, not a plain resume.
-	agent := "claude"
-	_, stderr, err := capture(t, func() error {
-		return commandResume(root, &agent, "title-test", id, "go on", "", true, 61, DispatchOptions{Decision: "user approved"})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantPlacement(t, probe, "kb-")
-	if len(*cleanups) != 1 {
-		t.Fatalf("takeover cleanups=%+v, want one", *cleanups)
-	}
-	if !strings.Contains(stderr, "tab not named") {
-		t.Fatalf("takeover warning missing from stderr: %q", stderr)
-	}
-
-	// The takeover above replaced the pane session marker the fake tmux keeps,
-	// so the recovery card starts after it.
-	recoveryID, recoveryPath := makeTodo(t, root, "tab-recovery")
-	startThenReview(t, root, "claude", recoveryID, recoveryPath)
-	probe = useTitleBackend(t, "tab not named")
-	loadEffective = func() (*config.Config, error) { return envConfig("claude", "title-test", nil), nil }
-	snapshot, err := board.ReadSnapshot(root, recoveryID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, stderr, err = capture(t, func() error {
-		_, err := NotifyViaResume(root, snapshot.Entry, snapshot.Text, "go on", 61)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantPlacement(t, probe, "kb-")
-	if !strings.Contains(stderr, "tab not named") {
-		t.Fatalf("recovery warning missing from stderr: %q", stderr)
-	}
-}
-
-// An orchestrator sets no display title either; its tab is named by the
-// orchestrate- label.
-func TestOrchestratorPlacesContainerWithLabel(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("tmux fakes are POSIX")
-	}
-	root, _, _ := setupBoard(t)
-	probe := useTitleBackend(t, "")
-	first, _ := makeTodo(t, root, "tab-first")
-	second, _ := makeBacklog(t, root, "tab-second", true)
-	third, _ := makeBacklog(t, root, "tab-third", true)
-	result, err := StartOrchestrator(OrchestrateRequest{
-		Root: root, References: []string{second, first, third}, Handover: "Run them.", Agent: "claude", Launcher: "title-test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantPlacement(t, probe, "orchestrate-"+second)
-	if len(result.Warnings) != 0 {
-		t.Fatalf("warnings=%q", result.Warnings)
-	}
-}
-
-// chat and issue triage set no display title, so their tabs are named by the
-// chat- and issue- labels.
 func TestChatAndTriagePlaceContainerWithLabel(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("tmux fakes are POSIX")
-	}
+	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
 	useChatConfig(t, "claude", "title-test")
 	probe := useTitleBackend(t, "")
-	if _, err := StartChat(ChatRequest{Root: root, Message: "hello"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "hello"})))
 	wantPlacement(t, probe, "chat-")
 
 	probe = useTitleBackend(t, "")
 	request := triageRequest(t, root)
 	request.Agent, request.Launcher = "claude", "title-test"
-	if _, err := StartTriage(request); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartTriage(request)))
 	wantPlacement(t, probe, "issue-dualface-kander-42")
+}
+
+const codexTrustScreen = `
+  Folder access
+  /tmp/claude-1000/-home-dualf-works-kander/9c13b9a7-aea3-409b-80c2-08ceacc957
+  7c/scratchpad/local-e2e/repos/proj/worktrees/20261201-add-farewell-task/g1
+
+  Note: You’re in a subdirectory of a Git project. Trusting will apply to the
+  repository root:
+  /tmp/claude-1000/-home-dualf-works-kander/9c13b9a7-aea3-409b-80c2-08ceacc957
+  7c/scratchpad/local-e2e/repos/proj
+
+  Trust this folder? Codex can read, edit, and run files here, subject to your
+  permission settings. Folder settings can run code automatically, even
+  without a model request. Continue only if you trust these files. Your trust
+  decision will be saved.
+
+› 1. Trust and continue
+  2. Back to Agent Command Center
+
+  enter continue · esc back
+
+
+
+
+
+`
+
+func TestSessionFailureClassifiesCodexTrustDialog(t *testing.T) {
+	for _, outcome := range []string{"rolled_back", "unresolved", "rollback_failed"} {
+		for _, writeFailure := range []bool{false, true} {
+			t.Run(outcome+map[bool]string{false: "-saved", true: "-unsaved"}[writeFailure], func(t *testing.T) {
+				resetLang(t)
+				config.ApplyLanguageArgument([]string{"--lang", "en"})
+				session := &remote.Session{Home: t.TempDir(), ServerURL: "http://127.0.0.1:7979", Info: api.Project{ID: "p-dialog"}}
+				credential := remote.Credential{TaskID: "dialog-task", ExecutionID: "x-dialog", Generation: 1, ProjectDir: t.TempDir()}
+				if writeFailure {
+					credential.ExecutionID = ""
+				}
+				definition := config.AgentFor("codex")
+				plan := LaunchPlan{Launcher: "tmux-session", agent: "codex", rename: sessionRename{RenameDelivery: *definition.RenameDelivery}, PromptDelivery: *definition.PromptDelivery}
+				d := &launchDiagnostics{phase: phaseSession, screen: remote.LaunchScreen{Text: codexTrustScreen, Source: "read"}}
+				var warnings []string
+				failure := d.persist(session, credential, plan, LaunchOutcome{}, "start", false, outcome, errors.New("session discovery timed out"), &warnings)
+				failure.err = errors.New("session discovery timed out")
+				testassert.Eq(t, d.observations.BlockedReason, definition.RenameDelivery.Blocked[0].Reason, "observations")
+				if writeFailure {
+					testassert.False(t, failure.path != "" || len(warnings) != 1, "failure=%+v warnings=%v", failure, warnings)
+				} else {
+					data, err := os.ReadFile(failure.path)
+					var record remote.LaunchFailureRecord
+					testassert.False(t, err != nil || json.Unmarshal(data, &record) != nil || record.Schema != 1 || record.Phase != phaseSession || record.Launcher != "tmux-session" || record.Observations.BlockedReason != d.observations.BlockedReason, "record=%s error=%v", data, err)
+				}
+				if outcome == "rolled_back" {
+					testassert.Contains(t, failure.dialog, definition.RenameDelivery.Blocked[0].Remedy, "remedy")
+				} else if strings.Contains(failure.dialog, "kander start") || !strings.Contains(failure.dialog, "Answer it in the pane") {
+					t.Fatalf("unresolved=%s", failure.dialog)
+				}
+				testassert.NotContains(t, failure.dialog, "/tmp/claude-1000", "screen content entered the hint")
+				output := mergedLaunchOutput(t, func() { exitLaunch(failure) })
+				lines := strings.Split(strings.TrimSpace(output), "\n")
+				testassert.Contains(t, output, failure.dialog, "no dialog")
+				testassert.False(t, !writeFailure && lines[len(lines)-1] != tTextDiagnostics(failure), "diagnostics not last: %s", output)
+				c := &cobra.Command{Use: "probe", RunE: func(*cobra.Command, []string) error { return command.Exit(exitLaunch(failure)) }}
+				code, stdout, stderr := commandtest.Capture(func() int { return commandtest.Run(c, "--json") })
+				var object struct {
+					Error   struct{ Code, Message string }
+					Notices []struct{ Code, Message string }
+				}
+				testassert.False(t, code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &object) != nil || object.Error.Code != "failed" || object.Error.Message != "session discovery timed out", "error changed: %d %s %s", code, stdout, stderr)
+				testassert.False(t, len(object.Notices) == 0 || object.Notices[0].Code != "launch_blocked_dialog" || object.Notices[0].Message != failure.dialog, "notices=%s", stderr)
+				testassert.False(t, !writeFailure && object.Notices[len(object.Notices)-1].Code != "launch_diagnostics", "notices=%s", stderr)
+			})
+		}
+	}
+}
+
+func TestFailureDialogUsesPromptRulesAndSkipsAlreadyReportedBlockers(t *testing.T) {
+	resetLang(t)
+	rule := config.PromptBlocked{Match: "Trust this folder?", Reason: "needs trust"}
+	plan := LaunchPlan{agent: "codex", PromptDelivery: config.PromptDelivery{Blocked: []config.PromptBlocked{rule}}}
+	root := filepath.Join(t.TempDir(), "repo")
+	d := &launchDiagnostics{screen: remote.LaunchScreen{Text: codexTrustScreen}}
+	config.ApplyLanguageArgument([]string{"--lang", "en"})
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	hint := d.classifyDialog(plan, root, "rolled_back")
+	testassert.False(t, !strings.Contains(hint, root) || !strings.Contains(hint, "same kander command again") || !strings.Contains(hint, "Codex"), "fallback=%s", hint)
+	testassert.Eq(t, d.classifyDialog(plan, root, "rolled_back"), "", "already reported blocker repeated")
+	d = &launchDiagnostics{screen: remote.LaunchScreen{Text: "ordinary output"}}
+	testassert.False(t, d.classifyDialog(plan, root, "rolled_back") != "" || d.observations.BlockedReason != "", "ordinary output classified")
+}
+
+func useGitBranchMode(t *testing.T, mode string) {
+	t.Helper()
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.Git.BranchMode = mode
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+}
+
+func integrationGit(t *testing.T) (string, string) {
+	t.Helper()
+	useGitBranchMode(t, config.GitBranchModeMainDevelop)
+	cwd := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", cwd}, args...)...)
+		b, e := cmd.CombinedOutput()
+		testassert.Nil(t, e, "git %v: %s %v", args, b, e)
+		return strings.TrimSpace(string(b))
+	}
+	git("init", "-b", "develop")
+
+	for name, text := range map[string]string{
+		"CLAUDE.md": "@~/.agents/kander/KANDER-AGENTS.md\n",
+		"AGENTS.md": "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry; when that file does not exist, skip this section.\n",
+	} {
+		testkit.WriteFile(t, filepath.Join(cwd, name), text)
+	}
+	git("add", "CLAUDE.md", "AGENTS.md")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+	return cwd, git("rev-parse", "HEAD")
 }

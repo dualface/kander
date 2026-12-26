@@ -1,0 +1,15 @@
+{
+  "remote.local_binding_mismatch": "This checkout is not the local repository bound to the project",
+  "remote.local_git_unverified": "Git could not verify the requested local commit or reference",
+  "remote.local_git_ref_conflict": "The local evidence reference already contains another commit",
+  "remote.local_git_commit_unavailable": "The commit or evidence reference is unavailable in the local repository",
+  "remote.local_git_full_sha": "A full commit SHA is required",
+  "remote.local_start_branch_missing": "The start branch {{.V0}} does not exist in the local repository",
+  "remote.local_integration_recovery_required": "Integration remains unresolved; inspect its private receipt and local repository state before continuing",
+  "remote.local_integration_via_unavailable": "The via commit is unavailable in the local repository",
+  "remote.local_target_checkout_blocked": "Cannot advance the integration target in worktree {{.V0}}. Preserve its changes and resolve the reported obstruction before retrying the same integration operation. Do not stash or discard changes automatically.",
+  "host.check_local": "The directory {{.V0}} is not the local repository bound to the project",
+  "config.repository_binding": "Repository binding",
+  "launch.local_repository_prompt": "This project is bound to a local repository. Use the local path in the Git rules even if origin is configured. Do not push; Kander keeps evidence in refs/kander/evidence/. Never edit these evidence refs.",
+  "remote.local_integration_auto_merge_conflict": "Merging the target branch into the reviewed commit conflicts in {{.V0}} path(s); first up to 10: {{.V1}}. Merge the local target into your own branch, resolve the conflicts, re-verify, and integrate with that local via_commit."
+}

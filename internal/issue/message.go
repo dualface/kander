@@ -4,7 +4,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/dualface/kander/internal/config"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 // Message renders one issue error as a localized, actionable sentence without
@@ -13,6 +15,11 @@ import (
 func Message(err error) string {
 	var structured *Error
 	if !errors.As(err, &structured) {
+		var serviceError *api.Error
+		if errors.As(err, &serviceError) {
+			_, message := command.Describe(err)
+			return Sanitize(message)
+		}
 		return Sanitize(err.Error())
 	}
 	var message string

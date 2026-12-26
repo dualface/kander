@@ -1,11 +1,16 @@
 # Kander × QuickTUI: A Production Retrospective on Nearly 1,000 Real-World AI Coding Tasks
 
+**English** | [日本語](KANDER_PRODUCTION_RETROSPECTIVE_FULL_JA.md) | [한국어](KANDER_PRODUCTION_RETROSPECTIVE_FULL_KO.md)
+
 **Analysis date:** 2026-09-18  
-**Note:** This report is a snapshot as of 2026-09-18. "Nearly 1,000 tasks" below is the user's estimate at that time; the QuickTUI kanban holds 881 cards dated 2026-08-01 to 2026-09-18 (`done/` and `archived/`, counted 2026-10-07). For current numbers, see [Production Stats](production-stats.md). Corrected 2026-10-07: "QT" in task names is the prefix of QuickTUI's own design system (for example `QTSelectSheet`), not the Qt framework; QuickTUI has no Qt/QML code, so the earlier Qt/QML mentions were removed. Updated 2026-10-29: [Appendix D](#appendix-d-model-level-execution-and-review-statistics-2026-10-29) adds model-level execution and review statistics from five projects through 2026-10-29; the rest of the report is unchanged.  
+**Note:** This report is a snapshot as of 2026-09-18. "Nearly 1,000 tasks" below is the user's estimate at that time; the QuickTUI kanban holds 881 cards dated 2026-08-01 to 2026-09-18 (`done/` and `archived/`, counted 2026-10-07). Corrected 2026-10-07: "QT" in task names is the prefix of QuickTUI's own design system (for example `QTSelectSheet`), not the Qt framework; QuickTUI has no Qt/QML code, so the earlier Qt/QML mentions were removed. Updated 2026-10-29: [Appendix D](#appendix-d-model-level-execution-and-review-statistics-2026-10-29) adds model-level execution and review statistics from five projects through 2026-10-29; the rest of the report is unchanged.
+
 **Primary time range:** 2026-08-01 to 2026-09-18  
 **Source repository:** `dualface/quicktui-mono`  
 **Task/work-record repository:** `dualface/quicktui-mono-kanban`  
 **Kander repository:** `dualface/kander`
+
+On December 14, 2026, a Kander v2 server hosted 4,377 cards across nine registered projects. Of the 4,222 completed cards, 2,877 belonged to QuickTUI. The [server snapshot](production-stats.md#kander-v2-server-snapshot) gives the project breakdown and completion windows.
 
 ---
 

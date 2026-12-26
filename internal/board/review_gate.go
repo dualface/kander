@@ -3,12 +3,15 @@ package board
 import (
 	"errors"
 	"fmt"
-	"github.com/dualface/kander/internal/fs"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 )
 
 type ReviewProgress struct {
@@ -23,31 +26,37 @@ type ReviewProgress struct {
 	BatchID         string                  `json:"batch_id,omitempty"`
 	NextActions     []ReviewNextAction      `json:"next_actions,omitempty"`
 	ResolvedBatches []ReviewBatchResolution `json:"resolved_batches,omitempty"`
+
+	BatchPolicies map[string]ReviewBatchPolicy `json:"batch_policies,omitempty"`
+
+	EmptyRange bool `json:"-"`
+
+	PlanMembers []string `json:"-"`
+
+	PlanSealed bool `json:"-"`
 }
 
-func reviewGateScope(root, id string, exclusive bool, warnings ...*WarningLog) (LockScope, error) {
-	ids := []string{id}
-	readScope := reviewScope(nil, true)
-	readScope.warnings = journalWarningLog(warnings)
-	err := WithTransaction(root, readScope, func(tx *Transaction) error {
-		p, exists, e := readTaskPlan(tx, id)
-		if e != nil {
-			return e
-		}
-		if exists {
-			ids = p.TaskIDs
-		}
-		return nil
-	})
-	scope := reviewLedgerScope(ids, false)
-	scope.ExclusiveBoard = exclusive
-	scope.warnings = journalWarningLog(warnings)
-	return scope, err
+type ReviewBatchPolicy struct {
+	PolicyRevision       uint64            `json:"policy_revision,omitzero"`
+	RequirementDecisions map[string]string `json:"requirement_decisions,omitempty"`
 }
 
-// validateTaskReview is shared by completion and check. Pending work is legitimate
-// during execution; completion demands all planned batches and immutable copies.
 func validateTaskReview(tx *Transaction, id string, completion bool) (progress ReviewProgress, err error) {
+	return validateTaskReviewMode(tx, id, completion, false)
+}
+func validateTaskReviewMode(tx *Transaction, id string, completion, importHistory bool) (ReviewProgress, error) {
+	return validateReviewMember(tx, id, completion, importHistory, nil)
+}
+
+func validateReviewMember(tx *Transaction, id string, completion, importHistory bool, closedPlans map[string]ReviewProgress) (progress ReviewProgress, err error) {
+	tx = tx.reviewReadView()
+	if (completion || importHistory) && tx.reviewReads.mismatches != nil {
+		reads := *tx.reviewReads
+		reads.mismatches = nil
+		copyTx := *tx
+		copyTx.reviewReads = &reads
+		tx = &copyTx
+	}
 	progress.TaskID = id
 	s, err := tx.Snapshot(id)
 	if err != nil {
@@ -57,33 +66,39 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 	if err != nil {
 		return progress, err
 	}
-	if !exists {
-		_, tracked, e := tx.ReadGroup(reviewControlGroup, "tracked-cycles/"+id+".json")
-		if e != nil {
-			return progress, e
-		}
-		if tracked {
-			return progress, reviewError("tracked execution plan missing")
-		}
-		if !completion && (s.Entry.State == "done" || s.Entry.State == "archived") {
-			progress.Status = "legacy-untracked"
-			return progress, nil
-		}
+	progress.PlanID = p.PlanID
+	exclusion, excluded, readErr := readMemberExclusion(tx, id)
+	gate, err := memberReviewGate(tx, s, p, exists, completion, exclusion, excluded, readErr)
+	if err != nil {
+		return progress, err
+	}
+	switch gate {
+	case memberdelivery.GateWithdrawn:
+		return excludedProgress(tx, progress, p, exclusion)
+	case memberdelivery.GateLegacy:
+		progress.Status = "legacy-untracked"
+		return progress, nil
+	case memberdelivery.GateNeedsPlan, memberdelivery.GateMissingRequired:
 		progress.Status = "requirements-needed"
-		if completion {
+		if gate == memberdelivery.GateMissingRequired {
+			if s.Entry.State == "archived" && TaskGroupFrom(s.Text) != "" && MetadataFrom(s.Text, FieldResult) == "cancelled" {
+				return progress, reviewError(t("board.review_archived_withdrawal_missing", id))
+			}
 			return progress, reviewError("review plan required for execution cycle")
 		}
 		return progress, nil
 	}
-	progress.PlanID = p.PlanID
-	exclusion, excluded, err := readMemberExclusion(tx, id)
-	if err != nil {
-		return progress, err
+	historical := HistoricalDelivery(s.Entry.State, s.Text)
+	if shared, ok := closedPlans[p.PlanID]; ok && !historical {
+		shared.TaskID = id
+		own, err := assignedReviewMember(tx, p, id, &shared)
+		if err != nil {
+			return shared, err
+		}
+		return finishReviewMember(shared, own, completion, historical)
 	}
-	if excluded {
-		return excludedProgress(tx, progress, p, exclusion)
-	}
-	if err = checkUnplannedReviewRuns(tx, p); err != nil {
+	collectPlanTargetMismatches(tx, p)
+	if err = checkUnplannedReviewRunsMode(tx, p, importHistory); err != nil {
 		return progress, err
 	}
 	progress.ResolvedBatches = p.ResolvedBatches
@@ -111,26 +126,33 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 	}
 	if len(progress.RebindCycles) > 0 {
 		progress.Status = "requirements-needed"
-		if completion && s.Entry.State != "done" {
+		if allowsPlanEvidence(planevidence.NeedsCurrentCycle{Completion: completion, Historical: historical}) {
 			return progress, reviewError("execution cycle changed; extend-plan with rebind_cycles retains all existing requirements and failures")
 		}
 		return progress, nil
 	}
-	if !p.Sealed && s.Entry.State != "done" {
+	if allowsPlanEvidence(planevidence.NeedsSeal{Sealed: p.Sealed, Historical: historical}) {
 		progress.Pending = append(progress.Pending, "unsealed-plan")
 	}
 	for _, member := range sortedKeys(p.CycleBatchFrom) {
-		open, e := memberObligationsOpen(tx, s, member)
+		open, e := memberObligationsOpen(tx, historical, member)
 		if e != nil {
 			return progress, e
 		}
-		if open && cycleBatchMissing(p, member) {
+		if !open {
+			continue
+		}
+		missing, e := cycleBatchMissing(tx, p, member)
+		if e != nil {
+			return progress, e
+		}
+		if missing {
 			progress.Pending = append(progress.Pending, "cycle-batch:"+member)
 			progress.NextActions = append(progress.NextActions, ReviewNextAction{Action: "append-cycle-batch", RunIDs: []string{}, TaskID: member})
 		}
 	}
 	for _, member := range p.TaskIDs {
-		open, e := memberObligationsOpen(tx, s, member)
+		open, e := memberObligationsOpen(tx, historical, member)
 		if e != nil {
 			return progress, e
 		}
@@ -149,7 +171,7 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 			progress.NextActions = append(progress.NextActions, ReviewNextAction{Action: "append-cycle-batch", RunIDs: []string{}, TaskID: member})
 		}
 	}
-	if s.Entry.State != "done" {
+	if !historical {
 		owed, e := dropObligationsOwed(tx, p, true)
 		if e != nil {
 			return progress, e
@@ -160,16 +182,11 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 			progress.NextActions = append(progress.NextActions, ReviewNextAction{Action: "append-required-batch", Role: role, RunIDs: []string{}, TaskID: member})
 		}
 	}
-	covered := false
-	for _, b := range p.Batches {
-		if containsID(b.TaskIDs, id) {
-			covered = true
-		}
+	own, err := assignedReviewMember(tx, p, id, &progress)
+	if err != nil {
+		return progress, err
 	}
-	if !covered {
-		progress.Pending = append(progress.Pending, "unassigned-member")
-	}
-	previous := ""
+	previous, previousID := "", ""
 	for i, pb := range p.Batches {
 		var b ReviewBatch
 		ok, e := readReviewJSON(tx, reviewBatchName(pb.BatchID), &b)
@@ -179,19 +196,34 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 		if !ok {
 			return progress, reviewError("planned batch missing")
 		}
-		if pb.TargetCommit != b.TargetCommit {
-			progress.PlanTarget = pb.TargetCommit
-			progress.BatchTarget = b.TargetCommit
-			progress.BatchID = b.BatchID
-			progress.Status = "plan-target-mismatch"
-			return progress, planBatchTargetMismatch(pb.TargetCommit, b.TargetCommit, b.BatchID)
+		if b.PolicyRevision != 0 || len(b.RequirementDecisions) > 0 {
+			if progress.BatchPolicies == nil {
+				progress.BatchPolicies = map[string]ReviewBatchPolicy{}
+			}
+			progress.BatchPolicies[b.BatchID] = ReviewBatchPolicy{PolicyRevision: b.PolicyRevision, RequirementDecisions: b.RequirementDecisions}
 		}
-		if _, e = batchPlan(tx, b); e != nil {
+		if pb.TargetCommit != b.TargetCommit {
+			mismatch := planBatchTargetMismatch(pb.TargetCommit, b.TargetCommit, b.BatchID)
+			if !tx.deferTargetMismatch(mismatch) {
+				progress.PlanTarget = pb.TargetCommit
+				progress.BatchTarget = b.TargetCommit
+				progress.BatchID = b.BatchID
+				progress.Status = "plan-target-mismatch"
+				return progress, mismatch
+			}
+		}
+		if _, e = batchPlan(tx, b); e != nil && !tx.deferTargetMismatch(e) {
 			return progress, e
 		}
-		if i > 0 && (b.PreviousBatchID != p.Batches[i-1].BatchID || previous != "" && b.Base != previous) {
+		if allowsPlanEvidence(planevidence.BrokenChain{
+			First:        i == 0,
+			SamePrevious: b.PreviousBatchID == previousID,
+			HasTarget:    previous != "",
+			SameBase:     b.Base == previous,
+		}) {
 			return progress, reviewError("closed batch chain mismatch")
 		}
+		previousID = pb.BatchID
 		var c ReviewClosure
 		closed, e := readReviewJSON(tx, closureName(b.BatchID), &c)
 		if e != nil {
@@ -202,8 +234,8 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 			if e != nil {
 				return progress, e
 			}
-			// A later batch of other members leaves a delivered card as it was.
-			delivered := s.Entry.State == "done" && !containsID(b.TaskIDs, id)
+
+			delivered := allowsPlanEvidence(planevidence.IgnorePeerBatch{Historical: historical, Listed: containsID(b.TaskIDs, id)})
 			if !delivered {
 				owed, e := withdrawalsOwed(tx, b)
 				if e != nil {
@@ -229,6 +261,7 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 			if e != nil {
 				return progress, e
 			}
+			runs = withoutAbandonedRuns(runs)
 			progress.NextActions = append(progress.NextActions, duplicateRunActions(b, runs)...)
 			stale, e := staleRunActions(tx, b, runs)
 			if e != nil {
@@ -241,7 +274,7 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 			previous = ""
 			continue
 		}
-		if i > 0 && previous == "" {
+		if !allowsPlanEvidence(planevidence.ClosedPredecessor{First: i == 0, HasTarget: previous != ""}) {
 			return progress, reviewError("closed batch has unclosed predecessor")
 		}
 		if noGitReviewBatch(b.Base, b.TargetCommit, b.Requirements) != (strings.TrimSpace(c.Git.NotApplicable) != "") {
@@ -250,7 +283,14 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 		if e := verifyNoDeliveryEvidence(b, c.Git); e != nil {
 			return progress, e
 		}
-		if c.Schema != 1 || c.PlanID != p.PlanID || c.BatchID != b.BatchID || c.TargetCommit != b.TargetCommit || c.Git.Head != b.TargetCommit || !SameReviewCWD(c.Git.CWD, p.CWD) {
+		if !allowsPlanEvidence(planevidence.ClosureBinding{
+			Schema: c.Schema == 1,
+			Plan:   c.PlanID == p.PlanID,
+			Batch:  c.BatchID == b.BatchID,
+			Target: c.TargetCommit == b.TargetCommit,
+			Head:   c.Git.Head == b.TargetCommit,
+			Cwd:    SameReviewCWD(c.Git.CWD, p.CWD),
+		}) {
 			return progress, reviewError("closed target binding")
 		}
 		v, e := aggregateReviewBatch(tx, b)
@@ -281,21 +321,58 @@ func validateTaskReview(tx *Transaction, id string, completion bool) (progress R
 		}
 		previous = b.TargetCommit
 	}
+	progress, err = finishReviewMember(progress, own, completion, historical)
+	if err == nil && closedPlans != nil && !historical && progress.Status == "closed" && len(tx.reviewReads.mismatches) == 0 {
+		closedPlans[p.PlanID] = progress
+	}
+	return progress, err
+}
+
+func collectPlanTargetMismatches(tx *Transaction, p ReviewPlan) {
+	if tx.reviewReads == nil || tx.reviewReads.mismatches == nil {
+		return
+	}
+	for _, pb := range p.Batches {
+		var b ReviewBatch
+		ok, e := readReviewJSON(tx, reviewBatchName(pb.BatchID), &b)
+		if e == nil && ok && pb.TargetCommit != b.TargetCommit {
+			tx.deferTargetMismatch(planBatchTargetMismatch(pb.TargetCommit, b.TargetCommit, b.BatchID))
+		}
+	}
+}
+
+func assignedReviewMember(tx *Transaction, p ReviewPlan, id string, progress *ReviewProgress) (*memberKernel, error) {
+	own, err := loadMemberKernel(tx, p, true, id, kernelBound(p))
+	if err != nil {
+		return nil, err
+	}
+	covered, err := queryKernel(own, reviewobligation.Assigned)
+	if err != nil {
+		return nil, err
+	}
+	if !covered {
+		progress.Pending = append(progress.Pending, "unassigned-member")
+	}
+	return own, nil
+}
+
+func finishReviewMember(progress ReviewProgress, own *memberKernel, completion, historical bool) (ReviewProgress, error) {
 	progress.Status = "closed"
 	if len(progress.Pending) > 0 {
 		progress.Status = "pending"
-		if completion || s.Entry.State == "done" {
+		if allowsPlanEvidence(planevidence.RejectPending{Completion: completion, Historical: historical}) {
 			return progress, reviewError(unclosedReviewError(progress.Pending))
 		}
+	}
+
+	if completion && reviewobligation.TakesObligations(own.state, own.params) && !own.step(reviewobligation.Done{PlanClear: true}) {
+		return progress, reviewError("review obligations refuse completion: " + own.id)
 	}
 	return progress, nil
 }
 
-// memberObligationsOpen reports whether the obligations of member bind the gate of
-// card s. A delivered card answers for nobody else. A member that left owes nothing,
-// and a member that reached done passed this gate itself and can take no new batch.
-func memberObligationsOpen(tx *Transaction, s Snapshot, member string) (bool, error) {
-	if s.Entry.State == "done" {
+func memberObligationsOpen(tx *Transaction, historical bool, member string) (bool, error) {
+	if historical {
 		return false, nil
 	}
 	excluded, err := memberExcluded(tx, member)
@@ -306,7 +383,7 @@ func memberObligationsOpen(tx *Transaction, s Snapshot, member string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	return card.Entry.State != "done" && card.Entry.State != "archived", nil
+	return allowsPlanEvidence(planevidence.MemberOpen{Done: card.Entry.State == "done", Archived: card.Entry.State == "archived"}), nil
 }
 
 func unclosedReviewError(pending []string) string {
@@ -329,8 +406,6 @@ func unclosedReviewError(pending []string) string {
 	return text
 }
 
-// excludedProgress answers for a member that left the plan: no gate binds it, and
-// the open batches still wait for the withdrawal of its assigned findings.
 func excludedProgress(tx *Transaction, progress ReviewProgress, p ReviewPlan, e ReviewExclusion) (ReviewProgress, error) {
 	progress.Status, progress.Exclusion = "excluded", &e
 	for _, pb := range p.Batches {
@@ -364,7 +439,7 @@ func checkPendingDispositions(tx *Transaction, b ReviewBatch) (pending []string,
 	if err != nil {
 		return nil, err
 	}
-	for _, run := range runs {
+	for _, run := range withoutAbandonedRuns(runs) {
 		if run.Phase != "finalized" || !allPublished(run) {
 			continue
 		}
@@ -391,57 +466,26 @@ func checkPendingDispositions(tx *Transaction, b ReviewBatch) (pending []string,
 	}
 	return pending, nil
 }
-func ReviewTaskProgress(root, id string) (p ReviewProgress, err error) {
-	scope, err := reviewGateScope(root, id, false)
-	if err != nil {
-		return p, err
-	}
-	scope.ReadOnly = true
-	err = WithTransaction(root, scope, func(tx *Transaction) error { var e error; p, e = validateTaskReview(tx, id, false); return e })
+
+func (r *ReadTx) ReviewTaskProgress(id string) (p ReviewProgress, err error) {
+	err = r.runBoardReadTx(func(tx *Transaction) error { var e error; p, e = validateTaskReview(tx, id, false); return e })
 	return
 }
 
-// CheckReviewGate reports structural damage, while pending conclusions remain
-// ordinary execution progress. The exact same validator enforces move done.
-func CheckReviewGate(root string, ids []string) []Problem {
-	var problems []Problem
-	for _, id := range ids {
-		if _, err := ReviewTaskProgress(root, id); err != nil {
-			problems = append(problems, Problem{Path: id, Message: err.Error()})
-		}
-	}
-	return problems
+func checkUnplannedReviewRunsMode(tx *Transaction, p ReviewPlan, importHistory bool) error {
+	return checkUnplannedReviewRunsGate(tx, p, importHistory, true)
 }
 
-func checkUnplannedReviewRuns(tx *Transaction, p ReviewPlan) error {
-	planned := map[string]bool{}
-	for _, b := range p.Batches {
-		planned[b.BatchID] = true
-	}
-	entries, err := fs.ListDirectory(tx.root, control(tx.root, "groups", reviewControlGroup, "runs"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+func checkUnplannedReviewRunsGate(tx *Transaction, p ReviewPlan, importHistory, skipAbandoned bool) error {
+	batch, listed, err := unplannedReviewRun(tx, p, p.TaskIDs, !importHistory, skipAbandoned)
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if !ValidReviewID(entry.Name) || entry.Kind != fs.KindDirectory {
-			return reviewError("invalid run entry")
-		}
-		var run ReviewRun
-		ok, e := readReviewJSON(tx, reviewRunName(entry.Name), &run)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing run")
-		}
-		for _, id := range p.TaskIDs {
-			if containsID(run.TaskIDs, id) && !planned[run.BatchID] && resolvedBatch(p, run.BatchID) == nil {
-				return reviewError("unplanned execution batch: " + run.BatchID)
-			}
-		}
+	if batch != "" {
+		return reviewError("unplanned execution batch: " + batch)
+	}
+	if !listed {
+		return nil
 	}
 	for _, r := range p.ResolvedBatches {
 		if err = verifyBatchResolution(tx, p, r); err != nil {
@@ -449,4 +493,51 @@ func checkUnplannedReviewRuns(tx *Transaction, p ReviewPlan) error {
 		}
 	}
 	return nil
+}
+
+func unplannedReviewRun(tx *Transaction, p ReviewPlan, ids []string, enforce, skipAbandoned bool) (batch string, listed bool, err error) {
+	batch, _, listed, err = unplannedReviewRunMember(tx, p, ids, enforce, skipAbandoned)
+	return batch, listed, err
+}
+
+func unplannedReviewRunMember(tx *Transaction, p ReviewPlan, ids []string, enforce, skipAbandoned bool) (batch, memberID string, listed bool, err error) {
+	planned := map[string]bool{}
+	for _, b := range p.Batches {
+		planned[b.BatchID] = true
+	}
+	index := tx.reviewRuns()
+	if errors.Is(index.err, os.ErrNotExist) {
+		return "", "", false, nil
+	}
+	if index.err != nil {
+		return "", "", false, index.err
+	}
+	for i := range index.entries {
+		entry := &index.entries[i]
+		if !entry.valid {
+			return "", "", true, reviewError("invalid run entry")
+		}
+		entry.load(tx)
+		if entry.err != nil {
+			return "", "", true, entry.err
+		}
+		if !entry.exists {
+			return "", "", true, reviewError("missing run")
+		}
+		run := entry.run
+		if skipAbandoned && reviewRunAbandoned(run) {
+			continue
+		}
+		for _, id := range ids {
+			if allowsPlanEvidence(planevidence.UnplannedRun{
+				Enforce:  enforce,
+				Member:   containsID(run.TaskIDs, id),
+				Planned:  planned[run.BatchID],
+				Resolved: resolvedBatch(p, run.BatchID) != nil,
+			}) {
+				return run.BatchID, id, true, nil
+			}
+		}
+	}
+	return "", "", true, nil
 }

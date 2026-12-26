@@ -1,0 +1,8 @@
+{
+  "launchsignal.interrupted": "the launch was stopped by {{.V0}} before the agent could receive the task",
+  "launchsignal.warning_stopping": "received {{.V0}}: stopping the launch and cleaning up; send the signal again to exit at once",
+  "launchsignal.warning_continuing": "received {{.V0}}: the agent may already have the task, so the launch continues to its result; send the signal again to exit at once",
+  "launchsignal.cancelled_unclaimed": "the launch of {{.V0}} was cancelled by {{.V1}} before the claim; the card was not claimed",
+  "launchsignal.cancelled_rolled_back": "the launch of {{.V0}} was cancelled by {{.V1}}; the claim was rolled back and the card is in todo/ again",
+  "launchsignal.cancelled_released": "the launch of {{.V0}} was cancelled by {{.V1}}; the new generation was released and its claim is lost"
+}

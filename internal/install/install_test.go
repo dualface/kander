@@ -1,668 +1,399 @@
 package install
 
 import (
-	"bytes"
 	"errors"
-	"github.com/dualface/kander/internal/install/installtest"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/rules"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
+	"github.com/dualface/kander/v2/internal/install/installtest"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/dualface/kander/v2/rules"
 )
 
 func setupInstallHome(t *testing.T) string {
 	t.Helper()
-	home := filepath.Join(t.TempDir(), "home")
-	if err := os.Mkdir(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	home := testkit.IsolatedHome(t)
 	installtest.IsolateAgentConfigEnv(t)
 	t.Setenv(config.EnvLang, "cn")
 	t.Setenv(config.EnvLangCLI, "")
-	_ = os.Unsetenv(config.EnvConfig)
 	_ = os.Unsetenv(EnvSkipInstall)
 	config.ApplyLanguageArgument(nil)
 	config.BindConfigLanguage(nil)
+	isolateHostHomebrew(t)
 	return home
+}
+
+func isolateHostHomebrew(t *testing.T) {
+	t.Helper()
+	oldFind, oldBuiltin := findBrewKander, builtinBrewPrefixes
+	findBrewKander = func() (BrewKander, bool) { return BrewKander{}, false }
+	builtinBrewPrefixes = nil
+	t.Cleanup(func() { findBrewKander, builtinBrewPrefixes = oldFind, oldBuiltin })
+	t.Setenv("HOMEBREW_PREFIX", "")
+}
+
+func useBrewLookup(t *testing.T) {
+	t.Helper()
+	old := findBrewKander
+	findBrewKander = searchBrewKander
+	t.Cleanup(func() { findBrewKander = old })
 }
 
 func stubBinary(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), binaryName())
-	script := []byte("#!/bin/sh\necho stub\n")
+	script := "#!/bin/sh\necho stub\n"
 	if runtime.GOOS == "windows" {
-		script = []byte("stub")
+		script = "stub"
 	}
-	if err := os.WriteFile(path, script, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return testkit.WriteExecutable(t, t.TempDir(), binaryName(), script)
 }
 
 func initGitRepo(t *testing.T, path string) string {
 	t.Helper()
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, path, "init", "-q", path)
-	runGit(t, path, "-C", path, "config", "user.email", "kander@example.com")
-	runGit(t, path, "-C", path, "config", "user.name", "Kander Test")
-	runGit(t, path, "-C", path, "commit", "--allow-empty", "-q", "-m", "init")
-	return path
+	return testkit.InitGitRepo(t, testkit.WithDir(path), testkit.WithInitialCommit())
 }
 
-func runGit(t *testing.T, dir string, args ...string) {
+func mustPerform(t *testing.T, req Request) testInstall {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	res, err := performForTest(req)
+	return testassert.Must(t, res, err)
+}
+
+func mustGlobalPaths(t *testing.T) config.InstallPaths {
+	t.Helper()
+	paths, err := config.GlobalInstallPaths()
+	return testassert.Must(t, paths, err)
+}
+
+func mustEnsureRef(t *testing.T, agent string, project ProjectRules) IntegrationOutcome {
+	t.Helper()
+	out, err := EnsureProjectReference(agent, project)
+	return testassert.Must(t, out, err)
+}
+
+func mustInspectRules(t *testing.T, paths config.InstallPaths) RulesReport {
+	t.Helper()
+	r, err := InspectRules(paths)
+	return testassert.Must(t, r, err)
+}
+
+func mustRepairRules(t *testing.T, paths config.InstallPaths) RulesRepair {
+	t.Helper()
+	r, err := RepairRules(paths)
+	return testassert.Must(t, r, err)
+}
+
+func mustReplaceModified(t *testing.T, paths config.InstallPaths, names ...string) ModifiedRulesResult {
+	t.Helper()
+	r, err := ReplaceModifiedRules(paths, names)
+	return testassert.Must(t, r, err)
+}
+
+func mustRuleFile(t *testing.T, name string) string {
+	t.Helper()
+	data, err := rules.File(name)
+	return string(testassert.Must(t, data, err))
+}
+
+func mustGlobalEntry(t *testing.T) string {
+	t.Helper()
+	entry, err := GlobalEntry()
+	return testassert.Must(t, entry, err)
+}
+
+func mustRunningFromGlobalEntry(t *testing.T) bool {
+	t.Helper()
+	ok, err := RunningFromGlobalEntry()
+	return testassert.Must(t, ok, err)
+}
+
+func mustInspectPiExtension(t *testing.T, paths config.InstallPaths) ExtensionOutcome {
+	t.Helper()
+	r, err := inspectPiExtension(paths)
+	return testassert.Must(t, r, err)
+}
+
+func mustEvalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	return testassert.Must(t, resolved, err)
+}
+
+func assertNotExist(t *testing.T, path string, msg ...any) {
+	t.Helper()
+	if len(msg) == 0 {
+		msg = []any{"%s should not exist", path}
+	}
+	testassert.ErrIs(t, testassert.ErrOf(os.Lstat(path)), os.ErrNotExist, msg...)
+}
+
+func assertDir(t *testing.T, path string, msg ...any) {
+	t.Helper()
+	info, err := os.Stat(path)
+	testassert.NoErr(t, err, msg...)
+	testassert.True(t, info.IsDir(), msg...)
+}
+
+func assertSymlink(t *testing.T, path string, msg ...any) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	testassert.NoErr(t, err, msg...)
+	testassert.True(t, info.Mode()&os.ModeSymlink != 0, msg...)
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(link), 0o755))
+	testassert.NoErr(t, os.Symlink(target, link))
+}
+
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(link), 0o755))
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
 	}
 }
 
 func TestPerformGlobalInstall(t *testing.T) {
 	home := setupInstallHome(t)
 	src := stubBinary(t)
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: src})
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := mustPerform(t, Request{CopyBinary: true, Source: src})
 	dest := filepath.Join(home, ".local", "bin", binaryName())
-	if result.DestBinary != dest {
-		t.Fatalf("dest=%s", result.DestBinary)
-	}
-	got, err := os.ReadFile(dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, _ := os.ReadFile(src)
-	if !bytes.Equal(got, want) {
-		t.Fatal("binary mismatch")
-	}
+	testassert.Eq(t, result.DestBinary, dest, "dest=%s", result.DestBinary)
+	testassert.Eq(t, testkit.ReadFile(t, dest), testkit.ReadFile(t, src), "binary mismatch")
 	st, err := os.Stat(dest)
-	if err != nil || (runtime.GOOS != "windows" && st.Mode()&0o111 == 0) {
-		t.Fatalf("not executable: %v", err)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, runtime.GOOS != "windows" && st.Mode()&0o111 == 0, "not executable")
 	names := rules.Names()
-	if len(names) < 14 {
-		t.Fatalf("names=%v", names)
-	}
+	testassert.False(t, len(names) < 14, "names=%v", names)
 	for _, name := range names {
-		data, err := rules.File(name)
-		if err != nil {
-			t.Fatal(err)
+		got := testkit.ReadFile(t, filepath.Join(home, ".agents", "kander", filepath.FromSlash(name)))
+		testassert.Eq(t, got, mustRuleFile(t, name), "%s mismatch", name)
+	}
+	assertNotExist(t, filepath.Join(home, ".agents", "kander", "AGENTS.md"), "AGENTS.md entry must not be created")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(home, ".local", "share", "kander"))))
+}
+
+func TestPerformAgentsEntryHandling(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, agents string)
+		want  string
+	}{
+		{"preserves local", func(t *testing.T, agents string) { testkit.WriteFile(t, agents, "local-rules\n") }, "local-rules\n"},
+		{"removes current official copy", func(t *testing.T, agents string) {
+
+			testkit.WriteFile(t, agents, mustRuleFile(t, "KANDER-AGENTS.md"))
+		}, ""},
+		{"removes previous official copy", func(t *testing.T, agents string) {
+			stale := "# Stale official KANDER-AGENTS.md from an older release\n"
+			original := previousOfficialHashes["KANDER-AGENTS.md"]
+			previousOfficialHashes["KANDER-AGENTS.md"] = append(slices.Clone(original), fileHash([]byte(stale)))
+			t.Cleanup(func() { previousOfficialHashes["KANDER-AGENTS.md"] = original })
+			testkit.WriteFile(t, agents, stale)
+		}, ""},
+		{"removes installer symlink", func(t *testing.T, agents string) { symlinkOrSkip(t, "KANDER-AGENTS.md", agents) }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setupInstallHome(t)
+			agents := filepath.Join(home, ".agents", "kander", "AGENTS.md")
+			tc.setup(t, agents)
+			mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+			if tc.want == "" {
+				assertNotExist(t, agents, "agents entry must be removed")
+				return
+			}
+			testassert.Eq(t, testkit.ReadFile(t, agents), tc.want)
+		})
+	}
+}
+
+func TestPerformLegacyBinaries(t *testing.T) {
+	t.Run("keeps by default", func(t *testing.T) {
+		home := setupInstallHome(t)
+		bin := filepath.Join(home, ".local", "bin")
+		testassert.NoErr(t, os.MkdirAll(bin, 0o755))
+		for _, name := range []string{"onevoke", "kanban"} {
+			testassert.NoErr(t, os.WriteFile(filepath.Join(bin, name), []byte("legacy\n"), 0o755))
 		}
-		got, err := os.ReadFile(filepath.Join(home, ".agents", "kander", filepath.FromSlash(name)))
-		if err != nil || !bytes.Equal(got, data) {
-			t.Fatalf("%s mismatch: %v", name, err)
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.False(t, len(result.Legacy) < 2 || result.LegacyRemoved, "legacy=%v removed=%v", result.Legacy, result.LegacyRemoved)
+		for _, name := range []string{"onevoke", "kanban"} {
+			testassert.Eq(t, testkit.ReadFile(t, filepath.Join(bin, name)), "legacy\n", "%s mutated", name)
 		}
-	}
-	if _, err := os.Lstat(filepath.Join(home, ".agents", "kander", "AGENTS.md")); !os.IsNotExist(err) {
-		t.Fatalf("AGENTS.md entry must not be created: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".local", "share", "kander")); err != nil {
-		t.Fatal(err)
-	}
+	})
+	t.Run("removes after confirm", func(t *testing.T) {
+		home := setupInstallHome(t)
+		bin := filepath.Join(home, ".local", "bin")
+		testassert.NoErr(t, os.MkdirAll(bin, 0o755))
+		testassert.NoErr(t, os.WriteFile(filepath.Join(bin, "onevoke"), []byte("legacy\n"), 0o755))
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t), DeleteLegacy: true})
+		testassert.True(t, result.LegacyRemoved, "expected removal")
+		assertNotExist(t, filepath.Join(bin, "onevoke"), "legacy remains")
+	})
+	t.Run("rejects directory", func(t *testing.T) {
+		home := setupInstallHome(t)
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(home, ".local", "bin", "onevoke"), 0o755))
+		testassert.ErrContains(t, testassert.ErrOf(performForTest(Request{CopyBinary: true, Source: stubBinary(t)})), "onevoke")
+	})
 }
 
-func TestPerformPreservesExistingAgentsEntry(t *testing.T) {
-	home := setupInstallHome(t)
-	agents := filepath.Join(home, ".agents", "kander", "AGENTS.md")
-	if err := os.MkdirAll(filepath.Dir(agents), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(agents, []byte("local-rules\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := os.ReadFile(agents)
-	if string(got) != "local-rules\n" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-func TestPerformRemovesInstallerAgentsEntryCopy(t *testing.T) {
-	home := setupInstallHome(t)
-	agents := filepath.Join(home, ".agents", "kander", "AGENTS.md")
-	official, err := rules.File("KANDER-AGENTS.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The Windows hard-link fallback of earlier installers is indistinguishable from a copy.
-	if err := os.MkdirAll(filepath.Dir(agents), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(agents, official, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(agents); !os.IsNotExist(err) {
-		t.Fatalf("official copy must be removed: %v", err)
-	}
-}
-
-func TestPerformRemovesPreviousOfficialAgentsEntryCopy(t *testing.T) {
-	home := setupInstallHome(t)
-	stale := []byte("# Stale official KANDER-AGENTS.md from an older release\n")
-	original := previousOfficialHashes["KANDER-AGENTS.md"]
-	previousOfficialHashes["KANDER-AGENTS.md"] = append(append([]string{}, original...), fileHash(stale))
-	t.Cleanup(func() { previousOfficialHashes["KANDER-AGENTS.md"] = original })
-	agents := filepath.Join(home, ".agents", "kander", "AGENTS.md")
-	if err := os.MkdirAll(filepath.Dir(agents), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(agents, stale, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(agents); !os.IsNotExist(err) {
-		t.Fatalf("stale official copy must be removed: %v", err)
-	}
-}
-
-func TestPerformRemovesInstallerAgentsEntrySymlink(t *testing.T) {
-	home := setupInstallHome(t)
-	agents := filepath.Join(home, ".agents", "kander", "AGENTS.md")
-	if err := os.MkdirAll(filepath.Dir(agents), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("KANDER-AGENTS.md", agents); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(agents); !os.IsNotExist(err) {
-		t.Fatalf("installer symlink must be removed: %v", err)
-	}
-}
-
-func TestPerformKeepsLegacyByDefault(t *testing.T) {
-	home := setupInstallHome(t)
-	bin := filepath.Join(home, ".local", "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"onevoke", "kanban"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("legacy\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Legacy) < 2 || result.LegacyRemoved {
-		t.Fatalf("legacy=%v removed=%v", result.Legacy, result.LegacyRemoved)
-	}
-	for _, name := range []string{"onevoke", "kanban"} {
-		got, _ := os.ReadFile(filepath.Join(bin, name))
-		if string(got) != "legacy\n" {
-			t.Fatalf("%s mutated", name)
-		}
-	}
-}
-
-func TestPerformRemovesLegacyAfterConfirm(t *testing.T) {
-	home := setupInstallHome(t)
-	bin := filepath.Join(home, ".local", "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "onevoke"), []byte("legacy\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t), DeleteLegacy: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.LegacyRemoved {
-		t.Fatal("expected removal")
-	}
-	if _, err := os.Stat(filepath.Join(bin, "onevoke")); !os.IsNotExist(err) {
-		t.Fatal("legacy remains")
-	}
-}
-
-func TestPerformRejectsLegacyDirectory(t *testing.T) {
-	home := setupInstallHome(t)
-	if err := os.MkdirAll(filepath.Join(home, ".local", "bin", "onevoke"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
-	if err == nil || !strings.Contains(err.Error(), "onevoke") {
-		t.Fatalf("err=%v", err)
-	}
-}
-
-func TestPerformRejectsDirectoryTarget(t *testing.T) {
+func TestRepairRulesRejectsDirectoryTarget(t *testing.T) {
 	home := setupInstallHome(t)
 	blocked := filepath.Join(home, ".agents", "kander", "KANDER-AGENTS.md")
-	if err := os.MkdirAll(blocked, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)})
-	if err == nil || !strings.Contains(err.Error(), blocked) {
-		t.Fatalf("err=%v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(home, ".local", "bin", binaryName())); !os.IsNotExist(statErr) {
-		t.Fatal("wrote binary after reject")
-	}
+	testassert.NoErr(t, os.MkdirAll(blocked, 0o755))
+	testassert.ErrContains(t, testassert.ErrOf(performForTest(Request{CopyBinary: true, Source: stubBinary(t)})), blocked)
 }
 
 func TestPerformRejectsSourceSymlink(t *testing.T) {
 	setupInstallHome(t)
-	real := stubBinary(t)
 	link := filepath.Join(t.TempDir(), "linked-"+binaryName())
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("symlink: %v", err)
-	}
-	_, err := Perform(Request{CopyBinary: true, Language: "cn", Source: link})
-	if err == nil {
-		t.Fatal("expected symlink reject")
-	}
+	symlinkOrSkip(t, stubBinary(t), link)
+	testassert.Err(t, testassert.ErrOf(performForTest(Request{CopyBinary: true, Source: link})), "expected symlink reject")
 }
 
-func TestPerformProjectSkipsGlobal(t *testing.T) {
+func TestPerformCleansGlobalInjectionAndWritesNoRulesFile(t *testing.T) {
 	home := setupInstallHome(t)
-	canary := filepath.Join(home, "keep")
-	if err := os.WriteFile(canary, []byte("home-canary\n"), 0o644); err != nil {
-		t.Fatal(err)
+	claude := filepath.Join(home, ".claude", "CLAUDE.md")
+	testkit.WriteFile(t, claude, "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
+	testassert.NoErr(t, os.MkdirAll(filepath.Join(home, ".codex"), 0o755))
+	for i := range 2 {
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.False(t, result.LegacyCleanup.Err != nil || result.LegacyCleanup.Changed() != (i == 0), "run %d cleanup=%+v", i, result.LegacyCleanup)
 	}
-	project := initGitRepo(t, filepath.Join(t.TempDir(), "app"))
-	src := stubBinary(t)
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Mode: config.ModeProject, Project: project, Source: src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(project, ".kander", "bin", binaryName())
-	if result.DestBinary != dest {
-		t.Fatalf("dest=%s", result.DestBinary)
-	}
-	if _, err := os.Stat(dest); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(project, ".kander", "rules", "KANDER-AGENTS.md")); err != nil {
-		t.Fatal(err)
-	}
-	exclude, _ := os.ReadFile(filepath.Join(project, ".git", "info", "exclude"))
-	if !strings.Contains(string(exclude), "/.kander/") {
-		t.Fatalf("exclude=%q", exclude)
-	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Mode: config.ModeProject, Project: project, Source: src}); err != nil {
-		t.Fatal(err)
-	}
-	exclude2, _ := os.ReadFile(filepath.Join(project, ".git", "info", "exclude"))
-	if strings.Count(string(exclude2), "/.kander/") != 1 {
-		t.Fatalf("exclude duplicated: %q", exclude2)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
-		t.Fatal("touched global bin")
-	}
-	if _, err := os.Stat(filepath.Join(home, ".agents", "kander")); !os.IsNotExist(err) {
-		t.Fatal("touched global agents")
-	}
-	got, _ := os.ReadFile(canary)
-	if string(got) != "home-canary\n" {
-		t.Fatal("home mutated")
-	}
-}
-
-func TestPerformProjectFromLinkedWorktree(t *testing.T) {
-	setupInstallHome(t)
-	main := initGitRepo(t, filepath.Join(t.TempDir(), "app"))
-	linked := filepath.Join(t.TempDir(), "app-linked")
-	runGit(t, main, "-C", main, "worktree", "add", "-q", linked, "HEAD")
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Mode: config.ModeProject, Project: linked, Source: stubBinary(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result.DestBinary, filepath.Join(main, ".kander", "bin")) {
-		t.Fatalf("dest=%s", result.DestBinary)
-	}
-	if _, err := os.Stat(filepath.Join(linked, ".kander")); !os.IsNotExist(err) {
-		t.Fatal("installed into linked worktree")
-	}
-}
-
-func TestPerformProjectRejectsNonGitAndSymlink(t *testing.T) {
-	setupInstallHome(t)
-	_, err := Perform(Request{CopyBinary: true, Language: "cn", Mode: config.ModeProject, Project: t.TempDir(), Source: stubBinary(t)})
-	if err == nil {
-		t.Fatal("expected non-git reject")
-	}
-	project := initGitRepo(t, filepath.Join(t.TempDir(), "app"))
-	link := filepath.Join(t.TempDir(), "app-link")
-	if err := os.Symlink(project, link); err != nil {
-		t.Fatal(err)
-	}
-	_, err = Perform(Request{CopyBinary: true, Language: "cn", Mode: config.ModeProject, Project: link, Source: stubBinary(t)})
-	if err == nil {
-		t.Fatal("expected symlink reject")
-	}
-}
-
-func TestPerformProjectRejectsKanderSymlink(t *testing.T) {
-	setupInstallHome(t)
-	project := initGitRepo(t, filepath.Join(t.TempDir(), "app"))
-	outside := filepath.Join(t.TempDir(), "payload")
-	if err := os.Mkdir(outside, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("outside\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(project, ".kander")); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Perform(Request{CopyBinary: true, Language: "cn", Mode: config.ModeProject, Project: project, Source: stubBinary(t)})
-	if err == nil {
-		t.Fatal("expected .kander symlink reject")
-	}
-	got, _ := os.ReadFile(filepath.Join(outside, "keep"))
-	if string(got) != "outside\n" {
-		t.Fatal("followed symlink")
-	}
+	testassert.Eq(t, testkit.ReadFile(t, claude), "# Mine\n", "CLAUDE.md")
+	assertNotExist(t, filepath.Join(home, ".codex", "AGENTS.md"), "install wrote a global rules file")
+	assertNotExist(t, filepath.Join(home, ".cursor"), "install created a directory for an absent agent")
 }
 
 func TestPerformSkipsSelfCopy(t *testing.T) {
 	home := setupInstallHome(t)
-	src := stubBinary(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: src}); err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(home, ".local", "bin", binaryName())
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: dest})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Copied {
-		t.Fatal("expected skip")
-	}
+	mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+	result := mustPerform(t, Request{CopyBinary: true, Source: filepath.Join(home, ".local", "bin", binaryName())})
+	testassert.False(t, result.Copied, "expected skip")
 }
 
 func TestRepairRulesLeavesModifiedFile(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
+	mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
 	edited := filepath.Join(home, ".agents", "kander", "KANDER-CODE-RULES.md")
-	if err := os.WriteFile(edited, []byte("edited locally\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	paths, err := config.GlobalInstallPaths()
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := InspectRules(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Modified) != 1 || report.Modified[0] != "KANDER-CODE-RULES.md" {
-		t.Fatalf("modified=%v", report.Modified)
-	}
-	if err := os.Remove(filepath.Join(home, ".agents", "kander", "KANDER-AGENTS.md")); err != nil {
-		t.Fatal(err)
-	}
-	repair, err := RepairRules(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(repair.Rewritten) != 1 || repair.Rewritten[0] != "KANDER-AGENTS.md" {
-		t.Fatalf("rewritten=%v", repair.Rewritten)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".agents", "kander", "KANDER-AGENTS.md")); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := os.ReadFile(edited)
-	if string(got) != "edited locally\n" {
-		t.Fatalf("overwrote modified file: %q", got)
-	}
-	// A second repair must be silent: nothing left to rewrite.
-	again, err := RepairRules(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(again.Rewritten) != 0 {
-		t.Fatalf("second repair rewrote %v", again.Rewritten)
-	}
+	testkit.WriteFile(t, edited, "edited locally\n")
+	paths := mustGlobalPaths(t)
+	testassert.DeepEq(t, mustInspectRules(t, paths).Modified, []string{"KANDER-CODE-RULES.md"})
+	testassert.NoErr(t, os.Remove(filepath.Join(home, ".agents", "kander", "KANDER-AGENTS.md")))
+	testassert.DeepEq(t, mustRepairRules(t, paths).Rewritten, []string{"KANDER-AGENTS.md"})
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(home, ".agents", "kander", "KANDER-AGENTS.md"))))
+	testassert.Eq(t, testkit.ReadFile(t, edited), "edited locally\n", "overwrote modified file")
+
+	testassert.Len(t, mustRepairRules(t, paths).Rewritten, 0, "second repair rewrote files")
 }
 
 func TestRepairRulesUpgradesUnstampedOfficial(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
+	mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
 	agents := filepath.Join(home, ".agents", "kander")
-	if err := os.Remove(filepath.Join(agents, stateFileName)); err != nil {
-		t.Fatal(err)
-	}
-	legacy, err := os.ReadFile("testdata/legacy-KANDER-BASE-RULES.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(agents, "KANDER-BASE-RULES.md"), legacy, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	paths, err := config.GlobalInstallPaths()
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := InspectRules(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Outdated) != 1 || report.Outdated[0] != "KANDER-BASE-RULES.md" {
-		t.Fatalf("outdated=%v modified=%v", report.Outdated, report.Modified)
-	}
-	repair, err := RepairRules(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(repair.Rewritten) != 1 || repair.Rewritten[0] != "KANDER-BASE-RULES.md" {
-		t.Fatalf("rewritten=%v", repair.Rewritten)
-	}
-	want, err := rules.File("KANDER-BASE-RULES.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(filepath.Join(agents, "KANDER-BASE-RULES.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatal("did not upgrade official unstamped rule")
-	}
+	testassert.NoErr(t, os.Remove(filepath.Join(agents, stateFileName)))
+	testkit.WriteFile(t, filepath.Join(agents, "KANDER-BASE-RULES.md"), testkit.ReadFile(t, "testdata/legacy-KANDER-BASE-RULES.md"))
+	paths := mustGlobalPaths(t)
+	report := mustInspectRules(t, paths)
+	testassert.DeepEq(t, report.Outdated, []string{"KANDER-BASE-RULES.md"}, "modified=%v", report.Modified)
+	testassert.DeepEq(t, mustRepairRules(t, paths).Rewritten, []string{"KANDER-BASE-RULES.md"})
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(agents, "KANDER-BASE-RULES.md")), mustRuleFile(t, "KANDER-BASE-RULES.md"), "did not upgrade official unstamped rule")
 	state, err := loadRulesState(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Files) != len(rules.Names()) {
-		t.Fatalf("stamp files=%d", len(state.Files))
-	}
+	testassert.NoErr(t, err)
+	testassert.MapLen(t, state.Files, len(rules.Names()))
 }
 
 func TestRepairRulesBootstrapsStampWhenCurrent(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(home, ".agents", "kander", stateFileName)); err != nil {
-		t.Fatal(err)
-	}
-	paths, err := config.GlobalInstallPaths()
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := InspectRules(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Missing)+len(report.Outdated)+len(report.Modified) != 0 {
-		t.Fatalf("%+v", report)
-	}
-	repair, err := RepairRules(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(repair.Rewritten) != 0 {
-		t.Fatalf("rewrote converged rules: %v", repair.Rewritten)
-	}
+	mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+	testassert.NoErr(t, os.Remove(filepath.Join(home, ".agents", "kander", stateFileName)))
+	paths := mustGlobalPaths(t)
+	report := mustInspectRules(t, paths)
+	testassert.Eq(t, len(report.Missing)+len(report.Outdated)+len(report.Modified), 0, "%+v", report)
+	testassert.Len(t, mustRepairRules(t, paths).Rewritten, 0, "rewrote converged rules")
 	state, err := loadRulesState(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Files) != len(rules.Names()) {
-		t.Fatalf("stamp files=%d", len(state.Files))
-	}
-}
-
-func TestPerformUpdatesExistingConfigLanguage(t *testing.T) {
-	setupInstallHome(t)
-	cfg := config.DefaultConfig()
-	cfg.Language = "en"
-	cfg.WelcomeComplete = true
-	cfg.KanbanAgent = "claude"
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Language != "cn" {
-		t.Fatalf("language=%q", loaded.Language)
-	}
-	if loaded.KanbanAgent != "claude" || !loaded.WelcomeComplete {
-		t.Fatalf("other fields changed: %+v", loaded)
-	}
+	testassert.NoErr(t, err)
+	testassert.MapLen(t, state.Files, len(rules.Names()))
 }
 
 func TestPerformDoesNotCreateConfig(t *testing.T) {
 	setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
+	mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
 	exists, err := config.Exists()
-	if err != nil || exists {
-		t.Fatalf("exists=%v err=%v", exists, err)
-	}
+	testassert.False(t, err != nil || exists, "exists=%v err=%v", exists, err)
 }
 
 func TestGlobalSymlinkRuleIsNotFalseStamped(t *testing.T) {
 	home := setupInstallHome(t)
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
+	mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
 	dest := filepath.Join(home, ".agents", "kander", "KANDER-CODE-RULES.md")
 	target := filepath.Join(home, "dotfiles", "KANDER-CODE-RULES.md")
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, []byte("dotfiles copy\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(dest); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, dest); err != nil {
-		t.Skip(err)
-	}
-	if _, err := Perform(Request{CopyBinary: true, Language: "cn", Source: stubBinary(t)}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(dest)
-	if err != nil || string(got) != "dotfiles copy\n" {
-		t.Fatalf("symlink target changed: %q %v", got, err)
-	}
-	paths, err := config.GlobalInstallPaths()
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := InspectRules(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Outdated) != 0 {
-		t.Fatalf("outdated=%v", report.Outdated)
-	}
-	found := false
-	for _, name := range report.Modified {
-		if name == "KANDER-CODE-RULES.md" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("modified=%v", report.Modified)
-	}
+	testkit.WriteFile(t, target, "dotfiles copy\n")
+	testassert.NoErr(t, os.Remove(dest))
+	symlinkOrSkip(t, target, dest)
+	mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+	testassert.Eq(t, testkit.ReadFile(t, dest), "dotfiles copy\n", "symlink target changed")
+	report := mustInspectRules(t, mustGlobalPaths(t))
+	testassert.Len(t, report.Outdated, 0)
+	testassert.True(t, slices.Contains(report.Modified, "KANDER-CODE-RULES.md"), "modified=%v", report.Modified)
 }
 
 func TestWriteBinaryBusyRenameAside(t *testing.T) {
-	home := setupInstallHome(t)
-	dest := filepath.Join(home, ".local", "bin", binaryName())
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dest, []byte("old"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	origAside, origBusy, origWrite := asideOnBusy, fileIsBusy, writeExec
-	t.Cleanup(func() {
-		asideOnBusy = origAside
-		fileIsBusy = origBusy
-		writeExec = origWrite
-	})
-	calls := 0
-	asideOnBusy = func() bool { return true }
-	fileIsBusy = func(error) bool { return true }
-	writeExec = func(root, path string, data []byte, replace bool) error {
-		calls++
-		if calls == 1 {
-			return errors.New("sharing violation")
-		}
-		return origWrite(root, path, data, replace)
-	}
-	if err := writeBinary(dest, []byte("new-bytes")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(dest)
-	if err != nil || string(got) != "new-bytes" {
-		t.Fatalf("dest=%q err=%v", got, err)
-	}
-	aside, err := os.ReadFile(dest + ".old")
-	if err != nil || string(aside) != "old" {
-		t.Fatalf("aside=%q err=%v", aside, err)
+
+	for _, tc := range []struct {
+		name     string
+		failNext bool
+	}{
+		{"succeeds", false},
+		{"restores original on replacement failure", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setupInstallHome(t)
+			dest := testkit.WriteExecutable(t, filepath.Join(home, ".local", "bin"), binaryName(), "old")
+			origAside, origBusy, origWrite := asideOnBusy, fileIsBusy, writeExec
+			t.Cleanup(func() { asideOnBusy, fileIsBusy, writeExec = origAside, origBusy, origWrite })
+			calls := 0
+			asideOnBusy = func() bool { return true }
+			fileIsBusy = func(error) bool { return true }
+			writeExec = func(root, path string, data []byte, replace bool) error {
+				calls++
+				if calls == 1 {
+					return errors.New("sharing violation")
+				}
+				if tc.failNext {
+					return errors.New("write failed")
+				}
+				return origWrite(root, path, data, replace)
+			}
+			err := writeBinary(dest, []byte("new-bytes"))
+			if tc.failNext {
+				testassert.Err(t, err, "expected replacement failure")
+				testassert.Eq(t, testkit.ReadFile(t, dest), "old", "restored")
+				return
+			}
+			testassert.NoErr(t, err)
+			testassert.Eq(t, testkit.ReadFile(t, dest), "new-bytes")
+			testassert.Eq(t, testkit.ReadFile(t, dest+".old"), "old")
+		})
 	}
 }
 
-func TestFinishSuccessfulInstallAlwaysHandoffs(t *testing.T) {
+func TestHandoffStartsTheInstalledEntry(t *testing.T) {
 	home := setupInstallHome(t)
-	src := stubBinary(t)
-	result, err := Perform(Request{CopyBinary: true, Language: "cn", Source: src})
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
 	dest := filepath.Join(home, ".local", "bin", binaryName())
-	if result.DestBinary != dest {
-		t.Fatalf("dest=%s", result.DestBinary)
-	}
+	testassert.Eq(t, result.DestBinary, dest)
 
 	var calls int
 	var gotDest string
@@ -670,36 +401,22 @@ func TestFinishSuccessfulInstallAlwaysHandoffs(t *testing.T) {
 	handoff = func(path string, argv, env []string) error {
 		calls++
 		gotDest = path
-		gotArgv = append([]string(nil), argv...)
-		gotEnv = append([]string(nil), env...)
+		gotArgv = slices.Clone(argv)
+		gotEnv = slices.Clone(env)
 		return nil
 	}
 	t.Cleanup(func() { handoff = defaultHandoff })
-	// The wizard marks the installer's own environment as a CLI language override.
+
 	t.Setenv(config.EnvLangCLI, "1")
 	t.Setenv(config.EnvLang, "ja")
-
-	if code := finishSuccessfulInstall(result, "cn"); code != 0 {
-		t.Fatalf("code=%d", code)
-	}
-	if calls != 1 || gotDest != dest {
-		t.Fatalf("first handoff: calls=%d dest=%q", calls, gotDest)
-	}
+	testassert.NoErr(t, Handoff(result.RunBinary, "cn"))
+	testassert.False(t, calls != 1 || gotDest != dest, "first handoff: calls=%d dest=%q", calls, gotDest)
 	assertHandoffInvocation(t, dest, "cn", gotArgv, gotEnv)
 
-	// Re-install from the destination itself (same file); handoff must still run.
-	same, err := Perform(Request{CopyBinary: true, Language: "en", Source: dest})
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls = 0
-	gotArgv, gotEnv = nil, nil
-	if code := finishSuccessfulInstall(same, "en"); code != 0 {
-		t.Fatalf("same-file code=%d", code)
-	}
-	if calls != 1 || gotDest != dest {
-		t.Fatalf("same-file handoff: calls=%d dest=%q", calls, gotDest)
-	}
+	same := mustPerform(t, Request{CopyBinary: true, Source: dest})
+	calls, gotArgv, gotEnv = 0, nil, nil
+	testassert.NoErr(t, Handoff(same.RunBinary, "en"))
+	testassert.False(t, calls != 1 || gotDest != dest, "same-file handoff: calls=%d dest=%q", calls, gotDest)
 	assertHandoffInvocation(t, dest, "en", gotArgv, gotEnv)
 }
 
@@ -713,17 +430,192 @@ func TestWizardDefaultKeepsJapanese(t *testing.T) {
 	config.ApplyLanguageArgument(nil)
 	config.BindConfigLanguage(nil)
 	lang := config.ResolveLanguage()
-	if lang != "ja" {
-		t.Fatalf("ResolveLanguage=%q", lang)
+	testassert.Eq(t, lang, "ja", "ResolveLanguage=%q", lang)
+	testassert.True(t, supportedLanguage(lang), "wizard must accept ja as a default language")
+}
+
+type testInstall struct {
+	Result
+	LegacyCleanup LegacyCleanup
+}
+
+func performForTest(req Request) (testInstall, error) {
+	result, err := Perform(req)
+	out := testInstall{Result: result}
+	if err != nil {
+		return out, err
 	}
-	if !supportedLanguage(lang) {
-		t.Fatal("wizard must accept ja as a default language")
+	if _, err := RepairRules(result.Paths); err != nil {
+		return out, err
 	}
-	req := Request{CopyBinary: true, Language: lang, Mode: config.ModeGlobal}
-	if !supportedLanguage(req.Language) {
-		req.Language = "cn"
+	out.LegacyCleanup = CleanLegacy(result.Paths)
+	return out, nil
+}
+
+func TestLooksLikeModule(t *testing.T) {
+	for _, tt := range []struct {
+		name, firstLine string
+		want            bool
+	}{
+		{"Kander v2", "module github.com/dualface/kander/v2", true},
+		{"unrelated module", "module example.com/other", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			testkit.WriteFile(t, filepath.Join(dir, "go.mod"), tt.firstLine+"\n\ngo 1.25.0\n")
+			testassert.CheckEq(t, looksLikeModule(dir), tt.want, "first line %q", tt.firstLine)
+		})
 	}
-	if req.Language != "ja" {
-		t.Fatalf("wizard default should stay ja, got %q", req.Language)
+}
+
+func TestInstallIgnoresObsoleteServerSibling(t *testing.T) {
+	setupInstallHome(t)
+	source := stubBinary(t)
+
+	testassert.NoErr(t, os.Mkdir(filepath.Join(filepath.Dir(source), componentBinaryName("kander-server")), 0o700))
+	result := mustPerform(t, Request{CopyBinary: true, Source: source})
+	assertNotExist(t, filepath.Join(result.Paths.BinDir, componentBinaryName("kander-server")), "installer copied obsolete component")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(result.DestBinary)))
+}
+
+func TestRemoveStartupState(t *testing.T) {
+	paths := config.InstallPaths{RulesDir: t.TempDir()}
+	state := filepath.Join(paths.RulesDir, startupStateFileName)
+	other := filepath.Join(paths.RulesDir, "KANDER-AGENTS.md")
+	for _, path := range []string{state, other} {
+		testkit.WriteFile(t, path, "{}")
 	}
+	testassert.NoErr(t, testassert.ErrOf(RemoveStartupState(paths)))
+	assertNotExist(t, state, "startup file stays")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(other)), "another file was removed")
+	testassert.NoErr(t, testassert.ErrOf(RemoveStartupState(paths)), "missing file")
+}
+
+func setRunningExecutable(t *testing.T, path string) {
+	t.Helper()
+	old := lookupExecutable
+	lookupExecutable = func() (string, error) { return path, nil }
+	t.Cleanup(func() { lookupExecutable = old })
+}
+
+func TestRunningFromGlobalEntry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Homebrew links and executable bits are POSIX")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	isolateHostHomebrew(t)
+	useBrewLookup(t)
+
+	prefix := t.TempDir()
+	cellar := writeFakeKander(t, filepath.Join(prefix, "Cellar", "kander", "2.0.0", "bin"))
+	brewBin := filepath.Join(prefix, "bin")
+	mustSymlink(t, cellar, filepath.Join(brewBin, "kander"))
+	t.Setenv("PATH", brewBin)
+	setRunningExecutable(t, cellar)
+	testassert.True(t, mustRunningFromGlobalEntry(t), "Homebrew Cellar binary")
+
+	dev := writeFakeKander(t, t.TempDir())
+	setRunningExecutable(t, dev)
+	testassert.False(t, mustRunningFromGlobalEntry(t), "development build")
+
+	direct := filepath.Join(home, ".local", "bin")
+	copied := writeFakeKander(t, direct)
+	t.Setenv("PATH", direct)
+	setRunningExecutable(t, copied)
+	testassert.True(t, mustRunningFromGlobalEntry(t), "copied entry")
+
+	testassert.NoErr(t, os.Remove(copied))
+	t.Setenv("PATH", "")
+	setRunningExecutable(t, dev)
+	testassert.False(t, mustRunningFromGlobalEntry(t), "no global entry")
+}
+
+func TestInstallDoesNotImportTUI(t *testing.T) {
+	out, err := exec.Command("go", "list", "-f", "{{join .Deps \"\\n\"}}", ".").CombinedOutput()
+	testassert.NoErr(t, err, "go list:\n%s", out)
+	for dep := range strings.SplitSeq(string(out), "\n") {
+		testassert.False(t, strings.HasSuffix(dep, "/internal/tui"), "internal/install depends on internal/tui: %s", dep)
+	}
+}
+
+func TestParseCopyAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"y", true}, {"Y", true}, {" yes ", true}, {"YES", true},
+		{"n", false}, {"N", false}, {"no", false}, {"", false}, {"maybe", false}, {"yep", false},
+	} {
+		testassert.Eq(t, parseCopyAnswer(tc.in), tc.want, "parseCopyAnswer(%q)", tc.in)
+	}
+}
+
+func TestRunCopyYesNoLineInput(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
+	previousIn, previousOut := copyPromptIn, copyPromptOut
+	t.Cleanup(func() { copyPromptIn, copyPromptOut = previousIn, previousOut })
+	check := pathCheck{Current: "/tmp/kander"}
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"y\n", true}, {"yes\n", true}, {"n\n", false}, {"\n", false}, {"", false}, {"nope\n", false},
+	} {
+		var out strings.Builder
+		copyPromptIn, copyPromptOut = strings.NewReader(tc.in), &out
+		got, err := runCopyYesNo(check, "/home/user/.local/bin/kander")
+		testassert.False(t, err != nil || got != tc.want, "in=%q got=%v err=%v", tc.in, got, err)
+		text := out.String()
+		testassert.False(t, !strings.Contains(text, config.Text("install.copy_question")) || !strings.Contains(text, config.Text("install.copy_yn")), "prompt missing question or y/n: %s", text)
+	}
+
+	copyPromptIn, copyPromptOut = strings.NewReader(""), io.Discard
+	got, err := runCopyYesNo(pathCheck{Current: "cur"}, "dest")
+	testassert.False(t, err != nil || got, "EOF must decline: got=%v err=%v", got, err)
+}
+
+func assertHandoffInvocation(t *testing.T, dest, lang string, argv, env []string) {
+	t.Helper()
+	testassert.DeepEq(t, argv, []string{dest}, "handoff argv")
+	var langEntries []string
+	for _, entry := range env {
+		testassert.False(t, strings.HasPrefix(entry, config.EnvLangCLI+"="), "handoff env keeps %s: %v", config.EnvLangCLI, env)
+		if strings.HasPrefix(entry, config.EnvLang+"=") {
+			langEntries = append(langEntries, entry)
+		}
+	}
+	testassert.DeepEq(t, langEntries, []string{config.EnvLang + "=" + lang}, "handoff %s entries", config.EnvLang)
+	testassert.True(t, slices.Contains(env, EnvPostInstall+"=1"), "missing %s in env: %v", EnvPostInstall, env)
+}
+
+func TestHandoffLanguageLetsConfigLanguageWin(t *testing.T) {
+	setupInstallHome(t)
+	for _, name := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		t.Setenv(name, "")
+	}
+	var gotArgv, gotEnv []string
+	handoff = func(_ string, argv, env []string) error {
+		gotArgv, gotEnv = argv, env
+		return nil
+	}
+	t.Cleanup(func() { handoff = defaultHandoff })
+	t.Setenv(config.EnvLangCLI, "1")
+	t.Setenv(config.EnvLang, "en")
+	testassert.NoErr(t, launchInstalled("kander", "ja"))
+
+	for _, entry := range gotEnv {
+		name, value, _ := strings.Cut(entry, "=")
+		if name == "" {
+			continue
+		}
+		t.Setenv(name, value)
+	}
+
+	config.ApplyLanguageArgument(gotArgv)
+	t.Cleanup(func() { config.BindConfigLanguage(nil) })
+	testassert.Eq(t, config.ResolveLanguage(), "ja", "without a config language ResolveLanguage")
+	config.BindConfigLanguage(&config.Config{Language: "en"})
+	testassert.Eq(t, config.ResolveLanguage(), "en", "with config language en ResolveLanguage")
 }

@@ -1,18 +1,21 @@
 package launch
 
 import (
-	"fmt"
+	"context"
 	"os"
+	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/process"
-	"github.com/dualface/kander/internal/terminal"
-	_ "github.com/dualface/kander/internal/terminal/builtin"
-	"github.com/dualface/kander/internal/terminal/direct"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/terminal"
+	_ "github.com/dualface/kander/v2/internal/terminal/builtin"
+	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
+
+const launchCommandTimeout = 30 * time.Second
 
 const (
 	sessionField = board.FieldSession
@@ -25,7 +28,6 @@ const (
 	resumeOutputLimit    = 8192
 )
 
-// AgentSession is the session identity written into the task card so resume can wake it.
 type AgentSession struct {
 	Agent     string
 	Reference string
@@ -38,41 +40,34 @@ func (s AgentSession) Render() string {
 	return s.Agent + " " + s.Reference
 }
 
-// LaunchPlan is the result of the launcher preflight checks run before claiming; a failed check does not claim the card.
 type LaunchPlan struct {
-	warning         func(string)
-	sessionFinalize func(AgentSession) error
-	// judge decides what a failed launch may destroy. A launch that owns no
-	// start attempt leaves it nil and always cleans up.
-	judge func() launchVerdict
-	// processRecord records the identity of a process without a pane. A launch
-	// that owns no execution record leaves it nil.
-	processRecord func(pid int, running func() bool) <-chan struct{}
-	// sessionFileDeclared marks an agent whose session.file declaration means
-	// its own integration reports a path-kind session identity; the proactive
-	// id report is skipped for it.
+	diagnostics         *launchDiagnostics
+	warning             func(string)
+	sessionFinalize     func(AgentSession) error
+	skipSessionMarker   bool
+	judge               func() launchVerdict
+	processRecord       func(pid int, running func() bool) <-chan struct{}
 	sessionFileDeclared bool
-	// processName is the foreground command of the running agent; the pane
-	// watch accepts it as proof that the shell got past cd.
-	processName string
-	// agent and programStatusApp name the agent of this launch and the OSC
-	// 7501 app it declares; a program status terminal is delivered to only
-	// once its pane reports that app.
-	agent            string
-	programStatusApp string
-	Launcher         string
-	Target           terminal.Target
-	PromptDelivery   config.PromptDelivery
-	Prompt           string
-
-	// extendedTimeouts carries extended_launch_timeouts into the launch-time
-	// waits; see launchTimeout.
-	extendedTimeouts bool
+	agentDef            config.AgentDefinition
+	agent               string
+	programStatusApp    string
+	Launcher            string
+	Target              terminal.Target
+	originBackend       terminal.Backend
+	originEnv           map[string]string
+	PromptDelivery      config.PromptDelivery
+	beforePrompt        func() error
+	beforeAgentCommand  func() error
+	Prompt              string
+	rename              sessionRename
+	interrupted         func() error
+	extendedTimeouts    bool
 }
 
-// backend returns the terminal backend of the resolved launcher. An unknown
-// name launches in the foreground, as the launcher switch always did.
 func (p LaunchPlan) backend() terminal.Backend {
+	if p.originBackend != nil {
+		return p.originBackend
+	}
 	if backend, ok := terminal.Lookup(p.Launcher); ok {
 		return backend
 	}
@@ -80,20 +75,23 @@ func (p LaunchPlan) backend() terminal.Backend {
 	return backend
 }
 
-// launchTimeout returns the budget of one launch-time wait that takes base
-// when extended_launch_timeouts is off.
 func (p LaunchPlan) launchTimeout(base time.Duration) time.Duration {
 	return config.LaunchTimeout(p.extendedTimeouts, base)
 }
 
-// warn reports a launch warning to the caller's collector, or to stderr when
-// the caller collects none.
 func (p LaunchPlan) warn(message string) {
 	if p.warning != nil {
 		p.warning(message)
 		return
 	}
-	fmt.Fprint(os.Stderr, message)
+	command.Notify("launch_warning", message)
+}
+
+func (p LaunchPlan) interruption() error {
+	if p.interrupted == nil {
+		return nil
+	}
+	return p.interrupted()
 }
 
 func (p LaunchPlan) judgeFailure() launchVerdict {
@@ -107,20 +105,15 @@ func (p LaunchPlan) capabilities() terminal.Capabilities {
 	return p.backend().Capabilities()
 }
 
-// OccupiesTerminal reports that the agent runs in the current terminal, so the
-// caller must wait for it to exit.
 func (p LaunchPlan) OccupiesTerminal() bool {
 	caps := p.capabilities()
 	return !caps.Container && !caps.Detached
 }
 
-// address is the terminal address of a launch outcome.
 func (p LaunchPlan) address(outcome LaunchOutcome) terminal.Address {
 	return terminal.Address{Session: p.Target.Session, Container: outcome.Container, Pane: outcome.Pane}
 }
 
-// OpaqueAddress renders the backend part of the container address of a
-// launch, without the launcher prefix; it is empty without a container.
 func OpaqueAddress(plan LaunchPlan, outcome LaunchOutcome) string {
 	if !plan.capabilities().Container {
 		return ""
@@ -128,45 +121,67 @@ func OpaqueAddress(plan LaunchPlan, outcome LaunchOutcome) string {
 	return plan.backend().OpaqueAddress(plan.address(outcome))
 }
 
-// spawnConn runs launch-time terminal commands as plain child processes.
 func spawnConn(plan LaunchPlan) terminal.Conn {
+	if len(plan.originEnv) > 0 {
+		return terminal.Conn{
+			Program:  plan.Target.Program,
+			Run:      terminal.SpawnRunnerWithEnv(plan.originEnv),
+			RunInput: terminal.ProbeInputRunnerWithEnv(plan.originEnv),
+			RunEnv:   terminal.ProbeEnvRunnerWithEnv(plan.originEnv),
+		}
+	}
 	return terminal.Conn{Program: plan.Target.Program, Run: terminal.SpawnRunner}
 }
 
-// boundedSpawnConn bounds each launch-time command by the probe budget.
 func boundedSpawnConn(plan LaunchPlan) terminal.Conn {
-	return terminal.Conn{Program: plan.Target.Program, Run: terminal.SpawnRunnerWithin(probe.DefaultCommandTimeout)}
+	if len(plan.originEnv) > 0 {
+		return terminal.Conn{
+			Program:  plan.Target.Program,
+			Run:      terminal.SpawnRunnerWithinWithEnv(launchCommandTimeout, plan.originEnv),
+			RunInput: terminal.ProbeInputRunnerWithEnv(plan.originEnv),
+			RunEnv:   terminal.ProbeEnvRunnerWithEnv(plan.originEnv),
+		}
+	}
+	return terminal.Conn{Program: plan.Target.Program, Run: spawnRunnerWithin(launchCommandTimeout)}
 }
 
-// probeConn runs pane probes with process-tree ownership and probe budgets.
+func commandContext(deadline time.Time) (context.Context, context.CancelFunc) {
+	timeout := launchCommandTimeout
+	if !deadline.IsZero() {
+		timeout = min(timeout, deadline.Sub(nowFn()))
+	}
+	return context.WithTimeout(context.Background(), timeout)
+}
+
 func probeConn(plan LaunchPlan) terminal.Conn {
+	if len(plan.originEnv) > 0 {
+		return terminal.Conn{
+			Program:  plan.Target.Program,
+			Run:      terminal.ProbeRunnerWithEnv(plan.originEnv),
+			RunInput: terminal.ProbeInputRunnerWithEnv(plan.originEnv),
+			RunEnv:   terminal.ProbeEnvRunnerWithEnv(plan.originEnv),
+		}
+	}
 	return terminal.Conn{Program: plan.Target.Program, Run: terminal.ProbeRunner}
 }
 
-// LaunchOutcome is the process or terminal address of one launch.
 type LaunchOutcome struct {
-	Process   *os.Process
-	Wait      func() (int, error)
-	Poll      func() *int
-	Container string
-	Pane      string
-	// SessionMarked: the pane carries the session marker of this launch. Only a
-	// PaneMetadata backend writes one, and without it no probe can prove the
-	// executor alive.
+	Replayed      bool
+	Process       *os.Process
+	Wait          func() (int, error)
+	Poll          func() *int
+	Container     string
+	Pane          string
 	SessionMarked bool
-	// IdentityDone closes when the process identity step ended. It is nil for a
-	// launch that records none.
-	IdentityDone <-chan struct{}
+	IdentityDone  <-chan struct{}
 }
 
-// LaunchFailure is a failed launch, together with the result of closing the container created by this attempt.
 type LaunchFailure struct {
 	DeliveryUnknown bool
 	Err             error
 	CloseError      string
 	Verdict         launchVerdict
-	// Outcome is what the attempt left running, as far as it got.
-	Outcome LaunchOutcome
+	Outcome         LaunchOutcome
 }
 
 func (f *LaunchFailure) Error() string {
@@ -183,20 +198,48 @@ func (f *LaunchFailure) Unwrap() error {
 	return f.Err
 }
 
-// CleanupResult is the outcome of cleaning up the old container after a takeover. The dismiss/takeover package fills in the hook.
-type CleanupResult struct {
-	Cleaned   bool
-	OldWindow string
-	Channel   string
-	Container string
-	Detail    string
+func metadataFrom(text, name string) string {
+	return board.MetadataFrom(text, name)
 }
 
-// CleanupTakeover is assigned by the dismiss package once it exposes its API; while unset, start/resume report N/A.
-// oldWindow is the address locateOldExecutor found, not always the recorded WINDOW.
-var CleanupTakeover func(oldWindow string, oldSession AgentSession, newWindow string, timeout float64) CleanupResult
+func windowName(entry board.Entry, text string) string {
+	title := board.TitleFrom(text)
+	var b strings.Builder
+	lastDash := false
+	for _, r := range title {
+		if r < 32 {
+			continue
+		}
+		if r == ' ' || r == '\t' {
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('-')
+				lastDash = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastDash = false
+	}
+	label := strings.Trim(b.String(), "-")
+	untitled := t("board.untitled")
+	if label == "" || title == untitled {
+		slug := strings.TrimSuffix(entry.TaskID[9:], "-task")
+		label = slug
+	}
+	name := "kb-" + label
+	runes := []rune(name)
+	if len(runes) > 50 {
+		name = string(runes[:50])
+	}
+	return name
+}
+
+func locationOf(plan LaunchPlan, outcome LaunchOutcome) string {
+	return terminal.FormatAddress(plan.backend(), plan.address(outcome))
+}
 
 var (
+	spawnRunnerWithin   = terminal.SpawnRunnerWithin
 	lookPath            = lookPathExec
 	resolveAgent        = process.ResolveAgentProgram
 	newInvocation       = process.NewProcessInvocation
@@ -212,16 +255,5 @@ var (
 	stderrIsTTY         = func() bool { return fileIsTTY(os.Stderr) }
 	sleepFn             = time.Sleep
 	nowFn               = time.Now
-	recordWindowFn      = board.RecordExecutionWindow
 	startProcessFn      = startProcess
-	boardRootFn         = board.BoardRoot
-	loadBoardFn         = board.LoadBoard
-	locateFn            = board.Locate
-	readDocumentFn      = board.ReadDocument
-	beginStartFn        = board.BeginTaskStart
-	beginTakeoverFn     = board.BeginTakeover
-	confirmStartFn      = board.ConfirmTaskStart
-	readStandingFn      = board.ReadExecutionStanding
-	adoptExecutionFn    = board.AdoptExecution
-	findAdoptSessionsFn = listAdoptSessions
 )

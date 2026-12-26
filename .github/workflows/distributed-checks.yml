@@ -1,0 +1,126 @@
+name: distributed-checks
+
+on:
+  push:
+    branches: [main, v2, v2-distributed-execution]
+  pull_request:
+    branches: [main, v2]
+  workflow_dispatch:
+
+concurrency:
+  group: distributed-canonical-temp-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/v2' }}
+
+permissions:
+  contents: read
+
+jobs:
+  retirement-boundary:
+    name: Upgrade, standalone execution and handoff
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Check the migration boundary and preserved workflows
+        run: |
+          go test -list '^TestRetirement' ./internal/server | grep -E '^TestRetirement'
+          go test -count=1 -timeout=10m -run '^TestRetirement' ./internal/server
+
+  basic:
+    name: Basic checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Formatting
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt -l lists files that are not formatted:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+      - name: Check workflow entry coverage against registered routes
+        run: go test ./server -run "^TestWorkflowEntryCoverageMatchesRoutes$" -count=1
+      - name: Static analysis (linux, darwin, windows) and platform-neutral tests
+        run: |
+          packages=()
+          while IFS= read -r package; do
+            if [ -n "$package" ]; then packages+=("$package"); fi
+          done < <(bash scripts/platform-test-packages.sh --linux-only)
+          if [ "${#packages[@]}" -eq 0 ]; then echo "no platform-neutral packages are listed" >&2; exit 1; fi
+          logs="$RUNNER_TEMP/basic-logs"
+          mkdir -p "$logs"
+          names=()
+          pids=()
+          for goos in linux darwin windows; do
+            GOOS=$goos go vet ./... > "$logs/vet-$goos.log" 2>&1 &
+            names+=("GOOS=$goos go vet ./...")
+            pids+=("$!")
+          done
+          go test -count=1 -timeout 10m "${packages[@]}" > "$logs/tests.log" 2>&1 &
+          names+=("go test of the platform-neutral packages")
+          pids+=("$!")
+          files=(vet-linux vet-darwin vet-windows tests)
+          failed=0
+          for i in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::${names[$i]} (exit $status)"
+            cat "$logs/${files[$i]}.log"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${names[$i]} failed with exit status $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Build kander (linux, darwin, windows)
+        run: |
+          for goos in linux darwin windows; do
+            GOOS=$goos go build -o "$RUNNER_TEMP/kander-$goos" ./cmd/kander
+          done
+      - name: Plugin tests
+        working-directory: integrations/kander-dsh
+        run: node --test "test/*.test.mjs"
+      - name: WinGet manifest template
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/winget"
+          mkdir -p "$work/beta-only/manifests/d/Dualface/Kander/Beta/2.0.0-beta.1" \
+            "$work/released/manifests/d/Dualface/Kander/2.0.0"
+          zero=0000000000000000000000000000000000000000000000000000000000000000
+          printf '%s  kander-windows-amd64.zip\n%s  kander-windows-arm64.zip\n' "$zero" "$zero" > "$work/checksums.txt"
+          dry() { ./scripts/sync-winget.sh --dry-run --checksums "$work/checksums.txt" --release-date 2026-01-01 "$@"; }
+          for tag in v2.1.0 v2.1.0-beta.3; do
+            out="$(dry "$tag")"
+            for want in 'InstallerType: zip' 'NestedInstallerType: portable' 'RelativeFilePath: kander.exe' \
+              'PortableCommandAlias: kander' 'kander-windows-amd64.zip' 'kander-windows-arm64.zip'; do
+              grep -qF "$want" <<< "$out" || { echo "::error::$tag manifests lack: $want" >&2; exit 1; }
+            done
+          done
+          stable="$(dry --existing-tree "$work/beta-only" v2.1.0)"
+          grep -qx 'path: manifests/d/Dualface/Kander/2.1.0' <<< "$stable"
+          grep -qx 'PackageIdentifier: Dualface.Kander' <<< "$stable"
+          grep -qx 'pr_kind: New package' <<< "$stable"
+          grep -qx 'pr_kind: New version' <<< "$(dry --existing-tree "$work/released" v2.1.0)"
+          beta="$(dry --existing-tree "$work/beta-only" v2.1.0-beta.3)"
+          grep -qx 'path: manifests/d/Dualface/Kander/Beta/2.1.0-beta.3' <<< "$beta"
+          grep -qx 'PackageIdentifier: Dualface.Kander.Beta' <<< "$beta"
+          grep -qx 'pr_kind: New version' <<< "$beta"
+          grep -qx 'ReleaseNotes: Prerelease build of Kander 2.x. Stable releases are published as Dualface.Kander.' <<< "$beta"
+          if dry v1.2.3 > /dev/null 2>&1; then
+            echo "::error::scripts/sync-winget.sh accepted the 1.x tag v1.2.3" >&2
+            exit 1
+          fi
+          go test -list '^TestWinget' ./scripts | grep -E '^TestWinget'
+          go test -count=1 -timeout=5m -run '^TestWinget' ./scripts

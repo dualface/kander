@@ -2,26 +2,33 @@ package rules
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 )
 
-// Cross references inside the published files take two forms: a rule file name followed by
-// one or more quoted section names, and a relative path below templates/ or snippets/. Both
-// must resolve, or an agent sent to a section or a snippet finds nothing there. A referable
-// name is a Markdown heading, a bold title line, or the label of a `- Label: ...` bullet.
 var (
-	sectionReference = regexp.MustCompile("`(KANDER-[A-Z-]+\\.md)`((?:,? ?(?:and |or )?\"[^\"]+\")+)")
-	quotedName       = regexp.MustCompile(`"([^"]+)"`)
-	pathReference    = regexp.MustCompile(`(?:snippets|templates)/[A-Za-z0-9_./-]+\.md`)
-	pathSection      = regexp.MustCompile("`?((?:snippets|templates)/[A-Za-z0-9_./-]+\\.md)`?((?:,? ?(?:and |or )?\"[^\"]+\")+)")
-	sourceLine       = regexp.MustCompile(`(?m)^Source: moved from .*$`)
-	headingLine      = regexp.MustCompile(`(?m)^(?:#{2,6}\s+(.+?)\s*|\*\*(.+?)\*\*\s*|- ([A-Z][^:\n]{2,60}):.*)$`)
+	sectionReference  = regexp.MustCompile("`(KANDER-[A-Z-]+\\.md)`((?:,? ?(?:and |or )?\"[^\"]+\")+)")
+	bareRuleReference = regexp.MustCompile(`KANDER-[A-Z-]+\.md`)
+	hashReference     = regexp.MustCompile("`((?:KANDER-[A-Z-]+\\.md|(?:snippets|templates|leader)/[A-Za-z0-9_./-]+\\.md))#([^`\n]+)`")
+	markdownLink      = regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)\)`)
+	quotedName        = regexp.MustCompile(`"([^"]+)"`)
+	pathReference     = regexp.MustCompile(`(?:snippets|templates|leader)/[A-Za-z0-9_./-]+\.md`)
+	pathSection       = regexp.MustCompile("`?((?:snippets|templates|leader)/[A-Za-z0-9_./-]+\\.md)`?((?:,? ?(?:and |or )?\"[^\"]+\")+)")
+	headingLine       = regexp.MustCompile(`(?m)^(?:#{1,6}\s+(.+?)\s*|\*\*(.+?)\*\*\s*|- ([A-Z][^:\n]{2,60}):.*)$`)
+	slugStrip         = regexp.MustCompile(`[^a-z0-9 -]+`)
 )
 
-// headings returns every referable name of one embedded file.
+func headingSlug(title string) string {
+	s := strings.ToLower(strings.TrimSpace(title))
+	s = strings.ReplaceAll(s, "`", "")
+	s = slugStrip.ReplaceAllString(s, "")
+	s = strings.Join(strings.Fields(s), "-")
+	return s
+}
+
 func headings(t *testing.T, name string) map[string]bool {
 	t.Helper()
 	data, err := File(name)
@@ -37,7 +44,11 @@ func headings(t *testing.T, name string) map[string]bool {
 		if title == "" {
 			title = match[3]
 		}
-		out[strings.TrimSpace(title)] = true
+		trimmed := strings.TrimSpace(title)
+		out[trimmed] = true
+		if slug := headingSlug(trimmed); slug != "" {
+			out["#"+slug] = true
+		}
 	}
 	return out
 }
@@ -49,27 +60,68 @@ func brokenReferences(t *testing.T, files map[string]string) []string {
 		exists[name] = true
 	}
 	headingCache := map[string]map[string]bool{}
+	loadHeadings := func(target string) map[string]bool {
+		if headingCache[target] == nil {
+			headingCache[target] = headings(t, target)
+		}
+		return headingCache[target]
+	}
 	var broken []string
 	for name, text := range files {
-		// A moved snippet records where its text came from; that section no longer exists there.
-		text = sourceLine.ReplaceAllString(text, "")
+		for _, target := range bareRuleReference.FindAllString(text, -1) {
+			if !exists[target] {
+				broken = append(broken, fmt.Sprintf("%s: references missing rule file %s", name, target))
+			}
+		}
 		for _, match := range sectionReference.FindAllStringSubmatch(text, -1) {
 			target := match[1]
 			if !exists[target] {
 				broken = append(broken, fmt.Sprintf("%s: references missing file %s", name, target))
 				continue
 			}
-			if headingCache[target] == nil {
-				headingCache[target] = headings(t, target)
-			}
+			h := loadHeadings(target)
 			for _, quoted := range quotedName.FindAllStringSubmatch(match[2], -1) {
-				if !headingCache[target][quoted[1]] {
+				if !h[quoted[1]] {
 					broken = append(broken, fmt.Sprintf("%s: references %s %q, no such section", name, target, quoted[1]))
 				}
 			}
 		}
+		for _, match := range hashReference.FindAllStringSubmatch(text, -1) {
+			target, fragment := match[1], strings.TrimSpace(match[2])
+			if !exists[target] {
+				broken = append(broken, fmt.Sprintf("%s: references missing file %s#%s", name, target, fragment))
+				continue
+			}
+			h := loadHeadings(target)
+			if !h[fragment] && !h["#"+headingSlug(fragment)] {
+				broken = append(broken, fmt.Sprintf("%s: references %s#%s, no such section", name, target, fragment))
+			}
+		}
+		for _, match := range markdownLink.FindAllStringSubmatch(text, -1) {
+			raw := match[1]
+			if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "kander-server:") || strings.HasPrefix(raw, "file://") {
+				continue
+			}
+			relPath, fragment, hasFrag := strings.Cut(raw, "#")
+			target := name
+			if relPath != "" {
+				if !strings.HasSuffix(relPath, ".md") {
+					continue
+				}
+				target = path.Clean(path.Join(path.Dir(name), relPath))
+				if !exists[target] {
+					broken = append(broken, fmt.Sprintf("%s: link targets missing file %s", name, raw))
+					continue
+				}
+			}
+			if hasFrag && fragment != "" {
+				h := loadHeadings(target)
+				if !h["#"+strings.ToLower(fragment)] && !h[fragment] {
+					broken = append(broken, fmt.Sprintf("%s: link %s references missing heading #%s", name, raw, fragment))
+				}
+			}
+		}
 		for _, line := range strings.Split(text, "\n") {
-			// A "(pending)" row announces a snippet a later card adds; it is not a reference yet.
 			if strings.Contains(line, "(pending)") {
 				continue
 			}
@@ -84,11 +136,9 @@ func brokenReferences(t *testing.T, files map[string]string) []string {
 			if !exists[target] {
 				continue
 			}
-			if headingCache[target] == nil {
-				headingCache[target] = headings(t, target)
-			}
+			h := loadHeadings(target)
 			for _, quoted := range quotedName.FindAllStringSubmatch(match[2], -1) {
-				if !headingCache[target][quoted[1]] {
+				if !h[quoted[1]] {
 					broken = append(broken, fmt.Sprintf("%s: references %s %q, no such section", name, target, quoted[1]))
 				}
 			}
@@ -119,12 +169,9 @@ func TestCrossReferencesResolve(t *testing.T) {
 
 func TestCrossReferenceCheckDetectsBreakage(t *testing.T) {
 	files := embeddedFiles(t)
-	files["probe.md"] = "See `KANDER-BASE-RULES.md` \"No Such Section\" and snippets/none.md."
+	files["probe.md"] = "See `KANDER-BASE-RULES.md` \"No Such Section\", `KANDER-BASE-RULES.md#Missing Anchor`, [bad](KANDER-BASE-RULES.md#missing-slug), `KANDER-MISSING-RULES.md`, and snippets/none.md."
 	broken := brokenReferences(t, files)
-	if len(broken) != 2 {
-		t.Fatalf("expected two broken references, got %v", broken)
-	}
-	if !strings.Contains(broken[0], `"No Such Section"`) || !strings.Contains(broken[1], "snippets/none.md") {
-		t.Fatalf("unexpected diagnostics: %v", broken)
+	if len(broken) != 5 {
+		t.Fatalf("expected five broken references, got %v", broken)
 	}
 }

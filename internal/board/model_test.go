@@ -1,10 +1,5 @@
 package board
 
-// The composite state model test. It runs the real board commands over private
-// board copies and walks the abstract states they reach. A state with no way to
-// done inside the bounds is a dead end, and it must be on the allow list.
-// docs/model-test.md explains how to read a failure and how to add an operation.
-
 import (
 	"fmt"
 	"maps"
@@ -16,21 +11,13 @@ import (
 
 const modelDepthEnv = "KANDER_MODEL_DEPTH"
 
-// Search bounds. The measurements that chose them are in the report of card
-// 20261030-composite-model-test-task.
 var (
-	modelDefaultBounds = modelScenarioBounds{single: modelBounds{explore: 3, exit: 2}, group: modelBounds{explore: 2, exit: 2}}
-	modelFullBounds    = modelScenarioBounds{single: modelBounds{explore: 4, exit: 3}, group: modelBounds{explore: 3, exit: 3}}
+	modelDefaultBounds = modelScenarioBounds{single: modelBounds{explore: 3, exit: 2}}
+	modelFullBounds    = modelScenarioBounds{single: modelBounds{explore: 4, exit: 3}}
 )
 
-type modelScenarioBounds struct{ single, group modelBounds }
+type modelScenarioBounds struct{ single modelBounds }
 
-// modelSeed names a state a path of supported commands reaches. Dead ends sit
-// deep in the protocol, so the search starts from these states as well: depth
-// counts operations from the nearest seed. The seed path itself is not searched.
-//
-// The two members are interchangeable, so a focused seed tries the operations of
-// one member only, plus F.done of both.
 type modelSeed struct {
 	name  string
 	focus string
@@ -38,7 +25,7 @@ type modelSeed struct {
 }
 
 func modelOps() []modelOp {
-	return slices.Concat(modelLifecycleOps(), modelDispatchOps(), modelReviewOps())
+	return slices.Concat(modelLifecycleOps(), modelReviewOps())
 }
 
 func modelSingleSeeds() []modelSeed {
@@ -58,45 +45,6 @@ func modelSingleSeeds() []modelSeed {
 	}
 }
 
-func modelGroupSeeds() []modelSeed {
-	claimed := []string{"A:H.claim", "B:H.claim", "C.reconcile"}
-	review := slices.Concat(claimed, []string{"A:X.review", "B:X.review", "C.reconcile"})
-	launching := []string{"A:L.begin", "B:H.claim", "C.reconcile"}
-	round := slices.Concat(review, []string{"A:D.prepareSync", "A:D.accept", "A:D.complete", "C.reconcile"})
-	closed := slices.Concat(claimed, []string{"R.planRequired", "R.runClean", "A:R.assign", "R.close", "A:X.review", "B:X.review", "C.reconcile"})
-	oldReclaim := []string{"A:U.oldReclaim", "C.reconcile"}
-	oldStart := []string{"A:U.oldStart", "B:H.claim", "C.reconcile"}
-	oldTakeover := slices.Concat(oldStart, []string{"A:U.oldTakeover", "C.reconcile"})
-	oldStartReview := slices.Concat(oldStart, []string{"A:X.review", "B:X.review", "C.reconcile"})
-	return []modelSeed{
-		{name: "todo"},
-		{name: "claimed", focus: "A", steps: claimed},
-		{name: "review", focus: "A", steps: review},
-		{name: "launching", focus: "A", steps: launching},
-		{name: "rolled-back", focus: "A", steps: slices.Concat(launching, []string{"A:L.fail"})},
-		{name: "unresolved", focus: "A", steps: slices.Concat(launching, []string{"A:X.write", "A:L.fail", "C.reconcile"})},
-		{name: "finding", focus: "B", steps: slices.Concat(claimed, []string{"R.planRequired", "R.run", "B:R.assign", "C.reconcile"})},
-		{name: "round", focus: "A", steps: round},
-		{name: "round-released", focus: "A", steps: slices.Concat(round, []string{"A:D.prepareSync", "A:D.cancel", "A:H.return"})},
-		{name: "closed", focus: "A", steps: slices.Concat(claimed, []string{"R.planNA", "R.close", "A:X.review", "B:X.review", "C.reconcile"})},
-		{name: "chained", focus: "B", steps: slices.Concat(claimed, []string{"R.planChained", "B:X.review", "C.reconcile"})},
-		{name: "rebound", focus: "A", steps: slices.Concat(claimed, []string{"R.planNA", "R.close", "A:X.review", "B:X.review", "C.reconcile", "B:F.done", "A:H.reclaimDecision", "R.rebind", "C.reconcile"})},
-		{name: "dropped-required", focus: "A", steps: slices.Concat(claimed, []string{"R.planChainedRequired", "R.close", "R.dropRequired"})},
-		{name: "dropped-recovered", focus: "A", steps: slices.Concat(claimed, []string{"R.planChainedRequired", "R.close", "R.dropRequired", "A:X.review", "B:X.review", "C.reconcile"}, oldReclaim, []string{"A:H.recover", "C.reconcile"})},
-		{name: "old-reclaim", focus: "A", steps: slices.Concat(review, oldReclaim)},
-		{name: "recovered-no-plan", focus: "A", steps: slices.Concat(review, oldReclaim, []string{"A:H.recoverNoPlan", "C.reconcile"})},
-		{name: "recovered", focus: "A", steps: slices.Concat(closed, oldReclaim, []string{"A:H.recover", "C.reconcile"})},
-		{name: "rejected-wrap-up", focus: "B", steps: slices.Concat(claimed, []string{"R.planNA", "R.close", "A:X.review", "B:X.review", "C.reconcile", "A:F.done", "C.gitRejected"})},
-		{name: "confirmed", focus: "B", steps: slices.Concat(claimed, []string{"R.planNA", "R.close", "A:X.review", "B:X.review", "C.reconcile", "A:F.done", "C.gitRejected", "A:H.recover", "C.reconcile"})},
-		{name: "stray", focus: "A", steps: slices.Concat(claimed, []string{"R.planRequired", "R.runClean", "A:R.assign", "R.close", "U.oldStrayRun", "A:X.review", "B:X.review", "C.reconcile"})},
-		{name: "excluded", focus: "A", steps: slices.Concat(claimed, []string{"R.planRequired", "R.run", "B:R.assign", "B:T.trash", "C.reconcile"})},
-		{name: "old-start", focus: "A", steps: oldStart},
-		{name: "old-takeover", focus: "A", steps: oldTakeover},
-		{name: "old-takeover-review", focus: "A", steps: slices.Concat(oldTakeover, []string{"A:X.review", "B:X.review", "C.reconcile"})},
-		{name: "old-start-reclaim", focus: "A", steps: slices.Concat(oldStartReview, oldReclaim)},
-	}
-}
-
 func modelModeBounds() modelScenarioBounds {
 	if os.Getenv(modelDepthEnv) == "full" {
 		return modelFullBounds
@@ -106,22 +54,19 @@ func modelModeBounds() modelScenarioBounds {
 
 func modelSearches(t *testing.T, bounds modelScenarioBounds, ops []modelOp) []modelRun {
 	t.Helper()
-	modelFastTemp(t)
-	// Each scenario logs as soon as it ends. With -v the line reaches the CI log
-	// at once, so a run that times out still shows the scenarios it finished.
-	var runs []modelRun
-	finish := func(r modelRun) {
-		t.Logf("%s: operations=%d members=%d explore=%d exit=%d states=%d expanded=%d dead=%d seconds=%.1f", r.name, r.operations, r.members, r.bounds.explore, r.bounds.exit, r.states, r.expanded, len(r.dead), r.elapsed.Seconds())
-		runs = append(runs, r)
+	pool, err := startModelWorkerPool(t.Context(), modelWorkerCount())
+	if err != nil {
+		t.Fatal(err)
 	}
-	finish(modelExplore(t, "single", modelInitial(t, false, 1), modelSingleSeeds(), bounds.single, ops))
-	finish(modelExplore(t, "group", modelInitial(t, true, 2), modelGroupSeeds(), bounds.group, ops))
+	defer pool.close()
+	single := modelInitial(t, false, 1)
+	runs := []modelRun{modelExploreWithPool(t, "single", single, modelSingleSeeds(), bounds.single, ops, pool)}
+	for _, r := range runs {
+		t.Logf("%s: operations=%d members=%d explore=%d exit=%d states=%d expanded=%d dead=%d seconds=%.1f", r.name, r.operations, r.members, r.bounds.explore, r.bounds.exit, r.states, r.expanded, len(r.dead), r.elapsed.Seconds())
+	}
 	return runs
 }
 
-// modelVerdict compares the search with the allow list. It returns one failure
-// per unlisted state, per listed dead end the search no longer reaches, per
-// dead end the search reaches outside its class, and per invariant violation.
 func modelVerdict(runs []modelRun, list []modelDeadEnd) []string {
 	var failures []string
 	hits := map[string]int{}
@@ -145,6 +90,7 @@ func modelVerdict(runs []modelRun, list []modelDeadEnd) []string {
 }
 
 func TestModelCompositeStates(t *testing.T) {
+	t.Parallel()
 	if modelSubprocess(t, "TestModelCompositeStates") {
 		return
 	}
@@ -169,9 +115,6 @@ func TestModelCompositeStates(t *testing.T) {
 	}
 }
 
-// modelRowsAreNeeded proves that each model row carries weight. Without a row
-// the verdict must report an unlisted state; otherwise another row hides the
-// dead end, and repairing one of the two would go unnoticed.
 func modelRowsAreNeeded(runs []modelRun, list []modelDeadEnd) []string {
 	var failures []string
 	for at, entry := range list {

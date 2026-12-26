@@ -3,27 +3,27 @@ package liveness
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/worker"
 )
 
-// AgentStatusInput is one card to observe: its raw SESSION and WINDOW values.
+func init() { worker.ObserveAgent = observeWorkerAgent }
+
 type AgentStatusInput struct {
 	TaskID  string
 	Session string
 	Window  string
+	Lookup  config.AgentLookup
 }
 
-// resolveWindow parses a WINDOW value; tests replace it with fake backends.
 var resolveWindow = terminal.ParseWindow
 
-// agentTarget is one input whose WINDOW names an AgentIdentity backend, or a
-// process-pane backend (process set) whose pane facts report the foreground
-// command.
 type agentTarget struct {
 	index   int
 	entry   board.Entry
@@ -33,22 +33,8 @@ type agentTarget struct {
 	process bool
 }
 
-// ObserveAgentStatus classifies the executing agent of every input with the
-// rules of `kander check`, but never searches for a moved session. It returns
-// one Report per input, in input order. Each backend that implements
-// terminal.AgentLister is listed once; a card whose pane is missing from that
-// list, and every card of a backend without the list, is probed with
-// PaneFacts. A failed list marks only the cards of that backend unknown. A
-// card of a process-pane backend (tmux, dsh) is probed with PaneFacts and
-// classified by the foreground command and session marker, as `kander check`
-// does. The fixed worker set is joined before returning.
 func ObserveAgentStatus(ctx context.Context, inputs []AgentStatusInput, options BatchOptions) []Report {
-	if options.Budget <= 0 {
-		options.Budget = DefaultBatchBudget
-	}
-	if options.Concurrency <= 0 {
-		options.Concurrency = DefaultBatchConcurrency
-	}
+	options = options.normalize()
 	ctx, cancel := context.WithTimeout(ctx, options.Budget)
 	defer cancel()
 	reports := make([]Report, len(inputs))
@@ -65,9 +51,6 @@ func ObserveAgentStatus(ctx context.Context, inputs []AgentStatusInput, options 
 	return reports
 }
 
-// groupAgentTargets reports the inputs that cannot be observed, groups the
-// AgentIdentity inputs by backend in first-seen backend order, and returns the
-// process-pane inputs, which are always probed one by one.
 func groupAgentTargets(inputs []AgentStatusInput, reports []Report) (map[string][]agentTarget, []string, []agentTarget) {
 	groups := map[string][]agentTarget{}
 	var order []string
@@ -84,6 +67,7 @@ func groupAgentTargets(inputs []AgentStatusInput, reports []Report) (map[string]
 			reports[index] = report(entry, session, Unknown, "unknown", input.Window, t("liveness.window_metadata_is_empty_or_invalid"), "")
 			continue
 		}
+		session.Lookup = input.Lookup
 		target := agentTarget{index: index, entry: entry, session: *session, backend: backend, address: address}
 		if caps := backend.Capabilities(); !caps.AgentIdentity {
 			if caps.ForegroundProcess {
@@ -103,8 +87,6 @@ func groupAgentTargets(inputs []AgentStatusInput, reports []Report) (map[string]
 	return groups, order, processes
 }
 
-// observeBackend classifies the cards of one backend from a single agent list
-// and returns the cards that still need a PaneFacts probe.
 func observeBackend(ctx context.Context, group []agentTarget, reports []Report) []agentTarget {
 	backend := group[0].backend
 	program, err := lookPath(backend.Executable())
@@ -145,32 +127,51 @@ func observeBackend(ctx context.Context, group []agentTarget, reports []Report) 
 	return missing
 }
 
-// probePanes classifies each target with its own PaneFacts probe, bounded by
-// a fixed worker set.
 func probePanes(ctx context.Context, targets []agentTarget, reports []Report, concurrency int) {
-	jobs := make(chan agentTarget)
-	var workers sync.WaitGroup
-	for n := 0; n < min(concurrency, len(targets)); n++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for target := range jobs {
-				if err := ctx.Err(); err != nil {
-					reports[target.index] = report(target.entry, &target.session, Unknown, target.backend.Name(), target.address.Container,
-						t("liveness.batch_not_observed", probe.FailureDetail(err)), "")
-					continue
-				}
-				if target.process {
-					reports[target.index] = classifyProcessPane(ctx, target.entry, target.session, target.backend, target.address, staleSearch{})
-					continue
-				}
-				reports[target.index] = classifyAgentPane(ctx, target.entry, target.session, target.backend, target.address, staleSearch{})
-			}
-		}()
+	runWorkerPool(ctx, concurrency, len(targets), func(i int) {
+		target := targets[i]
+		if err := ctx.Err(); err != nil {
+			reports[target.index] = report(target.entry, &target.session, Unknown, target.backend.Name(), target.address.Container,
+				t("liveness.batch_not_observed", probe.FailureDetail(err)), "")
+			return
+		}
+		if target.process {
+			reports[target.index] = classifyProcessPane(ctx, target.entry, target.session, target.backend, target.address, staleSearch{})
+			return
+		}
+		reports[target.index] = classifyAgentPane(ctx, target.entry, target.session, target.backend, target.address, staleSearch{})
+	}, nil)
+}
+
+func ObserveListAgents(ctx context.Context, requests []board.AgentStatusRequest) []board.ListAgent {
+	inputs := make([]AgentStatusInput, len(requests))
+	for index, request := range requests {
+		inputs[index] = AgentStatusInput{TaskID: request.TaskID, Session: request.Session, Window: request.Window}
 	}
-	for _, target := range targets {
-		jobs <- target
+	reports := ObserveAgentStatus(ctx, inputs, BatchOptions{})
+	agents := make([]board.ListAgent, len(reports))
+	for index, report := range reports {
+		agents[index] = board.ListAgent{
+			Status:       report.Status,
+			RuntimeState: report.RuntimeState,
+			Reason:       report.Detail,
+			ObservedAt:   report.ObservedAt.UTC().Format(time.RFC3339),
+			Valid:        report.ObservationValid,
+		}
 	}
-	close(jobs)
-	workers.Wait()
+	return agents
+}
+
+func observeWorkerAgent(ctx context.Context, address worker.AgentAddress) api.AgentObservation {
+	input := AgentStatusInput{Window: address.Window, Session: address.Session}
+	reports := ObserveAgentStatus(ctx, []AgentStatusInput{input}, BatchOptions{Budget: 2 * time.Second, Concurrency: 1})
+	report := reports[0]
+	status := "unknown"
+	switch report.Status {
+	case Alive, AliveOrphaned:
+		status = "alive"
+	case Stopped, IdentityMismatch:
+		status = "stopped"
+	}
+	return api.AgentObservation{Status: status, Reason: report.Detail, RuntimeState: report.RuntimeState}
 }

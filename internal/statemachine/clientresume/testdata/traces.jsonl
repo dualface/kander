@@ -1,0 +1,12 @@
+{"machine":"clientresume","params":[{}],"traces":2}
+{"params":0,"trace":0,"step":0,"state":{"phase":"prepared"},"event":{"event":"freeze","args":{"sameTask":true,"sameDecision":true,"native":true,"confirmed":true}},"accepted":true,"next":{"phase":"pending"},"queries":{}}
+{"params":0,"trace":0,"step":1,"state":{"phase":"pending"},"event":{"event":"redecide","args":{"handed":false}},"accepted":true,"next":{"phase":"prepared"},"queries":{}}
+{"params":0,"trace":0,"step":2,"state":{"phase":"prepared"},"event":{"event":"freeze","args":{"sameTask":true,"sameDecision":true,"native":true,"confirmed":true}},"accepted":true,"next":{"phase":"pending"},"queries":{}}
+{"params":0,"trace":0,"step":3,"state":{"phase":"pending"},"event":{"event":"replay","args":{"sameTask":true,"sameDecision":true,"handed":true,"childMatches":true}},"accepted":true,"next":{"phase":"pending"},"queries":{}}
+{"params":0,"trace":0,"step":4,"state":{"phase":"pending"},"event":{"event":"finish","args":{"sameInput":true,"childMatches":true,"executionKnown":true,"roundReady":true}},"accepted":true,"next":{"phase":"complete"},"queries":{}}
+{"params":0,"trace":0,"step":5,"state":{"phase":"complete"},"event":{"event":"rotate","args":{"sameExecution":true,"stopped":true}},"accepted":true,"next":{"phase":"prepared"},"queries":{}}
+{"params":0,"trace":1,"step":0,"state":{"phase":"prepared"},"event":{"event":"freeze","args":{"sameTask":true,"sameDecision":true,"native":true,"confirmed":true}},"accepted":true,"next":{"phase":"pending"},"queries":{}}
+{"params":0,"trace":1,"step":1,"state":{"phase":"pending"},"event":{"event":"redecide","args":{"handed":true}},"accepted":false,"next":{"phase":"pending"},"queries":{}}
+{"params":0,"trace":1,"step":2,"state":{"phase":"pending"},"event":{"event":"replay","args":{"sameTask":true,"sameDecision":true,"handed":true,"childMatches":true}},"accepted":true,"next":{"phase":"pending"},"queries":{}}
+{"params":0,"trace":1,"step":3,"state":{"phase":"pending"},"event":{"event":"finish","args":{"sameInput":true,"childMatches":true,"executionKnown":true,"roundReady":true}},"accepted":true,"next":{"phase":"complete"},"queries":{}}
+{"params":0,"trace":1,"step":4,"state":{"phase":"complete"},"event":{"event":"rotate","args":{"sameExecution":false,"stopped":true}},"accepted":false,"next":{"phase":"complete"},"queries":{}}

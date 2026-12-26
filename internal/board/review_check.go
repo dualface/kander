@@ -6,167 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 
-	"github.com/dualface/kander/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewadvance"
 )
-
-// CheckReviewEvidence checks both indexes and intents, so a run that failed
-// before the first card publication cannot disappear from check's view.
-func CheckReviewEvidence(root string, ids []string) (problems []Problem, err error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	ids = append([]string(nil), ids...)
-	sort.Strings(ids)
-	add := func(id string, e error) {
-		problems = append(problems, Problem{Path: id, Message: id + ": " + e.Error()})
-	}
-	receiverRuns := map[string]ReviewRun{}
-	err = WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
-		runs := map[string]ReviewRun{}
-		entries, e := fs.ListDirectory(root, control(root, "groups", reviewControlGroup, "runs"))
-		if e != nil && !errors.Is(e, os.ErrNotExist) {
-			return e
-		}
-		for _, entry := range entries {
-			if !ValidReviewID(entry.Name) || entry.Kind != fs.KindDirectory {
-				add(entry.Name, reviewError("invalid run entry"))
-				continue
-			}
-			var run ReviewRun
-			ok, e := readReviewJSON(tx, reviewRunName(entry.Name), &run)
-			if e != nil {
-				add(entry.Name, e)
-				continue
-			}
-			if !ok || run.Schema != 1 || run.RunID != entry.Name {
-				add(entry.Name, reviewError("invalid intent"))
-				continue
-			}
-			runs[entry.Name] = run
-		}
-		for _, id := range ids {
-			s, e := tx.Snapshot(id)
-			if e != nil {
-				add(id, e)
-				continue
-			}
-			indexes, e := ParseReviewIndexes(s.Text)
-			if e != nil {
-				add(id, e)
-				continue
-			}
-			// Evidence an archive cleanup removed is recorded, not damaged.
-			receipt, e := readPruneReceipt(root, id)
-			if e != nil {
-				add(id, e)
-				continue
-			}
-			pruned := map[string]bool{}
-			for _, runID := range receipt.Runs {
-				pruned[runID] = true
-			}
-			indexed := map[string]bool{}
-			for _, index := range indexes {
-				indexed[index.RunID] = true
-				if pruned[index.RunID] {
-					continue
-				}
-				if run, ok := runs[index.RunID]; !ok || !containsID(run.TaskIDs, id) {
-					add(id, reviewError(index.RunID+": missing intent or membership"))
-				}
-			}
-			var archiveEntries []fs.DirEntry
-			if s.Entry.IsDirectory() {
-				archiveEntries, e = fs.ListDirectory(root, filepath.Join(s.Entry.Path, "reviews"))
-			}
-			if e != nil && !errors.Is(e, os.ErrNotExist) {
-				add(id, e)
-			}
-			for _, entry := range archiveEntries {
-				if entry.Name == "plan.json" && entry.Kind == fs.KindFile || entry.Name == "batches" && entry.Kind == fs.KindDirectory {
-					continue
-				}
-				if entry.Kind != fs.KindDirectory || !indexed[entry.Name] {
-					add(id, reviewError(entry.Name+": unindexed archive"))
-				}
-			}
-			for _, runID := range slices.Sorted(maps.Keys(runs)) {
-				run := runs[runID]
-				if !containsID(run.TaskIDs, id) || pruned[runID] {
-					continue
-				}
-				if run.Phase != "finalized" || !allPublished(run) {
-					add(id, reviewError(runID+": incomplete publication"))
-					continue
-				}
-				if slices.Contains(run.SkippedMembers, id) {
-					continue
-				}
-				e = checkRunStructure(tx, run, runs)
-				if e != nil {
-					add(id, e)
-					continue
-				}
-				if TaskGroupFrom(s.Text) != run.TaskGroup {
-					add(id, reviewError(runID+": card group mismatch"))
-					continue
-				}
-				language := MetadataFrom(s.Text, FieldLanguage)
-				if language != "" && language != run.ReportLanguage {
-					add(id, reviewError(runID+": card language mismatch"))
-					continue
-				}
-				sidecar, ok, e := tx.ReadGroup(reviewControlGroup, "runs/"+runID+"/sidecar.json")
-				if e != nil {
-					add(id, fmt.Errorf("%s: %w", runID, e))
-					continue
-				}
-				if !ok {
-					add(id, reviewError(runID+": missing sidecar"))
-					continue
-				}
-				manifest := ReviewManifest{Schema: 1, Input: run.ReviewInput, SidecarHash: ReviewDigest(sidecar), Hashes: run.Hashes}
-				if e = verifyCardReview(tx, id, manifest, sidecar); e != nil {
-					add(id, e)
-				}
-				if run.FindingsSchema == FindingsSchemaReceiver && run.ExecutionStatus == "ok" {
-					receiverRuns[runID] = run
-				} else if run.FindingsSchema > 0 && run.ExecutionStatus == "ok" {
-					if _, e := runFindings(tx, run); e != nil {
-						add(id, e)
-					}
-				}
-			}
-		}
-		return nil
-	})
-	// A targeted check may hold only one card lock. Interpretation copies need
-	// every member lock, so validate them in their own bounded transaction.
-	if err == nil {
-		for _, run := range receiverRuns {
-			if _, e := ReviewNeedsInterpretation(root, run.RunID); e != nil {
-				for _, id := range ids {
-					if containsID(run.TaskIDs, id) {
-						add(id, e)
-					}
-				}
-			}
-		}
-	}
-	sort.Slice(problems, func(i, j int) bool {
-		if problems[i].Path != problems[j].Path {
-			return problems[i].Path < problems[j].Path
-		}
-		return problems[i].Message < problems[j].Message
-	})
-	return
-}
 
 func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun) (err error) {
 	defer func() {
@@ -200,7 +45,7 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 	}
 	if batch.PlanID != "" {
 		p, e := batchPlan(tx, batch)
-		if e != nil {
+		if e != nil && !tx.deferTargetMismatch(e) {
 			return e
 		}
 		if !SameReviewCWD(p.CWD, run.CWD) {
@@ -222,6 +67,9 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 	if err != nil {
 		return err
 	}
+	if mismatch := tx.deferredTargetMismatch(batch.BatchID); mismatch != nil {
+		targets = append(targets, mismatch.PlanTarget)
+	}
 	if !slices.Contains(targets, run.Commit) {
 		return reviewError("target outside batch")
 	}
@@ -229,6 +77,9 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 	seen := map[string]bool{run.RunID: true}
 	for previous.PreviousRunID != "" {
 		p, ok := runs[previous.PreviousRunID]
+		if ok && reviewRunAbandoned(p) {
+			return abandonedRunError(p.RunID)
+		}
 		if !ok || seen[p.RunID] || p.Commit != previous.ReviewedCommit || p.BatchID != run.BatchID || p.Base != run.Base || p.Role != run.Role || !allPublished(p) {
 			return reviewError("predecessor conflict")
 		}
@@ -250,15 +101,23 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 		return reviewError("sidecar schema")
 	}
 	expected := run
-	expected.Published, expected.SkippedMembers = nil, nil
+	expected.Published, expected.SkippedMembers, expected.Abandonment = nil, nil, nil
 	if !reflect.DeepEqual(expected, archived) {
 		return reviewError("sidecar/intent conflict")
+	}
+	key := checkedPublication{runID: run.RunID, originals: true}
+	if tx.reviewReads != nil && tx.reviewReads.verified[key] {
+		return nil
 	}
 	files, e := reviewOriginals(tx, run.RunID, true)
 	if e != nil {
 		return e
 	}
-	if e = verifyReviewHashes(files, run.Hashes); e != nil {
+	compacted, e := tx.compactionLookupTx(run)
+	if e != nil {
+		return e
+	}
+	if e = verifyReviewHashes(files, run.Hashes, func(name string) bool { return compacted(compactedOriginals, name) }); e != nil {
 		return e
 	}
 	for name, hash := range run.InputHashes {
@@ -266,6 +125,24 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 			return reviewError("input hash conflict")
 		}
 	}
+	if tx.reviewReads != nil && tx.reviewReads.verified != nil {
+		tx.reviewReads.verified[key] = true
+	}
+	return nil
+}
+
+func checkCardPublication(tx *Transaction, id string, manifest ReviewManifest, sidecar []byte) error {
+	if tx.reviewReads == nil || tx.reviewReads.verified == nil {
+		return verifyCardReview(tx, id, manifest, sidecar)
+	}
+	key := checkedPublication{runID: manifest.Input.RunID, taskID: id}
+	if tx.reviewReads.verified[key] {
+		return nil
+	}
+	if err := verifyCardReview(tx, id, manifest, sidecar); err != nil {
+		return err
+	}
+	tx.reviewReads.verified[key] = true
 	return nil
 }
 
@@ -290,13 +167,11 @@ func reviewAncestors(tx *Transaction, run ReviewRun) (map[string]ReviewRun, erro
 	return result, nil
 }
 
-// reviewBatchTargets lists the batch's recorded targets, oldest first. It reads
-// batch records only, so no Git or worktree state can extend the chain.
 func reviewBatchTargets(batch ReviewBatch) ([]string, error) {
 	target := batch.TargetCommit
 	targets := []string{target}
 	for _, a := range slices.Backward(batch.Advances) {
-		if a.Target != target || strings.TrimSpace(a.Reason) == "" {
+		if !allowsReviewAdvance(reviewadvance.AdvanceHistory{MatchesTarget: a.Target == target, Reason: strings.TrimSpace(a.Reason) != ""}) {
 			return nil, reviewError("batch advance chain")
 		}
 		if err := validateReviewAdvanceAttribution(a, batch.TaskIDs); err != nil {
@@ -310,7 +185,7 @@ func reviewBatchTargets(batch ReviewBatch) ([]string, error) {
 }
 
 func settledReviewBatch(tx *Transaction, batchID string) error {
-	entries, err := fs.ListDirectory(tx.root, control(tx.root, "groups", reviewControlGroup, "runs"))
+	entries, err := tx.listGroupSubdir(reviewControlGroup, "runs")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -326,23 +201,26 @@ func settledReviewBatch(tx *Transaction, batchID string) error {
 		if !ok {
 			return reviewError("missing run")
 		}
-		if run.BatchID == batchID && (run.Phase != "finalized" || !allPublished(run)) {
+		if run.BatchID == batchID && !reviewRunComplete(run) {
 			return reviewError("unsettled batch run: " + run.RunID)
 		}
 	}
 	return nil
 }
 
-// The caller holds every member's shared or exclusive lock. Predecessors share
-// the same fixed batch membership; validate their archives, not only receipts.
 func verifyPublishedReview(tx *Transaction, run ReviewRun) error {
 	ancestors, err := reviewAncestors(tx, run)
 	if err != nil {
 		return err
 	}
-	for _, ancestor := range ancestors {
+
+	for _, id := range slices.Sorted(maps.Keys(ancestors)) {
+		ancestor := ancestors[id]
+		if reviewRunAbandoned(ancestor) {
+			return abandonedRunError(ancestor.RunID)
+		}
 		if !allPublished(ancestor) {
-			return reviewError(ancestor.RunID + ": incomplete publication")
+			return incompletePublication(ancestor)
 		}
 		if err = checkRunStructure(tx, ancestor, ancestors); err != nil {
 			return err
@@ -356,7 +234,7 @@ func verifyPublishedReview(tx *Transaction, run ReviewRun) error {
 		}
 		manifest := ReviewManifest{Schema: 1, Input: ancestor.ReviewInput, SidecarHash: ReviewDigest(sidecar), Hashes: ancestor.Hashes}
 		for _, id := range ancestor.TaskIDs {
-			// An archived member keeps its copies, and damage to them still counts.
+
 			excluded, err := memberExcluded(tx, id)
 			if err != nil {
 				return err
@@ -364,7 +242,7 @@ func verifyPublishedReview(tx *Transaction, run ReviewRun) error {
 			if excluded || slices.Contains(ancestor.SkippedMembers, id) {
 				continue
 			}
-			if err = verifyCardReview(tx, id, manifest, sidecar); err != nil {
+			if err = checkCardPublication(tx, id, manifest, sidecar); err != nil {
 				return err
 			}
 		}

@@ -1,14 +1,18 @@
 package board
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewdisposition"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewfindings"
 )
 
-// ReviewAssignment attributes every parsed item explicitly, including shared findings.
 type ReviewAssignment struct {
 	RunID      string              `json:"run_id"`
 	BatchID    string              `json:"batch_id"`
@@ -25,10 +29,8 @@ type ReviewWaiver struct {
 	TimeoutAt string `json:"timeout_at,omitempty"`
 }
 
-// ReviewDisposition is an immutable original author's observation. Revisions append
-// using PreviousRecordID; the previous original remains available and attributable.
 type ReviewDisposition struct {
-	Authorization     *ExecutionAuthorization `json:"authorization,omitempty"`
+	Authorization     *ExecutionAuthorization `json:"authorization,omitempty" schema:"-"`
 	SubmittedRevision uint64                  `json:"submitted_revision,omitempty"`
 	RecordID          string                  `json:"record_id"`
 	PreviousRecordID  string                  `json:"previous_record_id,omitempty"`
@@ -41,6 +43,7 @@ type ReviewDisposition struct {
 	ReportHash        string                  `json:"report_hash"`
 	Original          string                  `json:"original"`
 	Status            string                  `json:"status"`
+	Ground            string                  `json:"ground,omitempty"`
 	Basis             string                  `json:"basis"`
 	FixCommit         string                  `json:"fix_commit,omitempty"`
 	Mechanical        string                  `json:"mechanical,omitempty"`
@@ -49,8 +52,11 @@ type ReviewDisposition struct {
 	Withdrawal        *ReviewWithdrawal       `json:"withdrawal,omitempty"`
 }
 
-// ReviewWithdrawal binds a withdrawn record to the exclusion of its member and to
-// the user decision. It is never a fix, and only an excluded member can have one.
+const (
+	DispositionGroundFactual = "factual"
+	DispositionGroundScope   = "scope"
+)
+
 type ReviewWithdrawal struct {
 	ExclusionID string `json:"exclusion_id"`
 	Decision    string `json:"decision"`
@@ -65,48 +71,27 @@ func dispositionPath(d ReviewDisposition) string {
 	return "reviews/" + d.RunID + "/dispositions/" + d.RecordID + ".json"
 }
 func dispositionKey(d ReviewDisposition) string { return d.FindingID + "/" + d.TaskID }
-func runFindings(tx *Transaction, run ReviewRun) (findings ReviewFindings, err error) {
+
+func runFindingsView(tx *Transaction, run ReviewRun) (v reviewFindingsView, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("%s: %w", run.RunID, err)
 		}
 	}()
-	data, ok, err := tx.ReadGroup(reviewControlGroup, "runs/"+run.RunID+"/originals/report.md")
-	if err != nil {
-		return ReviewFindings{}, err
+	if v, err = loadReviewFindings(tx, run); err != nil {
+		return reviewFindingsView{}, err
 	}
-	if !ok || ReviewDigest(data) != run.Hashes["report.md"] {
-		return ReviewFindings{}, reviewError("missing report original")
+	if !v.available() {
+		return v, v.unavailable()
 	}
-	if run.FindingsSchema == FindingsSchemaReceiver {
-		return receiverFindings(tx, run, data)
-	}
-	f, parseErr := ParseReviewFindings(data)
-	if parseErr == nil {
-		return f, nil
-	}
-	if run.FindingsSchema > 0 {
-		return f, parseErr
-	}
-	var mapping LegacyFindingMap
-	ok, err = readReviewJSON(tx, "runs/"+run.RunID+"/legacy-map.json", &mapping)
-	if err != nil {
-		return f, err
-	}
-	if !ok {
-		return f, parseErr
-	}
-	if mapping.RunID != run.RunID {
-		return f, reviewError("legacy map run")
-	}
-	if err = validateLegacyMap(mapping, data); err != nil {
-		return f, err
-	}
-	return mapping.Findings, nil
+	return v, nil
 }
 
-// reviewRunForConsumption validates the successful immutable run and every
-// publication without requiring its batch to remain open for new mutations.
+func runFindings(tx *Transaction, run ReviewRun) (ReviewFindings, error) {
+	v, err := runFindingsView(tx, run)
+	return v.findings, err
+}
+
 func reviewRunForConsumption(tx *Transaction, runID string) (run ReviewRun, err error) {
 	ok, err := readReviewJSON(tx, reviewRunName(runID), &run)
 	if err != nil {
@@ -124,24 +109,23 @@ func reviewRunForMutation(tx *Transaction, runID string) (run ReviewRun, err err
 	if err != nil {
 		return
 	}
-	var closed ReviewClosure
-	ok, err := readReviewJSON(tx, closureName(run.BatchID), &closed)
-	if err == nil && ok {
+	closed, err := reviewBatchClosed(tx, run)
+	if err == nil && !reviewfindings.Writable(projectReviewFindings(run, findingsFacts{closed: closed}), findingsParams) {
 		err = reviewError("batch already closed")
 	}
 	return
 }
-func MapLegacyReview(root string, m LegacyFindingMap) error {
-	run, err := ReadReviewRun(root, m.RunID)
-	if err != nil {
+
+func (tx *Tx) MapLegacyReview(m LegacyFindingMap) error {
+	if _, err := tx.ReadReviewRun(m.RunID); err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, m.RunID)
 		if err != nil {
 			return err
 		}
-		if run.FindingsSchema > 0 {
+		if !reviewfindings.LegacySchema(projectReviewFindings(run, findingsFacts{}), findingsParams) {
 			return reviewError("new reports cannot use legacy mapping")
 		}
 		data, _, err := tx.ReadGroup(reviewControlGroup, "runs/"+m.RunID+"/originals/report.md")
@@ -162,10 +146,18 @@ func MapLegacyReview(root string, m LegacyFindingMap) error {
 		}
 		if exists {
 			m.RecordedAt = old.RecordedAt
-			if reflect.DeepEqual(old, m) {
-				return nil
+		}
+		facts, _, _ := reportFindingsFacts(data)
+		facts.legacy = exists
+		event := reviewfindings.MapLegacy{Valid: true, Same: !exists || reflect.DeepEqual(old, m), Lineage: true}
+		if _, ok := stepFindings(projectReviewFindings(run, facts), event); !ok {
+			if exists {
+				return reviewError("immutable legacy map")
 			}
-			return reviewError("immutable legacy map")
+			return reviewError("legacy mapping refused")
+		}
+		if exists {
+			return nil
 		}
 		m.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		targets, err := reviewCopyTargets(tx, run.TaskIDs)
@@ -180,12 +172,12 @@ func MapLegacyReview(root string, m LegacyFindingMap) error {
 		return tx.PutGroup(reviewControlGroup, name, reviewJSON(m))
 	})
 }
-func AssignReviewFindings(root string, a ReviewAssignment) error {
-	run, err := ReadReviewRun(root, a.RunID)
-	if err != nil {
+
+func (tx *Tx) AssignReviewFindings(a ReviewAssignment) error {
+	if _, err := tx.ReadReviewRun(a.RunID); err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, a.RunID)
 		if err != nil {
 			return err
@@ -193,14 +185,20 @@ func AssignReviewFindings(root string, a ReviewAssignment) error {
 		if a.BatchID != run.BatchID || strings.TrimSpace(a.Author) == "" || strings.TrimSpace(a.Basis) == "" || a.Items == nil {
 			return reviewError("assignment provenance")
 		}
-		f, err := runFindings(tx, run)
+		v, err := runFindingsView(tx, run)
 		if err != nil {
 			return err
 		}
+		f := v.findings
 		if err = validateFindingLineage(tx, run, f); err != nil {
 			return err
 		}
-		if len(a.Items) != len(f.all()) {
+
+		facts := reviewfindings.Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Active: true, Owners: true, Same: true}
+		allows := func(e reviewfindings.Assign) bool { _, ok := stepFindings(v.state, e); return ok }
+		covers := facts
+		covers.Covers = len(a.Items) == len(f.all())
+		if !allows(covers) {
 			return reviewError("assignment items must use finding IDs as keys and task IDs as values, covering every finding")
 		}
 		a.Owners = map[string]string{}
@@ -211,14 +209,18 @@ func AssignReviewFindings(root string, a ReviewAssignment) error {
 			}
 			a.Items[item.ID] = ids
 			for _, id := range ids {
-				if !containsID(run.TaskIDs, id) {
+				member := facts
+				member.Members = containsID(run.TaskIDs, id)
+				if !allows(member) {
 					return reviewError("foreign assignment")
 				}
 				excluded, err := memberExcluded(tx, id)
 				if err != nil {
 					return err
 				}
-				if excluded {
+				active := facts
+				active.Active = !excluded
+				if !allows(active) {
 					return reviewError("assigned card left the plan: " + id)
 				}
 				s, err := tx.Snapshot(id)
@@ -226,7 +228,9 @@ func AssignReviewFindings(root string, a ReviewAssignment) error {
 					return err
 				}
 				owner := MetadataFrom(s.Text, FieldOwner)
-				if strings.TrimSpace(owner) == "" {
+				owned := facts
+				owned.Owners = strings.TrimSpace(owner) != ""
+				if !allows(owned) {
 					return reviewError("assigned card owner required")
 				}
 				a.Owners[id] = owner
@@ -239,10 +243,17 @@ func AssignReviewFindings(root string, a ReviewAssignment) error {
 		}
 		if exists {
 			a.RecordedAt = old.Assignment.RecordedAt
-			if reflect.DeepEqual(a, old.Assignment) {
-				return nil
+		}
+		v.state.Assigned = exists
+		facts.Same = !exists || reflect.DeepEqual(a, old.Assignment)
+		if !allows(facts) {
+			if exists {
+				return reviewError("immutable assignment conflict")
 			}
-			return reviewError("immutable assignment conflict")
+			return reviewError("assignment refused")
+		}
+		if exists {
+			return nil
 		}
 		a.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		targets, err := reviewCopyTargets(tx, run.TaskIDs)
@@ -257,7 +268,21 @@ func AssignReviewFindings(root string, a ReviewAssignment) error {
 		return tx.PutGroup(reviewControlGroup, ledgerName(run.RunID), reviewJSON(dispositionLedger{Assignment: a, Records: []ReviewDisposition{}}))
 	})
 }
+
+func submitAllowed(pair reviewdisposition.State, event reviewdisposition.Event, status reviewdisposition.Status) bool {
+	if submit, ok := event.(reviewdisposition.Submit); ok {
+		submit.Status = status
+		event = submit
+	}
+	_, ok := stepPair(pair, event)
+	return ok
+}
+
 func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding, a ReviewAssignment) error {
+	pair := pairState(a, item.ID, d.TaskID, false)
+	allows := func(status reviewdisposition.Status, gate, security bool) bool {
+		return submitAllowed(pair, recordEvent(d, gate, security, reviewdisposition.DupNone, reviewdisposition.RefEmpty), status)
+	}
 	switch {
 	case !ValidReviewID(d.RecordID):
 		return reviewError("disposition record_id must start with a lowercase letter or digit and then use only [a-z0-9-]")
@@ -267,9 +292,9 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 		return reviewError("disposition batch_id must equal the review run batch")
 	case d.FindingID != item.ID:
 		return reviewError("disposition finding_id must equal the finding")
-	case !containsID(a.Items[item.ID], d.TaskID):
+	case !allows(reviewdisposition.StatusConfirmed, true, true):
 		return reviewError("disposition task_id is not assigned finding " + d.FindingID)
-	case d.Author != a.Owners[d.TaskID] && d.SubmittedRevision == 0:
+	case !allowsPlanEvidence(planevidence.DispositionAuthor{Submitted: d.SubmittedRevision != 0, SameOwner: d.Author == a.Owners[d.TaskID]}):
 		return reviewError(fmt.Sprintf("disposition author %q is not assignment owner %q for task %s", d.Author, a.Owners[d.TaskID], d.TaskID))
 	case d.Author == "":
 		return reviewError("disposition author is required")
@@ -279,62 +304,108 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 		return reviewError("disposition report_hash must equal the SHA-256 of report.md")
 	case d.Original != item.Text:
 		return reviewError("disposition original must equal the finding text")
-	case strings.TrimSpace(d.Basis) == "":
-		return reviewError("disposition basis is required")
 	}
-	if d.Status != "confirmed" && d.Status != "fixed" && d.Status != "rejected" && d.Status != "unverifiable" && d.Status != "waived" && d.Status != "deferred" && d.Status != "withdrawn" {
-		return reviewError("disposition status")
-	}
-	if !mustFix(item.Tier) && d.Status != "fixed" && d.Status != "deferred" && d.Status != "rejected" && d.Status != "withdrawn" {
-		return reviewError("non-blocking status")
-	}
-	if d.Status == "withdrawn" {
-		if d.Withdrawal == nil || strings.TrimSpace(d.Withdrawal.ExclusionID) == "" || strings.TrimSpace(d.Withdrawal.Decision) == "" {
-			return reviewError("withdrawn requires withdrawal.exclusion_id and withdrawal.decision")
-		}
-	} else if d.Withdrawal != nil {
-		return reviewError("withdrawal without withdrawn status")
-	}
-	if mustFix(item.Tier) && d.Status == "deferred" {
-		return reviewError("must-fix cannot be deferred")
-	}
-	if d.Status == "fixed" && !validCommit(d.FixCommit) {
-		return reviewError("fixed requires fix_commit as a 40 or 64 character lowercase hex commit")
-	}
-	if d.Status == "fixed" && strings.TrimSpace(d.Verification) == "" {
-		return reviewError("fixed requires verification")
-	}
-	if d.Status != "fixed" && (d.FixCommit != "" || d.Mechanical != "") {
-		return reviewError("fix evidence without fixed status")
-	}
-	if d.Mechanical != "" && !mechanicalCategory(d.Mechanical) {
-		return reviewError("mechanical category")
-	}
-	if d.Status == "waived" {
-		if run.Role != "CSA" && run.Role != "Hacker" && run.Role != "Security" || d.Waiver == nil || strings.TrimSpace(d.Waiver.Decision) == "" {
-			return reviewError("waiver only for applicable security role decisions")
-		}
-		if d.Waiver.Policy != "accepted-risk" && d.Waiver.Policy != "timed-out" {
-			return reviewError("waiver policy")
-		}
-		if d.Waiver.Policy == "timed-out" {
-			sent, e1 := time.Parse(time.RFC3339Nano, d.Waiver.SentAt)
-			end, e2 := time.Parse(time.RFC3339Nano, d.Waiver.TimeoutAt)
-			if e1 != nil || e2 != nil || end.Sub(sent) < 15*time.Minute || end.After(time.Now()) {
-				return reviewError("security timeout evidence")
-			}
-		}
-	} else if d.Waiver != nil {
-		return reviewError("waiver without waived status")
+	if problems := judgmentProblems(d, mustFix(item.Tier), securityReviewRole(run.Role), allows); len(problems) > 0 {
+		return problems[0]
 	}
 	return nil
 }
-func SubmitReviewDisposition(root string, d ReviewDisposition, expectedRevision uint64) error {
-	run, err := ReadReviewRun(root, d.RunID)
-	if err != nil {
+
+type judgmentCheck func(status reviewdisposition.Status, gate, security bool) bool
+
+func judgmentProblems(d ReviewDisposition, gate, security bool, allows judgmentCheck) (problems []error) {
+	report := func(text string) { problems = append(problems, reviewError(text)) }
+	withdrawn := d.Status == "withdrawn"
+	if strings.TrimSpace(d.Basis) == "" {
+		report("disposition basis is required")
+	}
+	status := kernelDispositionStatus(d.Status)
+	if status == reviewdisposition.StatusOther {
+		report("disposition status")
+		if d.Status = impliedStatus(d); d.Status == "" {
+			return problems
+		}
+		d.Basis = cmp.Or(strings.TrimSpace(d.Basis), "-")
+		return append(problems, judgmentProblems(d, gate, security, allows)...)
+	}
+	if !gate && !withdrawn && !allows(status, false, true) {
+		report("non-blocking status")
+	}
+	if withdrawn {
+		if d.Withdrawal == nil || strings.TrimSpace(d.Withdrawal.ExclusionID) == "" || strings.TrimSpace(d.Withdrawal.Decision) == "" {
+			report("withdrawn requires withdrawal.exclusion_id and withdrawal.decision")
+		}
+	} else if d.Withdrawal != nil {
+		report("withdrawal without withdrawn status")
+	}
+	if gate && !withdrawn && !allows(status, true, true) {
+		report("must-fix cannot be deferred")
+	}
+	if d.Status == "fixed" && !validCommit(d.FixCommit) {
+		report("fixed requires fix_commit as a 40 or 64 character lowercase hex commit")
+	}
+	if d.Status == "fixed" && strings.TrimSpace(d.Verification) == "" {
+		report("fixed requires verification")
+	}
+	if d.Ground != "" && d.Status != "rejected" {
+		report(t("board.disposition_ground_status"))
+	}
+	if d.Ground != "" && d.Ground != DispositionGroundFactual && d.Ground != DispositionGroundScope {
+		report(t("board.disposition_ground_value"))
+	}
+	if d.Status != "fixed" && (d.FixCommit != "" || d.Mechanical != "") {
+		report("fix evidence without fixed status")
+	}
+	if d.Mechanical != "" && !mechanicalCategory(d.Mechanical) {
+		report("mechanical category")
+	}
+	if d.Status == "waived" {
+		if !allows(status, true, security) || d.Waiver == nil || strings.TrimSpace(d.Waiver.Decision) == "" {
+			report("waiver only for applicable security role decisions")
+		}
+		if d.Waiver != nil && d.Waiver.Policy != "accepted-risk" && d.Waiver.Policy != "timed-out" {
+			report("waiver policy")
+		}
+		if d.Waiver != nil && d.Waiver.Policy == "timed-out" {
+			sent, e1 := time.Parse(time.RFC3339Nano, d.Waiver.SentAt)
+			end, e2 := time.Parse(time.RFC3339Nano, d.Waiver.TimeoutAt)
+			if e1 != nil || e2 != nil || end.Sub(sent) < 15*time.Minute || end.After(time.Now()) {
+				report("security timeout evidence")
+			}
+		}
+	} else if d.Waiver != nil {
+		report("waiver without waived status")
+	}
+	return problems
+}
+
+func impliedStatus(d ReviewDisposition) string {
+	switch {
+	case d.Waiver != nil:
+		return "waived"
+	case d.FixCommit != "" || d.Mechanical != "":
+		return "fixed"
+	case d.Ground != "":
+		return "rejected"
+	}
+	return ""
+}
+
+func (d ReviewDisposition) RejectRetiredFields() error {
+	if d.Authorization != nil {
+		return reviewError("disposition authorization is a retired field and cannot be submitted")
+	}
+	return nil
+}
+
+func (tx *Tx) SubmitReviewDispositionFull(d ReviewDisposition, expectedRevision uint64) error {
+	if err := d.RejectRetiredFields(); err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	if _, err := tx.ReadReviewRun(d.RunID); err != nil {
+		return err
+	}
+	return tx.runBoardTx(func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, d.RunID)
 		if err != nil {
 			return err
@@ -346,11 +417,7 @@ func SubmitReviewDisposition(root string, d ReviewDisposition, expectedRevision 
 		if err != nil {
 			return err
 		}
-		authorization := ExecutionAuthorization{}
-		if d.Authorization != nil {
-			authorization = *d.Authorization
-		}
-		if err = tx.requireExecution(s, authorization, true); err != nil {
+		if err = tx.requireFullExecution(s); err != nil {
 			return err
 		}
 		if err = tx.requireFullExecution(s); err != nil {
@@ -371,8 +438,6 @@ func SubmitReviewDisposition(root string, d ReviewDisposition, expectedRevision 
 	})
 }
 
-// appendDisposition validates d against the assignment and adds it to the ledger.
-// fresh is false when the same record already exists.
 func appendDisposition(tx *Transaction, run ReviewRun, d *ReviewDisposition) (ledger dispositionLedger, fresh bool, err error) {
 	exists, err := readReviewJSON(tx, ledgerName(d.RunID), &ledger)
 	if err != nil {
@@ -391,38 +456,46 @@ func appendDisposition(tx *Transaction, run ReviewRun, d *ReviewDisposition) (le
 			item = f
 		}
 	}
+	last := ""
+	for _, record := range ledger.Records {
+		if dispositionKey(record) == dispositionKey(*d) {
+			last = record.RecordID
+		}
+	}
 	if err = validateDisposition(*d, run, item, ledger.Assignment); err != nil {
 		return ledger, false, err
 	}
-	previous := ""
+	dup := reviewdisposition.DupNone
 	for _, record := range ledger.Records {
 		if record.RecordID == d.RecordID {
 			d.RecordedAt = record.RecordedAt
 			d.SubmittedRevision = record.SubmittedRevision
+			dup = reviewdisposition.DupConflict
 			if reflect.DeepEqual(*d, record) {
-				return ledger, false, nil
+				dup = reviewdisposition.DupSame
 			}
+			break
+		}
+	}
+	event := recordEvent(*d, mustFix(item.Tier), securityReviewRole(run.Role), dup, chainRef(d.PreviousRecordID, last))
+	if _, ok := stepPair(pairState(ledger.Assignment, d.FindingID, d.TaskID, last != ""), event); !ok {
+		if dup == reviewdisposition.DupConflict {
 			return ledger, false, reviewError("immutable author record")
 		}
-		if dispositionKey(record) == dispositionKey(*d) {
-			previous = record.RecordID
-		}
+		return ledger, false, dispositionRefusal(*d, last)
 	}
-	// Historical waivers remain readable and replayable under their original rules.
-	if w := d.Waiver; w != nil && (w.Policy != "accepted-risk" || w.SentAt != "" || w.TimeoutAt != "") {
-		return ledger, false, reviewError("new waivers require accepted-risk and omit legacy timestamps")
+	if dup == reviewdisposition.DupSame {
+		return ledger, false, nil
 	}
-	if d.PreviousRecordID != previous {
-		return ledger, false, reviewError("disposition predecessor CAS conflict")
+
+	if err := newWaiverShape(d.Waiver); err != nil {
+		return ledger, false, err
 	}
 	d.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	ledger.Records = append(ledger.Records, *d)
 	return ledger, true, nil
 }
 
-// withdrawReviewFinding records the orchestrator's withdrawal of a finding assigned
-// to an excluded member. The member has no executor left to dispose of it, and its
-// card may be final, so the original lives in the ledger alone.
 func withdrawReviewFinding(tx *Transaction, run ReviewRun, d ReviewDisposition, expectedRevision uint64) error {
 	s, err := tx.Expect(d.TaskID, "", expectedRevision)
 	if err != nil {
@@ -440,17 +513,23 @@ func withdrawReviewFinding(tx *Transaction, run ReviewRun, d ReviewDisposition, 
 }
 
 func requireWithdrawalBinding(tx *Transaction, d ReviewDisposition) error {
-	if d.Withdrawal == nil {
+	allows := func(declared, excluded, named bool) bool {
+		_, ok := stepPair(reviewdisposition.State{Assigned: true}, reviewdisposition.Withdraw{Dup: reviewdisposition.DupNone,
+			Ref: reviewdisposition.RefEmpty, Expect: true, Declared: declared, Excluded: excluded, Named: named, Ledger: true,
+			Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true})
+		return ok
+	}
+	if !allows(d.Withdrawal != nil, true, true) {
 		return reviewError("withdrawn requires withdrawal.exclusion_id and withdrawal.decision")
 	}
 	e, excluded, err := readMemberExclusion(tx, d.TaskID)
 	if err != nil {
 		return err
 	}
-	if !excluded {
+	if !allows(true, excluded, true) {
 		return reviewError("withdrawn is only for an excluded member: " + d.TaskID)
 	}
-	if e.ExclusionID != d.Withdrawal.ExclusionID {
+	if !allows(true, true, e.ExclusionID == d.Withdrawal.ExclusionID) {
 		return reviewError("withdrawal must name the exclusion of " + d.TaskID + ": " + e.ExclusionID)
 	}
 	return nil
@@ -523,10 +602,16 @@ func readDispositionLedger(tx *Transaction, run ReviewRun, complete bool) (dispo
 	}
 	latest, seen := map[string]string{}, map[string]bool{}
 	for _, d := range l.Records {
+		chain := latest[dispositionKey(d)] != ""
 		if err = validateDisposition(d, run, items[d.FindingID], l.Assignment); err != nil {
 			return l, err
 		}
-		if seen[d.RecordID] || latest[dispositionKey(d)] != d.PreviousRecordID {
+		dup := reviewdisposition.DupNone
+		if seen[d.RecordID] {
+			dup = reviewdisposition.DupConflict
+		}
+		event := recordEvent(d, mustFix(items[d.FindingID].Tier), securityReviewRole(run.Role), dup, chainRef(d.PreviousRecordID, latest[dispositionKey(d)]))
+		if _, ok := stepPair(pairState(l.Assignment, d.FindingID, d.TaskID, chain), event); !ok {
 			return l, reviewError("author record lineage")
 		}
 		seen[d.RecordID] = true

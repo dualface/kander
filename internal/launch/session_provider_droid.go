@@ -1,28 +1,21 @@
 package launch
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/internal/probe"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/probe"
 )
 
-// droidSessionHeaderLimit bounds the session_start line read from one Droid
-// session file; a longer first line is never a session header.
 const droidSessionHeaderLimit = 64 << 10
 
-// droidSessionProvider finds the session Droid created for a launch: a new
-// <id>.jsonl below ~/.factory/sessions whose session_start header names the
-// launch directory.
 type droidSessionProvider struct{}
 
 func init() { registerSessionProvider(droidSessionProvider{}) }
@@ -48,8 +41,6 @@ func (droidSessionProvider) Snapshot(l sessionLaunch) (map[string]struct{}, erro
 	return droidSessionSnapshot(l.budget(sessionDiscoverWait))
 }
 
-// Scan reads only sessions absent from previous; several new sessions for the
-// launch directory fail at once instead of guessing.
 func (droidSessionProvider) Scan(l sessionLaunch, previous map[string]struct{}) (sessionScan, error) {
 	root, err := filepath.Abs(droidSessionsRoot())
 	if err != nil {
@@ -58,15 +49,11 @@ func (droidSessionProvider) Scan(l sessionLaunch, previous map[string]struct{}) 
 	return &droidSessionScan{root: root, previous: previous, cwd: l.CWD, settled: map[string]struct{}{}}, nil
 }
 
-// droidSessionsRoot is where Droid keeps one directory per launch directory and
-// one <id>.jsonl file per session inside it.
 func droidSessionsRoot() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".factory", "sessions")
 }
 
-// droidSessionFiles maps every session id below root to its file. Only the
-// file names are read: the id is the name without .jsonl.
 func droidSessionFiles(ctx context.Context, root string) (map[string]string, error) {
 	files := map[string]string{}
 	dirs, err := os.ReadDir(root)
@@ -92,7 +79,7 @@ func droidSessionFiles(ctx context.Context, root string) (map[string]string, err
 				return nil, err
 			}
 			id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
-			if !ok || !entry.Type().IsRegular() || !sessionReferenceRe.MatchString(id) {
+			if !ok || !entry.Type().IsRegular() || !config.ValidSessionReference(id) {
 				continue
 			}
 			files[id] = filepath.Join(root, dir.Name(), entry.Name())
@@ -101,7 +88,6 @@ func droidSessionFiles(ctx context.Context, root string) (map[string]string, err
 	return files, nil
 }
 
-// droidSessionSnapshot records the session ids that exist before a launch.
 func droidSessionSnapshot(budget time.Duration) (map[string]struct{}, error) {
 	root, err := filepath.Abs(droidSessionsRoot())
 	if err != nil {
@@ -120,25 +106,10 @@ func droidSessionSnapshot(budget time.Duration) (map[string]struct{}, error) {
 	return previous, nil
 }
 
-// readDroidSessionHeader reports whether the file at path is the session id's
-// session_start record for cwd. retry is true while the header line is still
-// being written, so a later poll reads the file again.
 func readDroidSessionHeader(root, path, id, cwd string) (match, retry bool, err error) {
-	file, err := fs.OpenRegularFileIfExists(root, path)
-	if err != nil {
-		return false, false, err
-	}
-	if file == nil {
-		return false, true, nil
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, droidSessionHeaderLimit))
-	if err != nil {
-		return false, false, err
-	}
-	line, _, complete := bytes.Cut(data, []byte("\n"))
-	if !complete {
-		return false, len(data) < droidSessionHeaderLimit, nil
+	line, retry, err := readFirstJSONLine(root, path, droidSessionHeaderLimit)
+	if err != nil || line == nil {
+		return false, retry, err
 	}
 	var header struct {
 		Type string `json:"type"`
@@ -151,10 +122,6 @@ func readDroidSessionHeader(root, path, id, cwd string) (match, retry bool, err 
 	return matchesSessionDirectory(header.CWD, cwd), false, nil
 }
 
-// droidSessionScan finds the sessions one launch created. It opens only files
-// absent from the pre-launch snapshot and remembers every file that can never
-// match, so later polls do not open it again. A file that cannot be read does
-// not stop the scan: its error is returned only when no session matches.
 type droidSessionScan struct {
 	root     string
 	previous map[string]struct{}
@@ -167,29 +134,7 @@ func (s *droidSessionScan) Candidates(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var sessions []string
-	var readErr error
-	for id, path := range files {
-		if _, ok := s.previous[id]; ok {
-			continue
-		}
-		if _, ok := s.settled[id]; ok {
-			continue
-		}
-		match, retry, err := readDroidSessionHeader(s.root, path, id, s.cwd)
-		if err != nil {
-			readErr = err
-			continue
-		}
-		if match {
-			sessions = append(sessions, id)
-		} else if !retry {
-			s.settled[id] = struct{}{}
-		}
-	}
-	if len(sessions) == 0 && readErr != nil {
-		return nil, readErr
-	}
-	slices.Sort(sessions)
-	return sessions, nil
+	return scanUnseenSessions(maps.Keys(files), s.previous, s.settled, func(id string) (bool, bool, error) {
+		return readDroidSessionHeader(s.root, files[id], id, s.cwd)
+	})
 }

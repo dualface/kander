@@ -1,47 +1,40 @@
 package terminal
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/fs"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
-// Definition sources in ascending precedence.
 const (
 	SourceEmbedded = "embedded"
 	SourceGlobal   = "global"
-	SourceProject  = "project"
 )
 
-// DefinitionsDirName is the share subdirectory holding user definitions.
 const DefinitionsDirName = "terminals"
 
-// DefinitionReport is the outcome of one terminal definition source: an
-// embedded definition, a user definition file, or a user definitions
-// directory that could not be listed.
 type DefinitionReport struct {
 	Source    string
 	Path      string
 	Name      string
 	Launchers []string
-	// Active is false when a higher-precedence file of the same name replaced
-	// this one.
-	Active bool
-	Err    error
+	Active    bool
+	Err       error
 }
 
-// DefinitionDir is one user definition directory.
 type DefinitionDir struct {
 	Source string
-	// Root is the trusted share directory; Path is its terminals directory.
-	Root string
-	Path string
+	Root   string
+	Path   string
 }
 
 type loadedDefinition struct {
@@ -53,40 +46,26 @@ type loadedDefinition struct {
 
 var definitionRegistry struct {
 	sync.Mutex
-	embedded []*loadedDefinition
-	// userLoaded is false until the share directories are read.
+	embedded   []*loadedDefinition
 	userLoaded bool
 	active     []*loadedDefinition
 	reports    []DefinitionReport
 }
 
-// DefinitionDirs lists the user definition directories in ascending
-// precedence. Tests replace it to point at temporary share directories.
 var DefinitionDirs = defaultDefinitionDirs
 
 func init() {
 	config.RegisterLauncherNameSource(definitionLauncherNames)
 }
 
-// defaultDefinitionDirs returns the global share directory and, inside a Git
-// repository, the project install share directory of its main worktree.
 func defaultDefinitionDirs() []DefinitionDir {
-	var dirs []DefinitionDir
-	if global, err := config.GlobalInstallPaths(); err == nil {
-		dirs = append(dirs, DefinitionDir{Source: SourceGlobal, Root: global.ShareDir, Path: filepath.Join(global.ShareDir, DefinitionsDirName)})
+	global, err := config.GlobalInstallPaths()
+	if err != nil {
+		return nil
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		if project, err := config.ProjectInstallPaths(cwd); err == nil {
-			dirs = append(dirs, DefinitionDir{Source: SourceProject, Root: project.ShareDir, Path: filepath.Join(project.ShareDir, DefinitionsDirName)})
-		}
-	}
-	return dirs
+	return []DefinitionDir{{Source: SourceGlobal, Root: global.ShareDir, Path: filepath.Join(global.ShareDir, DefinitionsDirName)}}
 }
 
-// RegisterDefinition registers a built-in definition embedded in the binary.
-// It runs from package initialization and pushes the launcher names to
-// configuration validation; an invalid or conflicting built-in definition is
-// a programming error.
 func RegisterDefinition(source string, data []byte) {
 	def, err := DecodeDefinition(source, data)
 	if err != nil {
@@ -106,15 +85,14 @@ func RegisterDefinition(source string, data []byte) {
 	config.RegisterLauncherNames(def.LauncherNames()...)
 }
 
-// LauncherNames returns the launcher names a definition provides, sorted.
 func (d *Definition) LauncherNames() []string {
-	return sortedKeys(d.Launchers)
+	return slices.Sorted(maps.Keys(d.Launchers))
 }
 
 func newLoadedDefinition(source, path string, def *Definition) (*loadedDefinition, error) {
 	loaded := &loadedDefinition{source: source, path: path, def: def}
 	for _, launcher := range def.LauncherNames() {
-		backend, err := NewDeclarativeBackend(def, launcher, os.Getenv)
+		backend, err := NewDeclarativeBackend(def, launcher, process.Getenv)
 		if err != nil {
 			return nil, err
 		}
@@ -123,9 +101,6 @@ func newLoadedDefinition(source, path string, def *Definition) (*loadedDefinitio
 	return loaded, nil
 }
 
-// launcherConflict reports a launcher name of candidate already provided by a
-// Go backend or by another definition (a same-name definition is replaced,
-// not a conflict).
 func launcherConflict(candidate *loadedDefinition, others []*loadedDefinition) string {
 	for _, launcher := range candidate.def.LauncherNames() {
 		if launcher == Auto {
@@ -146,8 +121,6 @@ func launcherConflict(candidate *loadedDefinition, others []*loadedDefinition) s
 	return ""
 }
 
-// ReloadDefinitions discards the loaded user definitions; the next lookup
-// reads the share directories again.
 func ReloadDefinitions() {
 	definitionRegistry.Lock()
 	defer definitionRegistry.Unlock()
@@ -156,7 +129,6 @@ func ReloadDefinitions() {
 	definitionRegistry.reports = nil
 }
 
-// DefinitionReports returns the load outcome of every user definition file.
 func DefinitionReports() []DefinitionReport {
 	definitionRegistry.Lock()
 	defer definitionRegistry.Unlock()
@@ -164,22 +136,16 @@ func DefinitionReports() []DefinitionReport {
 	return append([]DefinitionReport{}, definitionRegistry.reports...)
 }
 
-// DefinitionInventory includes embedded and user load outcomes in precedence
-// order. Invalid overrides remain visible alongside the active fallback.
 func DefinitionInventory() []DefinitionReport {
 	definitionRegistry.Lock()
 	defer definitionRegistry.Unlock()
 	ensureDefinitionsLocked()
 	var reports []DefinitionReport
 	for _, embedded := range definitionRegistry.embedded {
-		active := false
-		for _, current := range definitionRegistry.active {
-			if current == embedded {
-				active = true
-			}
-		}
-		reports = append(reports, DefinitionReport{Source: embedded.source, Path: embedded.path,
-			Name: embedded.def.Name, Launchers: embedded.def.LauncherNames(), Active: active})
+		reports = append(reports, DefinitionReport{
+			Source: embedded.source, Path: embedded.path, Name: embedded.def.Name,
+			Launchers: embedded.def.LauncherNames(), Active: slices.Contains(definitionRegistry.active, embedded),
+		})
 	}
 	return append(reports, definitionRegistry.reports...)
 }
@@ -199,17 +165,18 @@ func definitionLauncherNames() []string {
 	return names
 }
 
-// ensureDefinitionsLocked reads the user definition directories once. A file
-// replaces the same-name definition of a lower-precedence source as a whole;
-// an invalid file is reported and leaves the lower-precedence definition in
-// force.
 func ensureDefinitionsLocked() {
 	if definitionRegistry.userLoaded {
 		return
 	}
-	active := append([]*loadedDefinition{}, definitionRegistry.embedded...)
+	definitionRegistry.active, definitionRegistry.reports = loadDefinitions(definitionRegistry.embedded, DefinitionDirs())
+	definitionRegistry.userLoaded = true
+}
+
+func loadDefinitions(embedded []*loadedDefinition, dirs []DefinitionDir) ([]*loadedDefinition, []DefinitionReport) {
+	active := append([]*loadedDefinition{}, embedded...)
 	var reports []DefinitionReport
-	for _, dir := range DefinitionDirs() {
+	for _, dir := range dirs {
 		for _, file := range readDefinitionDir(dir, &reports) {
 			report := DefinitionReport{Source: dir.Source, Path: file.path}
 			def, err := DecodeDefinition(file.path, file.data)
@@ -238,9 +205,7 @@ func ensureDefinitionsLocked() {
 			active = replaceDefinition(active, loaded)
 		}
 	}
-	definitionRegistry.active = active
-	definitionRegistry.reports = reports
-	definitionRegistry.userLoaded = true
+	return active, reports
 }
 
 func replaceDefinition(active []*loadedDefinition, loaded *loadedDefinition) []*loadedDefinition {
@@ -259,8 +224,6 @@ type definitionFile struct {
 	data []byte
 }
 
-// readDefinitionDir reads the *.json regular files of one directory in name
-// order without following links. A missing directory has no definitions.
 func readDefinitionDir(dir DefinitionDir, reports *[]DefinitionReport) []definitionFile {
 	if _, err := os.Lstat(dir.Path); os.IsNotExist(err) {
 		return nil
@@ -270,7 +233,7 @@ func readDefinitionDir(dir DefinitionDir, reports *[]DefinitionReport) []definit
 		*reports = append(*reports, DefinitionReport{Source: dir.Source, Path: dir.Path, Err: err})
 		return nil
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return cmp.Compare(a.Name, b.Name) })
 	var files []definitionFile
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name, ".json") {

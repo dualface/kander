@@ -6,15 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
-// runRelease runs the real release.sh with dir as its working directory and
-// returns the exit code and stderr. The script cds to the git top level of its
-// working directory, so dir must be a git work tree.
-func runRelease(t *testing.T, dir string, args ...string) (int, string) {
+func runReleaseOutput(t *testing.T, dir string, args ...string) (int, string, string) {
 	t.Helper()
 	script, err := filepath.Abs("release.sh")
 	if err != nil {
@@ -22,22 +18,28 @@ func runRelease(t *testing.T, dir string, args ...string) (int, string) {
 	}
 	cmd := exec.Command("bash", append([]string{script}, args...)...)
 	cmd.Dir = dir
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:
-		return 0, stderr.String()
+		return 0, stdout.String(), stderr.String()
 	case errors.As(err, &exitErr):
-		return exitErr.ExitCode(), stderr.String()
+		return exitErr.ExitCode(), stdout.String(), stderr.String()
 	default:
 		t.Fatalf("run release.sh: %v", err)
-		return 0, ""
+		return 0, "", ""
 	}
 }
 
-// newWorkTree creates an empty git work tree in a temporary directory.
+func runRelease(t *testing.T, dir string, args ...string) (int, string) {
+	t.Helper()
+	code, _, stderr := runReleaseOutput(t, dir, args...)
+	return code, stderr
+}
+
 func newWorkTree(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -47,18 +49,8 @@ func newWorkTree(t *testing.T) string {
 	return dir
 }
 
-// TestReleaseSkipTapExitStatus guards the --skip-tap path: it exits before the
-// tap work directory is created, and the EXIT trap must not turn that success
-// into exit 1. --checksums implies --dry-run, so no gh call, tag, or push runs.
 func TestReleaseSkipTapExitStatus(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("release.sh is a maintainer bash script; not run on Windows")
-	}
-	for _, tool := range []string{"bash", "git", "awk"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("release.sh needs %s, which is not on PATH", tool)
-		}
-	}
+	requireReleaseTools(t)
 
 	t.Run("success exits 0", func(t *testing.T) {
 		dir := newWorkTree(t)
@@ -66,7 +58,7 @@ func TestReleaseSkipTapExitStatus(t *testing.T) {
 		if err := os.WriteFile(checksums, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		code, stderr := runRelease(t, dir, "--skip-tap", "--checksums", checksums, "v0.0.0")
+		code, stderr := runRelease(t, dir, "--skip-tap", "--checksums", checksums, "v2.0.0")
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
 		}
@@ -78,7 +70,7 @@ func TestReleaseSkipTapExitStatus(t *testing.T) {
 	t.Run("missing checksums file fails", func(t *testing.T) {
 		dir := newWorkTree(t)
 		missing := filepath.Join(t.TempDir(), "missing.txt")
-		code, stderr := runRelease(t, dir, "--skip-tap", "--checksums", missing, "v0.0.0")
+		code, stderr := runRelease(t, dir, "--skip-tap", "--checksums", missing, "v2.0.0")
 		if code == 0 {
 			t.Fatalf("exit code = 0, want nonzero; stderr:\n%s", stderr)
 		}
@@ -88,323 +80,193 @@ func TestReleaseSkipTapExitStatus(t *testing.T) {
 	})
 }
 
-// gateRig is a release.sh fixture that reaches the local test gate: a bare
-// repository as origin, a work tree on main whose HEAD equals origin/main and
-// whose CHANGELOG.md names the version, and a fake go and gh at the front of
-// PATH. Nothing here touches the real HOME, network, or repository tags.
-type gateRig struct {
-	work      string   // work tree release.sh runs in
-	origin    string   // bare repository acting as origin
-	tmpdir    string   // TMPDIR of the script; the gate's directories land here
-	goLog     string   // file the fake go appends one record per call to
-	callerEnv []string // environment of the script, minus per-test additions
-}
+const sampleChecksums = "1111111111111111111111111111111111111111111111111111111111111111  kander-darwin-arm64.tar.gz\n" +
+	"2222222222222222222222222222222222222222222222222222222222222222  kander-darwin-amd64.tar.gz\n" +
+	"3333333333333333333333333333333333333333333333333333333333333333  kander-linux-arm64.tar.gz\n" +
+	"4444444444444444444444444444444444444444444444444444444444444444  kander-linux-amd64.tar.gz\n"
 
-const gateVersion = "v0.0.1"
+func TestReleaseDryRunFormula(t *testing.T) {
+	requireReleaseTools(t)
 
-// fakeGo records every call: its arguments and the variables the gate is meant
-// to control. It answers `go env NAME...` with the value of FAKE_NAME. A
-// directory counts as empty only when it exists and ls -A succeeds and prints
-// nothing.
-const fakeGo = `#!/bin/sh
-dir_state() {
-	if [ ! -d "$1" ]; then
-		printf 'missing'
-	elif ! listing=$(ls -A "$1"); then
-		printf 'unreadable'
-	elif [ -n "$listing" ]; then
-		printf 'nonempty'
-	else
-		printf 'empty'
-	fi
-}
-home_state=$(dir_state "$HOME")
-config_state=$(dir_state "$XDG_CONFIG_HOME")
-{
-	printf 'args=%s\n' "$*"
-	printf 'HOME=%s\n' "$HOME"
-	printf 'HOME_STATE=%s\n' "$home_state"
-	printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME"
-	printf 'XDG_STATE=%s\n' "$config_state"
-	printf 'KANDER_CONFIG=%s\n' "${KANDER_CONFIG-<unset>}"
-	printf 'GOCACHE=%s\n' "$GOCACHE"
-	printf 'GOMODCACHE=%s\n' "$GOMODCACHE"
-	printf 'GOENV=%s\n' "$GOENV"
-	printf -- '--\n'
-} >> "$FAKE_GO_LOG"
-if [ "$1" = env ]; then
-	shift
-	for name in "$@"; do
-		eval "printf '%s\n' \"\${FAKE_$name}\""
-	done
-	exit 0
-fi
-if [ "$1" = "${FAKE_GO_FAIL-}" ]; then exit 1; fi
-exit 0
-`
-
-const fakeGh = `#!/bin/sh
-case "$1" in
-auth) exit 0 ;;
-release) printf '0\n'; exit 0 ;;
-esac
-exit 1
-`
-
-func newGateRig(t *testing.T) *gateRig {
-	t.Helper()
-	root := t.TempDir()
-	rig := &gateRig{
-		work:   filepath.Join(root, "work"),
-		origin: filepath.Join(root, "origin.git"),
-		tmpdir: filepath.Join(root, "tmp"),
-		goLog:  filepath.Join(root, "go.log"),
-	}
-	bin := filepath.Join(root, "bin")
-	for _, dir := range []string{rig.tmpdir, bin} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for name, body := range map[string]string{"go": fakeGo, "gh": fakeGh} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(rig.goLog, nil, 0o600); err != nil {
+	checksums := filepath.Join(t.TempDir(), "checksums.txt")
+	if err := os.WriteFile(checksums, []byte(sampleChecksums), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	rig.callerEnv = []string{
-		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME=" + filepath.Join(root, "caller-home"),
-		"XDG_CONFIG_HOME=" + filepath.Join(root, "caller-config"),
-		"KANDER_CONFIG=" + filepath.Join(root, "caller-config.json"),
-		"TMPDIR=" + rig.tmpdir,
-		"FAKE_GOCACHE=/caller/gocache",
-		"FAKE_GOMODCACHE=/caller/gomodcache",
-		"FAKE_GOENV=/caller/goenv",
-		"FAKE_GO_LOG=" + rig.goLog,
-		"GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.invalid",
-		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.invalid",
-	}
-
-	rig.git(t, root, "init", "-q", "--bare", rig.origin)
-	rig.git(t, root, "-C", rig.origin, "symbolic-ref", "HEAD", "refs/heads/main")
-	rig.git(t, root, "clone", "-q", rig.origin, rig.work)
-	rig.git(t, rig.work, "checkout", "-q", "-b", "main")
-	changelog := "# Changelog\n\n## " + gateVersion + " — 2026-01-01\n\n- first\n"
-	if err := os.WriteFile(filepath.Join(rig.work, "CHANGELOG.md"), []byte(changelog), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rig.git(t, rig.work, "add", "CHANGELOG.md")
-	rig.git(t, rig.work, "commit", "-q", "-m", "changelog")
-	rig.git(t, rig.work, "push", "-q", "origin", "main")
-	return rig
-}
-
-func (r *gateRig) git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = r.callerEnv
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
-	}
-	return string(out)
-}
-
-// release runs release.sh in the work tree with the rig's environment plus
-// extra, and returns the exit code and stderr. --skip-tap ends the script
-// right after the tag is pushed and the fake gh reports the release assets.
-func (r *gateRig) release(t *testing.T, extra []string, args ...string) (int, string) {
-	t.Helper()
-	script, err := filepath.Abs("release.sh")
-	if err != nil {
-		t.Fatalf("resolve release.sh: %v", err)
-	}
-	cmd := exec.Command("bash", append([]string{script, "--skip-tap"}, args...)...)
-	cmd.Dir = r.work
-	cmd.Env = append(append([]string{}, r.callerEnv...), extra...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	err = cmd.Run()
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return 0, stderr.String()
-	case errors.As(err, &exitErr):
-		return exitErr.ExitCode(), stderr.String()
-	default:
-		t.Fatalf("run release.sh: %v", err)
-		return 0, ""
-	}
-}
-
-// gateCalls parses the fake go log into one field map per recorded call.
-func (r *gateRig) gateCalls(t *testing.T) []map[string]string {
-	t.Helper()
-	data, err := os.ReadFile(r.goLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var calls []map[string]string
-	for _, record := range strings.Split(string(data), "--\n") {
-		if strings.TrimSpace(record) == "" {
-			continue
-		}
-		fields := map[string]string{}
-		for _, line := range strings.Split(strings.TrimRight(record, "\n"), "\n") {
-			name, value, _ := strings.Cut(line, "=")
-			fields[name] = value
-		}
-		calls = append(calls, fields)
-	}
-	return calls
-}
-
-// splitCalls separates the `go env` probes from the vet and test calls, each in
-// call order.
-func (r *gateRig) splitCalls(t *testing.T) (probes, gate []map[string]string) {
-	t.Helper()
-	for _, call := range r.gateCalls(t) {
-		if strings.HasPrefix(call["args"], "env ") {
-			probes = append(probes, call)
-		} else {
-			gate = append(gate, call)
-		}
-	}
-	return probes, gate
-}
-
-func (r *gateRig) callerValue(name string) string {
-	for _, kv := range r.callerEnv {
-		if value, ok := strings.CutPrefix(kv, name+"="); ok {
-			return value
-		}
-	}
-	return ""
-}
-
-func (r *gateRig) localTags(t *testing.T) string {
-	return strings.TrimSpace(r.git(t, r.work, "tag", "--list"))
-}
-
-func (r *gateRig) originTags(t *testing.T) string {
-	return strings.TrimSpace(r.git(t, r.work, "ls-remote", "--tags", r.origin))
-}
-
-func (r *gateRig) requireNoLeftovers(t *testing.T) {
-	t.Helper()
-	entries, err := os.ReadDir(r.tmpdir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		t.Errorf("release.sh left %s in TMPDIR", entry.Name())
-	}
-}
-
-// TestReleaseLocalGate covers the local go vet / go test gate that runs between
-// the preflight and the tag. The gate must mirror the Release workflow's runner:
-// a 30-minute package timeout, an empty HOME and XDG_CONFIG_HOME, no
-// KANDER_CONFIG, and the caller's Go caches.
-func TestReleaseLocalGate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("release.sh is a maintainer bash script; not run on Windows")
-	}
-	for _, tool := range []string{"bash", "git", "awk", "sh"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("release.sh needs %s, which is not on PATH", tool)
-		}
-	}
-
-	t.Run("passing gate runs in a clean environment and tags", func(t *testing.T) {
-		rig := newGateRig(t)
-		code, stderr := rig.release(t, nil, gateVersion)
+	t.Run("stable release renders Formula/kander.rb byte-for-byte", func(t *testing.T) {
+		dir := newWorkTree(t)
+		code, stdout, stderr := runReleaseOutput(t, dir, "--checksums", checksums, "v2.0.0")
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
 		}
-		probes, calls := rig.splitCalls(t)
-		if len(probes) != 3 {
-			t.Fatalf("fake go recorded %d go env probes, want 3 (GOCACHE, GOMODCACHE, GOENV): %v", len(probes), probes)
+		if !strings.Contains(stderr, "Formula/kander.rb") {
+			t.Errorf("stderr does not name Formula/kander.rb:\n%s", stderr)
 		}
-		if len(calls) != 2 {
-			t.Fatalf("fake go recorded %d gate calls, want 2 (vet, test): %v", len(calls), calls)
+		want := `class Kander < Formula
+  desc "Kanban orchestration for multiple AI agents"
+  homepage "https://github.com/dualface/kander"
+  version "2.0.0"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/dualface/kander/releases/download/v2.0.0/kander-darwin-arm64.tar.gz"
+      sha256 "1111111111111111111111111111111111111111111111111111111111111111"
+    end
+    on_intel do
+      url "https://github.com/dualface/kander/releases/download/v2.0.0/kander-darwin-amd64.tar.gz"
+      sha256 "2222222222222222222222222222222222222222222222222222222222222222"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/dualface/kander/releases/download/v2.0.0/kander-linux-arm64.tar.gz"
+      sha256 "3333333333333333333333333333333333333333333333333333333333333333"
+    end
+    on_intel do
+      url "https://github.com/dualface/kander/releases/download/v2.0.0/kander-linux-amd64.tar.gz"
+      sha256 "4444444444444444444444444444444444444444444444444444444444444444"
+    end
+  end
+
+  def install
+    if OS.mac?
+      prefix.install "Kander.app"
+      bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"
+    else
+      bin.install "kander"
+    end
+  end
+
+  test do
+    assert_equal "kander 2.0.0", shell_output("#{bin}/kander version").strip
+  end
+end
+`
+		if stdout != want {
+			t.Fatalf("stable formula mismatch:\ngot:\n%s\nwant:\n%s", stdout, want)
 		}
-		if got := calls[0]["args"]; got != "vet ./..." {
-			t.Errorf("first go call = %q, want %q", got, "vet ./...")
-		}
-		if got := calls[1]["args"]; got != "test -timeout 30m ./..." {
-			t.Errorf("second go call = %q, want %q", got, "test -timeout 30m ./...")
-		}
-		callerHome := rig.callerValue("HOME")
-		callerConfig := rig.callerValue("XDG_CONFIG_HOME")
-		// The caches are read before the environment is replaced.
-		for _, probe := range probes {
-			if probe["HOME"] != callerHome || probe["XDG_CONFIG_HOME"] != callerConfig {
-				t.Errorf("%s ran with HOME=%q XDG_CONFIG_HOME=%q, want the caller's %q and %q",
-					probe["args"], probe["HOME"], probe["XDG_CONFIG_HOME"], callerHome, callerConfig)
-			}
-		}
-		for _, call := range calls {
-			if call["HOME"] == "" || call["HOME"] == callerHome {
-				t.Errorf("%s: HOME = %q, want a new directory different from %q", call["args"], call["HOME"], callerHome)
-			}
-			if call["XDG_CONFIG_HOME"] == "" || call["XDG_CONFIG_HOME"] == callerConfig {
-				t.Errorf("%s: XDG_CONFIG_HOME = %q, want a new directory different from %q", call["args"], call["XDG_CONFIG_HOME"], callerConfig)
-			}
-			if call["HOME"] == call["XDG_CONFIG_HOME"] {
-				t.Errorf("%s: HOME and XDG_CONFIG_HOME are the same directory %q", call["args"], call["HOME"])
-			}
-			if call["HOME_STATE"] != "empty" || call["XDG_STATE"] != "empty" {
-				t.Errorf("%s: HOME is %s and XDG_CONFIG_HOME is %s, want both empty", call["args"], call["HOME_STATE"], call["XDG_STATE"])
-			}
-			if call["KANDER_CONFIG"] != "<unset>" {
-				t.Errorf("%s: KANDER_CONFIG = %q, want it unset", call["args"], call["KANDER_CONFIG"])
-			}
-			for name, want := range map[string]string{
-				"GOCACHE":    "/caller/gocache",
-				"GOMODCACHE": "/caller/gomodcache",
-				"GOENV":      "/caller/goenv",
-			} {
-				if call[name] != want {
-					t.Errorf("%s: %s = %q, want the caller's %q", call["args"], name, call[name], want)
-				}
-			}
-			for _, dir := range []string{call["HOME"], call["XDG_CONFIG_HOME"]} {
-				if _, err := os.Stat(dir); !os.IsNotExist(err) {
-					t.Errorf("gate directory %s still exists after release.sh exited (stat err: %v)", dir, err)
-				}
-			}
-		}
-		if got := rig.localTags(t); got != gateVersion {
-			t.Errorf("local tags = %q, want %q", got, gateVersion)
-		}
-		if !strings.Contains(rig.originTags(t), "refs/tags/"+gateVersion) {
-			t.Errorf("origin lacks tag %s", gateVersion)
-		}
-		rig.requireNoLeftovers(t)
 	})
 
+	t.Run("prerelease renders Formula/kander-beta.rb with conflicts_with", func(t *testing.T) {
+		dir := newWorkTree(t)
+		code, stdout, stderr := runReleaseOutput(t, dir, "--checksums", checksums, "v2.0.0-beta.4")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if !strings.Contains(stderr, "Formula/kander-beta.rb") {
+			t.Errorf("stderr does not name Formula/kander-beta.rb:\n%s", stderr)
+		}
+		if strings.Contains(stderr, "prereleases never reach the tap") {
+			t.Errorf("stderr still prints retired prerelease skip notice:\n%s", stderr)
+		}
+		want := `class KanderBeta < Formula
+  desc "Kanban orchestration for multiple AI agents"
+  homepage "https://github.com/dualface/kander"
+  version "2.0.0-beta.4"
+  license "MIT"
+  conflicts_with "kander", because: "both install a kander executable"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/dualface/kander/releases/download/v2.0.0-beta.4/kander-darwin-arm64.tar.gz"
+      sha256 "1111111111111111111111111111111111111111111111111111111111111111"
+    end
+    on_intel do
+      url "https://github.com/dualface/kander/releases/download/v2.0.0-beta.4/kander-darwin-amd64.tar.gz"
+      sha256 "2222222222222222222222222222222222222222222222222222222222222222"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/dualface/kander/releases/download/v2.0.0-beta.4/kander-linux-arm64.tar.gz"
+      sha256 "3333333333333333333333333333333333333333333333333333333333333333"
+    end
+    on_intel do
+      url "https://github.com/dualface/kander/releases/download/v2.0.0-beta.4/kander-linux-amd64.tar.gz"
+      sha256 "4444444444444444444444444444444444444444444444444444444444444444"
+    end
+  end
+
+  def install
+    if OS.mac?
+      prefix.install "Kander.app"
+      bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"
+    else
+      bin.install "kander"
+    end
+  end
+
+  test do
+    assert_equal "kander 2.0.0-beta.4", shell_output("#{bin}/kander version").strip
+  end
+end
+`
+		if stdout != want {
+			t.Fatalf("prerelease formula mismatch:\ngot:\n%s\nwant:\n%s", stdout, want)
+		}
+	})
+}
+
+func TestReleaseGate(t *testing.T) {
+	requireReleaseTools(t)
+
 	for _, tc := range []struct {
-		fail      string // go subcommand the fake go fails
-		gateCalls int    // vet and test calls that must have run
+		name string
+		runs string
+		run  string
 	}{
-		{fail: "vet", gateCalls: 1},
-		{fail: "test", gateCalls: 2},
+		{name: "a successful run on the commit tags", runs: gatePassed, run: "101"},
+		{name: "a success after a failure on the commit tags", runs: "100\t@HEAD@\tcompleted\tfailure\n102\t@HEAD@\tcompleted\tsuccess", run: "102"},
 	} {
-		t.Run("failing go "+tc.fail+" stops before the tag", func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			rig := newGateRig(t)
-			code, stderr := rig.release(t, []string{"FAKE_GO_FAIL=" + tc.fail}, gateVersion)
+			code, stderr := rig.release(t, []string{"FAKE_GATE_RUNS=" + tc.runs}, gateVersion)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
+			}
+			calls := rig.gateCalls(t)
+			want := "--repo dualface/kander --workflow release-gate.yml --commit " + rig.head(t)
+			if len(calls) != 1 || !strings.Contains(calls[0], want) {
+				t.Errorf("gh run list calls = %q, want one with %q", calls, want)
+			}
+			if !strings.Contains(stderr, "release gate passed: https://github.com/dualface/kander/actions/runs/"+tc.run+"\n") {
+				t.Errorf("stderr does not name run %s:\n%s", tc.run, stderr)
+			}
+			if got := rig.localTags(t); got != gateVersion {
+				t.Errorf("local tags = %q, want %q", got, gateVersion)
+			}
+			if !strings.Contains(rig.originTags(t), "refs/tags/"+gateVersion) {
+				t.Errorf("origin lacks tag %s", gateVersion)
+			}
+			rig.requireNoLeftovers(t)
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		env    []string
+		notice string
+	}{
+		{name: "no run", env: []string{"FAKE_GATE_RUNS="}, notice: "no successful release-gate.yml run on"},
+		{name: "a failed run", env: []string{"FAKE_GATE_RUNS=101\t@HEAD@\tcompleted\tfailure"}, notice: "no successful release-gate.yml run on"},
+		{name: "a cancelled run", env: []string{"FAKE_GATE_RUNS=101\t@HEAD@\tcompleted\tcancelled"}, notice: "no successful release-gate.yml run on"},
+		{name: "an unfinished run", env: []string{"FAKE_GATE_RUNS=101\t@HEAD@\tin_progress\t"}, notice: "no successful release-gate.yml run on"},
+		{name: "a success on another commit", env: []string{"FAKE_GATE_RUNS=101\t0123456789abcdef0123456789abcdef01234567\tcompleted\tsuccess"}, notice: "no successful release-gate.yml run on"},
+		{name: "a failed query", env: []string{"FAKE_GH_FAIL=run list"}, notice: "could not query the release gate runs of"},
+	} {
+		t.Run(tc.name+" stops before the tag", func(t *testing.T) {
+			rig := newGateRig(t)
+			code, stderr := rig.release(t, tc.env, gateVersion)
 			if code == 0 {
 				t.Fatalf("exit code = 0, want nonzero; stderr:\n%s", stderr)
 			}
-			if !strings.Contains(stderr, "gate failed; no tag was created") {
-				t.Errorf("stderr lacks the gate failure notice:\n%s", stderr)
+			for _, want := range []string{tc.notice, "no tag was created", "gh workflow run release-gate.yml --repo dualface/kander --ref main"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr lacks %q:\n%s", want, stderr)
+				}
 			}
 			if got := rig.localTags(t); got != "" {
 				t.Errorf("local tags = %q, want none", got)
@@ -412,32 +274,177 @@ func TestReleaseLocalGate(t *testing.T) {
 			if got := rig.originTags(t); got != "" {
 				t.Errorf("origin tags = %q, want none", got)
 			}
-			_, calls := rig.splitCalls(t)
-			if len(calls) != tc.gateCalls {
-				t.Errorf("fake go recorded %d vet/test calls, want %d: %v", len(calls), tc.gateCalls, calls)
-			}
-			for _, call := range calls {
-				for _, dir := range []string{call["HOME"], call["XDG_CONFIG_HOME"]} {
-					if _, err := os.Stat(dir); !os.IsNotExist(err) {
-						t.Errorf("gate directory %s still exists after the failed gate (stat err: %v)", dir, err)
-					}
-				}
-			}
 			rig.requireNoLeftovers(t)
 		})
 	}
 
-	t.Run("no-test skips the gate and still tags", func(t *testing.T) {
+	t.Run("no-test skips the check and still tags", func(t *testing.T) {
 		rig := newGateRig(t)
-		code, stderr := rig.release(t, []string{"FAKE_GO_FAIL=test"}, "--no-test", gateVersion)
+		code, stderr := rig.release(t, []string{"FAKE_GATE_RUNS="}, "--no-test", gateVersion)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		if calls := rig.gateCalls(t); len(calls) != 0 {
-			t.Errorf("fake go recorded %d calls with --no-test, want none: %v", len(calls), calls)
+			t.Errorf("gh run list ran %d times with --no-test, want none: %q", len(calls), calls)
+		}
+		if !strings.Contains(stderr, "skipping the release gate check (--no-test)") {
+			t.Errorf("stderr lacks the skip notice:\n%s", stderr)
 		}
 		if got := rig.localTags(t); got != gateVersion {
 			t.Errorf("local tags = %q, want %q", got, gateVersion)
+		}
+		rig.requireNoLeftovers(t)
+	})
+}
+
+func TestReleaseVersionChannels(t *testing.T) {
+	requireReleaseTools(t)
+
+	t.Run("versions outside 2.x are rejected", func(t *testing.T) {
+		rig := newGateRig(t)
+		for _, bad := range []string{"v1.6.4", "v3.0.0", "v2.0.0-dev", "v2.0.0-beta", "v2.0.0-beta.01", "v2.0.0-preview.1", "2.0.0", "v2.0.0-beta.1\n", "v2.0.0\nv2.0.0"} {
+			code, stderr := rig.run(t, nil, bad)
+			if code == 0 || !strings.Contains(stderr, "version must look like v2.0.0 or v2.0.0-beta.1") {
+				t.Errorf("%s: exit code = %d; stderr:\n%s", bad, code, stderr)
+			}
+		}
+		if got := rig.originTags(t); got != "" {
+			t.Errorf("origin tags = %q, want none", got)
+		}
+	})
+
+	t.Run("prerelease outside the v2 branch is rejected", func(t *testing.T) {
+		rig := newGateRigOn(t, "main", gatePrerelease)
+		code, stderr := rig.run(t, nil, "--no-test", gatePrerelease)
+		if code == 0 || !strings.Contains(stderr, "releases are cut from v2, current branch is main") {
+			t.Fatalf("exit code = %d; stderr:\n%s", code, stderr)
+		}
+		if got := rig.originTags(t); got != "" {
+			t.Errorf("origin tags = %q, want none", got)
+		}
+	})
+
+	t.Run("prerelease changelog error points at the v2 branch", func(t *testing.T) {
+		rig := newGateRigOn(t, prereleaseBranch, "v2.0.0-beta.0")
+		code, stderr := rig.run(t, nil, "--no-test", gatePrerelease)
+		if code == 0 || !strings.Contains(stderr, "commit it on v2, and push v2") || strings.Contains(stderr, "develop") {
+			t.Fatalf("exit code = %d; stderr:\n%s", code, stderr)
+		}
+	})
+
+	t.Run("prerelease on v2 with --skip-tap tags and skips the tap", func(t *testing.T) {
+		rig := newGateRigOn(t, prereleaseBranch, gatePrerelease)
+		beforeTap := rig.tapHead(t)
+		code, stderr := rig.run(t, nil, "--skip-tap", gatePrerelease)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if calls := rig.gateCalls(t); len(calls) != 1 || !strings.Contains(calls[0], "--commit "+rig.head(t)) {
+			t.Errorf("gh run list calls = %q, want one for the commit to tag", calls)
+		}
+		if !strings.Contains(stderr, tapSkippedFlagNotice) || strings.Contains(stderr, retiredPrereleaseNote) || strings.Contains(stderr, tapChecksumsStep) {
+			t.Errorf("unexpected tap handling; stderr:\n%s", stderr)
+		}
+		if got := rig.localTags(t); got != gatePrerelease {
+			t.Errorf("local tags = %q, want %q", got, gatePrerelease)
+		}
+		if !strings.Contains(rig.originTags(t), "refs/tags/"+gatePrerelease) {
+			t.Errorf("origin lacks tag %s", gatePrerelease)
+		}
+		if got := rig.tapHead(t); got != beforeTap {
+			t.Errorf("tap HEAD moved with --skip-tap: %s -> %s", beforeTap, got)
+		}
+		rig.requireNoLeftovers(t)
+	})
+
+	t.Run("prerelease on v2 tags and creates missing Formula/kander-beta.rb", func(t *testing.T) {
+		rig := newGateRigOn(t, prereleaseBranch, gatePrerelease)
+		if _, ok := rig.tapFile(t, "Formula/kander-beta.rb"); ok {
+			t.Fatal("fixture tap must start without Formula/kander-beta.rb")
+		}
+		code, stderr := rig.run(t, nil, gatePrerelease)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if strings.Contains(stderr, retiredPrereleaseNote) {
+			t.Errorf("stderr still prints retired prerelease notice:\n%s", stderr)
+		}
+		for _, want := range []string{
+			"pushed formula for 2.0.0-beta.1 to dualface/homebrew-tap",
+			"Formula/kander-beta.rb",
+			"brew install dualface/tap/kander-beta",
+		} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr lacks %q:\n%s", want, stderr)
+			}
+		}
+		if got := rig.tapSubject(t); got != "kander-beta 2.0.0-beta.1" {
+			t.Errorf("tap commit subject = %q, want %q", got, "kander-beta 2.0.0-beta.1")
+		}
+		beta, ok := rig.tapFile(t, "Formula/kander-beta.rb")
+		if !ok {
+			t.Fatal("Formula/kander-beta.rb was not committed to tap")
+		}
+		for _, want := range []string{
+			"class KanderBeta < Formula",
+			`version "2.0.0-beta.1"`,
+			`conflicts_with "kander"`,
+		} {
+			if !strings.Contains(beta, want) {
+				t.Errorf("Formula/kander-beta.rb lacks %q:\n%s", want, beta)
+			}
+		}
+		stable, ok := rig.tapFile(t, "Formula/kander.rb")
+		if !ok || stable != initialStableFormula {
+			t.Errorf("Formula/kander.rb changed during prerelease sync:\n%s", stable)
+		}
+		if !strings.Contains(rig.originTags(t), "refs/tags/"+gatePrerelease) {
+			t.Errorf("origin lacks tag %s", gatePrerelease)
+		}
+		rig.requireNoLeftovers(t)
+	})
+
+	t.Run("skip-tag prerelease creates new formula, skips unchanged, and keeps channels isolated", func(t *testing.T) {
+		rig := newGateRigOn(t, prereleaseBranch, "v2.0.0-beta.4")
+		rig.publishUnsigned(t)
+		code, stderr := rig.run(t, nil, "--skip-tag", "v2.0.0-beta.4")
+		if code != 0 {
+			t.Fatalf("first sync exit code = %d; stderr:\n%s", code, stderr)
+		}
+		if !strings.Contains(stderr, "pushed formula for 2.0.0-beta.4 to dualface/homebrew-tap") {
+			t.Fatalf("first sync did not push:\n%s", stderr)
+		}
+		if got := rig.originTags(t); got != "" {
+			t.Errorf("origin tags = %q, want none with --skip-tag", got)
+		}
+		firstHead := rig.tapHead(t)
+
+		code, stderr = rig.run(t, nil, "--skip-tag", "v2.0.0-beta.4")
+		if code != 0 {
+			t.Fatalf("idempotent sync exit code = %d; stderr:\n%s", code, stderr)
+		}
+		if !strings.Contains(stderr, "formula already matches v2.0.0-beta.4; nothing to push") || strings.Contains(stderr, "pushed formula") {
+			t.Fatalf("idempotent sync stderr:\n%s", stderr)
+		}
+		if got := rig.tapHead(t); got != firstHead {
+			t.Errorf("tap HEAD changed on identical formula: %s -> %s", firstHead, got)
+		}
+
+		betaBefore, _ := rig.tapFile(t, "Formula/kander-beta.rb")
+		code, stderr = rig.run(t, nil, "--skip-tag", gateVersion)
+		if code != 0 {
+			t.Fatalf("stable sync exit code = %d; stderr:\n%s", code, stderr)
+		}
+		if got := rig.tapSubject(t); got != "kander 2.0.0" {
+			t.Errorf("stable tap commit subject = %q, want %q", got, "kander 2.0.0")
+		}
+		stable, ok := rig.tapFile(t, "Formula/kander.rb")
+		if !ok || !strings.Contains(stable, "class Kander < Formula") || !strings.Contains(stable, `version "2.0.0"`) || strings.Contains(stable, "conflicts_with") {
+			t.Errorf("unexpected Formula/kander.rb:\n%s", stable)
+		}
+		betaAfter, ok := rig.tapFile(t, "Formula/kander-beta.rb")
+		if !ok || betaAfter != betaBefore {
+			t.Errorf("Formula/kander-beta.rb changed during stable sync:\n%s", betaAfter)
 		}
 		rig.requireNoLeftovers(t)
 	})

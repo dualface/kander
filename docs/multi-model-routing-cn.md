@@ -1,10 +1,12 @@
 # 编码工作流的多模型路由
 
-[English](multi-model-routing.md) | **简体中文**
+[English](multi-model-routing.md) | **简体中文** | [日本語](multi-model-routing-ja.md) | [한국어](multi-model-routing-ko.md)
 
-Kander 可以给 `small` 卡和 `large` 卡配不同的执行 Agent, 给 `PMQA` 和 `Security` 配不同的审核员. 这样不必为整个工作流只选一个模型, 而是让几个模型的失误类型互相补位.
+Kander 按卡片的 `DIFFICULTY` 将执行 Agent 分为四档（`routine`、`standard`、`hard`、`frontier`），并按 `SIZE`（`small` / `large`）给 `PMQA` 和 `Security` 配不同的审核员. 这样不必为整个工作流只选一个模型, 而是让几个模型的失误类型互相补位.
 
 本页介绍路由原则和一份具体的配置示例. 模型能力和厂商名称变化很快, 示例只是参考, 不是 Kander 的默认值.
+
+例如，难度为 `standard`、`SCALE: L` 的卡片使用 standard 执行档和 large 审核配置。`RISK` 可以触发审卡，不影响执行档位。两个审核角色都适用时，可用 `review_mode.<size>` 选择首轮合并审核，用 `combined_review.<size>.agent` 指定审核员，还可配置 `model` 和 `effort`。两个角色分别保存证据，后续独立复审。
 
 ## 路由原则
 
@@ -14,11 +16,11 @@ PMQA 审核员最好与实现模型来自不同的模型家族. 看的不只是�
 
 不要让作者自己做唯一的最终正确性评判. Kander 仍要求执行 Agent 核实审核意见, 但审核员的第一轮判断应当独立形成, 不受作者理由的影响.
 
-### 最强的实现模型用在 `large` 上
+### 最强的实现模型用在 `hard` 与 `frontier` 上
 
-Kander 的 `SIZE` 表示风险, 不是行数. `large` 卡包括跨模块契约、状态转换、并发与重试、安全边界, 以及设计上有较大不确定性的改动. 把仓库级实现和验证能力最强的模型分给 `large`.
+Kander 把实现难度（`DIFFICULTY`：`routine` / `standard` / `hard` / `frontier`）和审核档位（`SIZE`：`small` / `large`）分开. `hard` 和 `frontier` 卡包括跨模块不变量、状态转换、并发与重试、平台相关行为以及设计上有较大不确定性的改动. 把仓库级实现和验证能力最强的模型和推理强度分给 `hard` 和 `frontier`.
 
-只有卡片确实边界清楚时, 才给 `small` 用更快的模型. PMQA 仍是质量关口.
+只有卡片遵循现成模式时, 才给 `routine` 和 `standard` 用更快的模型或更轻的推理强度. PMQA 仍是质量关口.
 
 ### Security 作为专项审核
 
@@ -28,11 +30,15 @@ Security 审核的目标与 PMQA 不同: 追踪不可信输入如何跨越信任
 
 模型的编码表现取决于它的 Agent harness、工具、上下文管理和验证循环. 条件允许时, 优先用该模型设计和评测时所用的 CLI 或 harness. Kander 支持自定义 Agent, 正是为了不必把执行统一到一个通用 CLI 上.
 
+### Chat 与可选规划
+
+Chat 保留各自独立的偏好配置. 用户可以指定规划者, 或授权 Leader 在限定范围内做决定. 这些选择本身不授予执行凭据. 需要委派执行时, Kander 调度已批准的卡片, 再由最终执行者用已配置的审核员审核完整改动.
+
 ### 优化工作流, 不是排行榜
 
 真正要看的是最终合并的改动正确的概率. 一个单独实现能力稍弱的模型, 只要能抓到不同的错误, 当审核员仍然有价值. 反过来, 一个很快的实现模型不一定是好的最终审核员.
 
-## 配置示例: 当前生产配置 (2026 年 10 月)
+## 配置示例: 2026 年 10 月的生产配置
 
 这是 Kander 作者截至 2026-10-07 在 QuickTUI、Kander 自身和其他项目上使用的配置:
 
@@ -62,15 +68,24 @@ large 卡 -> Claude Code (Opus) -> Cursor Grok-4.7 PMQA  -> 触发时 Devin SWE-
 
 ```json
 {
-  "kanban_agents": { "large": "claude", "small": "claude" },
+  "kanban_agents": {
+    "routine": "claude",
+    "standard": "claude",
+    "hard": "claude",
+    "frontier": "claude"
+  },
   "reviewers": {
     "large": { "PMQA": "cursor", "Security": "devin" },
     "small": { "PMQA": "devin", "Security": "pi" }
   },
   "models": {
     "kanban": {
-      "claude": { "large_model": "opus[1m]", "large_effort": "medium",
-                  "small_model": "opus[1m]", "small_effort": "medium" }
+      "claude": {
+        "routine_model": "opus[1m]", "routine_effort": "medium",
+        "standard_model": "opus[1m]", "standard_effort": "medium",
+        "hard_model": "opus[1m]", "hard_effort": "medium",
+        "frontier_model": "opus[1m]", "frontier_effort": "medium"
+      }
     },
     "review_roles": {
       "PMQA": {
@@ -86,7 +101,7 @@ large 卡 -> Claude Code (Opus) -> Cursor Grok-4.7 PMQA  -> 触发时 Devin SWE-
 }
 ```
 
-这是 `kander config --json` 的节选, 只列出与路由相关的键.
+这是 `kander config --json` 的节选, 只列出与路由相关的键. 旧配置中 `kanban_agents` 和 `models.kanban.<agent>` 下的 `large` / `small` 旧键仍可直接加载: `large` 折叠到 `hard` 与 `frontier`, `small` 折叠到 `routine` 与 `standard`. 某档未配时回退到相邻档（`routine` 回退 `standard`, `frontier` 回退 `hard`）, 档位模型为空时再回退旧共享键 `model`. 所有写配置的入口只写四档新键.
 
 ### 10 月实际运行情况
 
@@ -105,7 +120,7 @@ large 卡 -> Claude Code (Opus) -> Cursor Grok-4.7 PMQA  -> 触发时 Devin SWE-
 
 10 月的 249 张卡中, Claude Code 执行了 229 张. 2026-10-05 之前, PMQA 主要在 Grok CLI 上运行; 从 2026-10-06 起, 大部分 PMQA 改由 Cursor 运行, 与上面按规模拆分的路由一致.
 
-本页原来的 2026 年 9 月示例 (`large` 用 SWE-2, `small` 用 DeepSeek-V4.1-Flash, PMQA 用 Grok-4.6) 已被这份配置取代. 各 Agent 的总数见 [Kander 实战数据](production-stats-cn.md).
+本页原来的 2026 年 9 月示例 (`large` 用 SWE-2, `small` 用 DeepSeek-V4.1-Flash, PMQA 用 Grok-4.6) 已被这份配置取代. 各 Agent 的用量见 [10 月的分工统计](production-stats-cn.md#按-agent)，各项目完成量见 [12 月的 v2 看板快照](production-stats-cn.md)。
 
 ## 卡片审核与规划
 
@@ -117,13 +132,13 @@ CARD_REVIEW 应关注需求是否完整、验收标准的质量、范围是否�
 
 把分歧当作信息而不是噪音, 多模型路由才最有用.
 
-作者驳回一条必须处理的审核意见时, 要有事实依据, 证明该意见的某个关键前提不成立. 如果双方都无法确认起决定作用的运行时事实, 优先标为 `unverifiable`, 而不是给出没有依据的驳回.
+作者驳回一条必须处理的审核意见时, 要有事实依据证明该意见的某个关键前提不成立, 或给出范围依据. 严重度过高也属于范围依据: 第一阶段标为 `medium` 且其现实触发条件和后果属于 `low` 档的问题, 或第一阶段标为 `medium` / `high` 且其触发依赖卡片契约和项目规则文件均未提及的不利条件的问题, 可以凭此证据驳回并记入残余账本. 如果双方都无法确认起决定作用的运行时事实, 优先标为 `unverifiable`, 而不是给出没有依据的驳回.
 
 Kander 目前没有仲裁环节: 标为 `unverifiable` 的必须处理项交给用户决定. 未来可能的方向 (尚未实现) 是只把有争议的意见交给第三个模型, 而不是再跑一次完整审核. 这个模型要与作者和 PMQA 审核员都来自不同家族, 拿到的是任务契约、相关代码与 diff、审核意见及其证据、作者的驳回依据和客观验证证据, 绝不包括任何一方隐藏的思维链.
 
 ## 单卡覆盖
 
-按规模路由适合大多数卡. 某张卡无论配置如何都需要特定 harness 或模型时, 在卡头里固定它: 执行者用 `EXEC_AGENT` / `EXEC_MODEL` / `EXEC_EFFORT`, 审核员用 `REVIEW_PMQA_*` / `REVIEW_SECURITY_*` (见 `rules/KANDER-KANBAN-RULES.md`「Card Pins」). 固定过的卡会在 `EXEC_RESOLVED` 和 `REVIEW_<ROLE>_RESOLVED` 中记录每个环节实际的选择方式, 每个值标为 `forced`、`cli` 或 `config:<scale>`, 以后的读者能分清是有意覆盖还是路由默认. 固定值随卡片契约冻结; 它用于用户对某一张卡的决定, 不能代替路由配置.
+按档位与规模路由适合大多数卡. 某张卡无论配置如何都需要特定 harness 或模型时, 在卡头里固定它: 执行者用 `EXEC_AGENT` / `EXEC_MODEL` / `EXEC_EFFORT`, 审核员用 `REVIEW_PMQA_*` / `REVIEW_SECURITY_*` (见 [Card Pins](../rules/snippets/commands/start.md)). 固定过的卡会在 `EXEC_RESOLVED` 和 `REVIEW_<ROLE>_RESOLVED` 中记录每个环节实际的选择方式, 每个值标为 `forced`、`cli` 或执行者的 `config:<tier>`（审核员为 `config:<large|small>`）, 以后的读者能分清是有意覆盖还是路由默认. 固定值随卡片契约冻结; 它用于用户对某一张卡的决定, 不能代替路由配置.
 
 ## 不要写死的东西
 
@@ -131,11 +146,11 @@ Kander 目前没有仲裁环节: 标为 `unverifiable` 的必须处理项交给�
 
 Kander 中稳定的概念是:
 
-- 按任务风险路由 (`small` / `large`);
+- 按 `DIFFICULTY` 选择执行档位，按 `SIZE` 选择审核配置;
 - 条件允许时, 让实现与 PMQA 保持独立;
 - 单独选择 Security;
 - 把模型与推理档位绑定到所选的 Agent 和规模;
 - 为每条审核意见和处置保留持久证据;
 - 用客观验证解决模型之间的分歧.
 
-具体的 Agent 和模型名通过 Kander 现有的 `kanban_agents`、`reviewers`、`models.kanban`、`models.review` 和 `models.review_roles` 设置配置. 配置方式和审核模板契约见 [自定义执行 Agent](custom-agents.md) (英文).
+具体的 Agent 和模型名通过 Kander 现有的 `kanban_agents`、`chat_agent`、`reviewers`、`review_mode`、`combined_review`、`models.kanban`、`models.chat`、`models.review` 和 `models.review_roles` 设置配置. 配置方式和审核模板契约见 [自定义执行 Agent](agent-definitions.md) (英文).

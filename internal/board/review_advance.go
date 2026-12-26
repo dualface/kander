@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/reviewadvance"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
 type ReviewBatchAdvance struct {
@@ -19,12 +22,12 @@ func validateReviewAdvanceAttribution(advance ReviewAdvance, taskIDs []string) e
 		return reviewError("member delivery required")
 	}
 	for commit, id := range advance.Deliveries {
-		if !validCommit(commit) || !containsID(taskIDs, id) {
+		if !allowsReviewAdvance(reviewadvance.MemberDelivery{ValidCommit: validCommit(commit), Member: containsID(taskIDs, id)}) {
 			return reviewError("foreign delivery")
 		}
 	}
 	for commit, reason := range advance.ForeignCommits {
-		if !validCommit(commit) || strings.TrimSpace(reason) == "" {
+		if !allowsReviewAdvance(reviewadvance.ForeignAttribution{ValidCommit: validCommit(commit), Reason: strings.TrimSpace(reason) != ""}) {
 			return reviewError("invalid foreign commit attribution")
 		}
 		if _, exists := advance.Deliveries[commit]; exists {
@@ -34,8 +37,6 @@ func validateReviewAdvanceAttribution(advance ReviewAdvance, taskIDs []string) e
 	return nil
 }
 
-// reviewPlanTargetSyncRequest records why a plan batch target was rewritten.
-// Advance paths and extend-plan SyncTargets share this history shape.
 type reviewPlanTargetSyncRequest struct {
 	Kind            string `json:"kind"`
 	BatchID         string `json:"batch_id"`
@@ -46,8 +47,6 @@ type reviewPlanTargetSyncRequest struct {
 	ExpectedPlanRev uint64 `json:"expected_revision,omitempty"`
 }
 
-// requireAuthorDispositions keeps a target move from overtaking an open fix
-// round: an assigned finding without an author record is a round not finished.
 func requireAuthorDispositions(tx *Transaction, b ReviewBatch) error {
 	runs, err := batchRuns(tx, b)
 	if err != nil {
@@ -77,77 +76,81 @@ func requireAuthorDispositions(tx *Transaction, b ReviewBatch) error {
 	return nil
 }
 
-// AdvanceReviewBatch receives a verified in-batch delivery without starting a
-// reviewer. Mechanical-only fixes need this same CAS to close at their new HEAD.
-// Planned batches also rewrite the plan's recorded target in the same transaction.
-func AdvanceReviewBatch(root string, x ReviewBatchAdvance) error {
+func (a ReviewAdvance) targetAccepted(head string, targetOK bool) bool {
+	return allowsReviewAdvance(reviewadvance.AdvanceTarget{
+		Previous: a.PreviousTarget == head, Unchanged: a.Target == a.PreviousTarget,
+		Valid: targetOK, Reason: strings.TrimSpace(a.Reason) != "",
+	})
+}
+
+func collectAdvanceFacts(tx *Transaction, b ReviewBatch, a ReviewAdvance, f *reviewplan.Advance) error {
+	for _, check := range []struct {
+		fact *bool
+		run  func() error
+	}{
+		{&f.NoSuccessor, func() error { return requireNoSuccessorBatch(tx, b) }},
+		{&f.Attribution, func() error { return validateReviewAdvanceAttribution(a, b.TaskIDs) }},
+		{&f.Settled, func() error { return settledReviewBatch(tx, b.BatchID) }},
+		{&f.Dispositions, func() error { return requireAuthorDispositions(tx, b) }},
+	} {
+		if err := check.run(); err != nil {
+			return err
+		}
+		*check.fact = true
+	}
+	return nil
+}
+
+func (b *ReviewBatch) recordAdvance(a ReviewAdvance) error {
+	if err := advanceReviewRevision(&b.Revision); err != nil {
+		return err
+	}
+	b.Advances = append(b.Advances, a)
+	b.TargetCommit = a.Target
+	return nil
+}
+
+func (tx *Tx) AdvanceReviewBatchFull(x ReviewBatchAdvance) error {
 	if !ValidReviewID(x.BatchID) {
 		return reviewError("batch_id")
 	}
-	var scopeIDs []string
-	err := WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-		var b ReviewBatch
-		ok, e := readReviewJSON(tx, reviewBatchName(x.BatchID), &b)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing batch")
-		}
-		scopeIDs = b.TaskIDs
-		if b.PlanID == "" {
-			return nil
-		}
-		var p ReviewPlan
-		found, e := readReviewJSON(tx, planName(b.PlanID), &p)
-		if e != nil {
-			return e
-		}
-		if !found || p.PlanID != b.PlanID {
-			return reviewError("batch review plan required")
-		}
-		scopeIDs = p.TaskIDs
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return WithTransaction(root, reviewScope(scopeIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		var b ReviewBatch
 		ok, err := readReviewJSON(tx, reviewBatchName(x.BatchID), &b)
 		if err != nil {
 			return err
 		}
-		if !ok || b.Revision != x.ExpectedRevision {
-			return reviewError("batch revision CAS conflict")
+		if !ok {
+			return reviewError("missing batch: " + x.BatchID)
 		}
-		var closed ReviewClosure
-		exists, err := readReviewJSON(tx, closureName(x.BatchID), &closed)
+		k, at, err := batchKernel(tx, b)
 		if err != nil {
 			return err
 		}
-		if exists {
-			return reviewError("batch already closed")
-		}
 		a := x.Advance
-		if a.PreviousTarget != b.TargetCommit || a.Target == a.PreviousTarget || !validCommit(a.Target) || strings.TrimSpace(a.Reason) == "" {
-			return reviewError("batch target CAS conflict")
+		f := reviewplan.Advance{At: uint64(at), Revision: b.Revision == x.ExpectedRevision}
+		var refusal error
+		switch {
+		case !f.Revision:
+			refusal = batchRevisionRefusal("batch revision CAS conflict", b, x.ExpectedRevision)
+		case k.state.Closed[at]:
+			refusal = reviewError("batch already closed")
 		}
-		if err = requireNoSuccessorBatch(tx, b); err != nil {
+		if refusal == nil {
+			f.Target = a.targetAccepted(b.TargetCommit, validCommit(a.Target))
+			if !f.Target {
+				refusal = advanceRefusal(a, b)
+			}
+		}
+		if refusal == nil {
+			refusal = collectAdvanceFacts(tx, b, a, &f)
+		}
+		if !k.step(f) {
+			return firstError(refusal, reviewError("batch advance refused"))
+		}
+		if err := b.recordAdvance(a); err != nil {
 			return err
 		}
-		if err = validateReviewAdvanceAttribution(a, b.TaskIDs); err != nil {
-			return err
-		}
-		if err = settledReviewBatch(tx, b.BatchID); err != nil {
-			return err
-		}
-		if err = requireAuthorDispositions(tx, b); err != nil {
-			return err
-		}
-		b.Advances = append(b.Advances, a)
-		b.TargetCommit = a.Target
-		b.Revision++
 		if err = tx.PutGroup(reviewControlGroup, reviewBatchName(b.BatchID), reviewJSON(b)); err != nil {
 			return err
 		}
@@ -158,11 +161,6 @@ func AdvanceReviewBatch(root string, x ReviewBatchAdvance) error {
 	})
 }
 
-// syncPlannedBatchTarget rewrites one plan batch's recorded target to match the
-// runtime batch. Unplanned batches are left unchanged. History keeps the prior
-// plan so an old recorded target remains auditable. Callers must pass the
-// pre-advance batch target as PreviousTarget so drifted legacy plans are refused
-// instead of silently repaired.
 func syncPlannedBatchTarget(tx *Transaction, batch ReviewBatch, request reviewPlanTargetSyncRequest) error {
 	if batch.PlanID == "" {
 		return nil
@@ -197,7 +195,9 @@ func syncPlannedBatchTarget(tx *Transaction, batch ReviewBatch, request reviewPl
 	previous := p
 	previous.Batches = slices.Clone(p.Batches)
 	p.Batches[index].TargetCommit = batch.TargetCommit
-	p.Revision++
+	if err := advanceReviewRevision(&p.Revision); err != nil {
+		return err
+	}
 	if err = putPlanCopies(tx, p); err != nil {
 		return err
 	}
@@ -212,5 +212,5 @@ func syncPlannedBatchTarget(tx *Transaction, batch ReviewBatch, request reviewPl
 }
 
 func planBatchTargetMismatch(planTarget, batchTarget, batchID string) error {
-	return reviewError(fmt.Sprintf("plan target %s != batch target %s for %s", planTarget, batchTarget, batchID))
+	return &batchError{error: reviewError(fmt.Sprintf("plan target %s != batch target %s for %s", planTarget, batchTarget, batchID)), BatchID: batchID, PlanTarget: planTarget}
 }

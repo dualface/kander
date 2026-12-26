@@ -6,7 +6,7 @@
 
 强规则驱动的多 Agent 并行开发，内置独立审查与交付门禁，充分保障自动化交付质量。
 
-[English](README.md) | **简体中文** | [日本語](README-JA.md)
+[English](README.md) | **简体中文** | [日本語](README-JA.md) | [한국어](README-KO.md)
 
 </div>
 
@@ -14,13 +14,15 @@
 
 > **从真实工程中诞生**
 >
-> 自 2026 年 8 月以来，Kander 已在 5 个项目中完成了 2,400 多个真实开发任务，其中 1,980 个来自 [QuickTUI](https://quicktui.ai/) 生产环境。在处理实际的代码冲突、并发竞争和复杂缺陷时，不断优化提炼，最终沉淀出了一套真正可靠的 Agent 调度、独立审查与崩溃恢复机制。即便使用更廉价的模型，也能保证交付质量。
+> 自 2026 年 8 月起，[QuickTUI](https://quicktui.ai/) 就在生产开发中使用 Kander。实际遇到的代码冲突、并发竞争和复杂缺陷推动了 Agent 调度、独立审查和崩溃恢复机制的改进。
 >
-> | 1 人 + 6 个 Agent       | 90 天                 | 5 个项目                 |
-> | ----------------------- | --------------------- | ------------------------ |
-> | 完成 **2,477** 张任务卡 | 独立审核 **2,865** 次 | **51%** 的审核批次发现必须处理的问题 |
+> 截至 2026 年 12 月 14 日，一台 Kander v2 服务端托管了 **9 个项目、4,377 张任务卡**。其中 QuickTUI 看板累计完成 **2,877 张**。[各项目数据与统计口径](docs/production-stats-cn.md)
 >
-> 数据与口径：[Kander 实战数据](docs/production-stats-cn.md)（统计至 2026-10-29）
+> | 累计完成 | 近 7 天完成 | 近 30 天完成 |
+> | --- | --- | --- |
+> | **4,222 张**（96.5%） | **262 张** | **1,387 张** |
+>
+> 截至 2026 年 10 月 29 日，v1 实战研究覆盖 5 个项目、**2,477 张**已完成任务卡和 **2,865 次**独立审核。**51%** 的审核批次发现了必须处理的问题。[历史审核与模型数据](docs/production-stats-cn.md)
 >
 > 深入阅读：[Kander 生产实践回顾](docs/KANDER_PRODUCTION_RETROSPECTIVE_CN.md) ｜ [完整分析报告（英文深度分析）](docs/KANDER_PRODUCTION_RETROSPECTIVE_FULL_EN.md)
 
@@ -28,19 +30,22 @@
 
 ### 核心特性
 
-- **两阶段独立审查门禁**：执行与代码审查物理隔离。PMQA 关注功能逻辑与隐性缺陷，拦截假绿测试。
-- **冲突感知调度**：静态分析 Git 分支重叠与文件修改边界，受控并发，杜绝文件写冲突。
-- **终端与工作区隔离**：基于 Git Worktree 和 tmux/herdr 容器，多 Agent 并行执行互不干扰。
-- **无感 GitHub 集成**：复用本机 `gh` 凭据，看板内直接浏览 Issue、一键导入任务卡、同步进度。
+- **独立审查门禁与合并审查模式**：执行与审查物理隔离，支持分阶段（`PMQA` / `Security`）或首轮合并审查（`review_mode: combined`）。PMQA 拦截语义与状态机缺陷及假绿测试。
+- **四档难度路由与冲突感知调度**：基于三维度卡片评估（`DIFFICULTY` / `RISK` / `SCALE`）按 4 档难度路由执行器，静态分析 Git 分支重叠与文件边界，受控并发杜绝写冲突。
+- **终端隔离与本地 Web 看板**：基于 Git Worktree 与 `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` 隔离并行执行，同时提供终端看板（`kander`）与本地浏览器看板（`kander web`）。
+- **可扩展插件与事件驱动体系**：支持 Schema v2 声明式 Agent 插件与包装脚本（`kander agent`）、Protocol 19 持久化 SQLite 事件流（`kander event`）、服务端/工作站双宿主 Webhook 与 Exec CLI 钩子（`kander hook`），以及完整的 CLI `--json` / `-` `stdin` / `--schema` 与 HTTP `/api/v1` JSON 接口。
+- **SQLite 分布式服务端与无感 GitHub 集成**：`kander server`（`project.sqlite` + `events.sqlite`）与 `kander worker` 协调多机执行；复用本机 `gh` 凭据直接在看板内浏览、导入并同步 Issue。
 
 ## 1. 快速开始
 
-运行需要 Git，以及 Codex、Claude、Grok、Cursor 或 Pi 中至少一个。
+运行需要 Git，以及至少一个内置 Agent（`Codex`、`Claude`、`Grok`、`Cursor`、`Pi`、`Devin`、`OpenCode`、`Kimi`、`Droid`、`Antigravity (agy)`）或自定义 Schema v2 Agent 插件。
 
-**macOS** — 使用 Homebrew 安装：
+**macOS** — 使用 Homebrew 安装（v2 预览版使用 `kander-beta`）：
 
 ```sh
 brew install dualface/tap/kander
+# 如需体验 v2 预览版：
+# brew install dualface/tap/kander-beta
 
 kander
 ```
@@ -54,15 +59,15 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 ./kander
 ```
 
-**Windows** — 从 [Releases](https://github.com/dualface/kander/releases) 下载 `kander-windows-amd64.zip`，解压后运行 `kander.exe`。
+**Windows** — 使用 WinGet（`winget install Dualface.Kander` 或 `Dualface.Kander.Beta`）安装，或从 [Releases](https://github.com/dualface/kander/releases) 下载 `kander-windows-amd64.zip` 解压后运行 `kander.exe`。
 
-首次启动若尚未安装，会进入交互向导。安装完成后即可使用。
+首次启动若尚未安装，会进入交互向导。安装完成后即可使用。从 Kander 1.x 升级的用户，首次启动会自动进入升级向导，引导完成配置迁移、旧项目 `kanban/` 导入绑定与 v2 使用指引（后续也可随时运行 `kander migrate` 重跑）；详见 [从 Kander 1.x 升级到 2.0 指南](docs/upgrade-v1-to-v2-cn.md)。
 
 4 步上手：
 
 1. 新建一个 Agent 会话，在里面讨论需求或任务，明确目标与验收条件。推荐使用 Agent 的 Plan 模式。
 2. 任务确认后，Agent（安装 Kander 规则后）会确认是否通过看板流程启动任务，确认后自动创建并启动。
-3. 有多个需求时，对每个需求重复步骤 1-2，持续编排并启动任务。
+3. 有多个需求时，对每个需求重复步骤 1-2，持续调度并启动任务。
 4. 用命令行界面查看任务状态：
 
 ```sh
@@ -77,7 +82,7 @@ kander
 
 | 按键              | 说明                                      |
 | ----------------- | ----------------------------------------- |
-| `Space` / `Enter` | 查看任务详情，支持 Vim 模式浏览           |
+| `Enter`           | 查看任务详情，支持 Vim 模式浏览           |
 | `m`               | 任务操作菜单（启动、移动、归档）          |
 | `g`               | 打开 GitHub Issues 浮层（查看与一键导入） |
 | `c`               | 调起独立 Chat 会话（即时讨论，不占卡片）  |
@@ -85,12 +90,19 @@ kander
 | `/`               | 过滤/搜索卡片                             |
 | `r`               | 手动刷新看板数据                          |
 
-进阶阅读：[如何高效推进任务](docs/how-to-advance-tasks-efficiently-cn.md) ([PDF 幻灯片](docs/how-to-advance-tasks-efficiently-cn.pdf))。
+进阶阅读：[Kander v2 入门指南](docs/getting-started-cn.md) | [如何高效推进任务](docs/how-to-advance-tasks-efficiently-cn.md) ([PDF 幻灯片](docs/how-to-advance-tasks-efficiently-cn.pdf))。
 
 ## 2. 常用命令
 
 - `kander`：打开交互式终端看板。
-- `kander doctor`：检查并修复环境依赖、Agent 可用性、启动器与规则配置。
+- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：启动本地 Web 看板（看板、GitHub Issues、设置、工作流视图、Doctor、Agents 与 Hooks 管理）。默认只监听本机回环地址；可用 `--listen` 开放给可信的局域网、Tailscale 或 VPN 网络，用 `--allow-host` 允许更多主机名访问。连接是明文 HTTP，不要暴露在公网服务器上。
+- `kander doctor`：检查并修复环境依赖、Agent 与 Hook 定义、启动器、托管服务与规则配置。
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：运行或重新运行 Kander 1.x → 2.0 交互式升级向导（配置迁移摘要、旧版 `kanban/` 项目批量扫描导入与绑定、v2 使用指引；`--guide` 可直接输出使用指引并支持 `--json`）。
+- `kander agent <list|show|check|migrate>`：列出内置与全局 Schema v2 Agent 定义、导出规范 JSON（`show [--builtin] <name>`）、校验定义与只读发现探针（`check [--probe-discovery] <name>`），或迁移旧版 `config.json` Agent 配置（`migrate`）。
+- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：管理 `kander server` 与 `kander worker` 的事件驱动 Webhook / Exec CLI 钩子、查看投递历史、预览/实发测试（支持 `test --event-file -` 与 `--schema`）以及重放历史事件。
+- `kander event <list|tail>`：只读查询 Protocol 19 事件历史（`list`）或以文本/NDJSON 实时跟踪事件流（`tail`），不触发项目注册或服务自启。
+- `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`：运维分布式 SQLite 看板服务端（`project.sqlite` 与 `events.sqlite`），支持 v1 导入、只读目录导出与离线维护。
+- **自动化与脚本支持**：除裸 `kander`、`web`、`worker` 外全部命令均支持全局 `--json`；全部 32 处单文件输入支持 `-` 从 `stdin` 有界读取；全部 25 个 JSON 输入命令支持无项目绑定的 `--schema` 自发现。
 
 ## 3. GitHub 集成
 
@@ -104,9 +116,9 @@ kander
 
 **A:** 停止正在处理该任务卡的 Agent，启动新的 Agent，然后要求它接手并继续推进任务卡 `TASK-ID`（将 `TASK-ID` 替换为具体任务卡 ID 即可）。在终端看板中选中任务卡按 `y` 键可直接复制任务卡 ID。
 
-#### Q: 如何让 Agent 接手整个任务组？
+#### Q: 如何在共享工作树上串联多张任务卡连续交接？
 
-**A:** 复制任务卡 ID，启动 Agent，要求它作为主控接手并推进任务卡 `TASK-ID` 所在的任务组。
+**A:** 在前驱卡的 `spec.md` 中通过 `HANDOFF_TO` 声明唯一后继，再使用 `kander start plan` 预览并用 `kander start authorize` 显式授权自动推进；执行中可通过 `kander start status`、`kander start recover` 和 `kander start report` 查看状态、恢复或读取报告（详见 [线性共享工作树交接契约](docs/handoff-contract.md)）。
 
 #### Q: 如何搞清楚未完成任务的状态？
 
@@ -145,10 +157,20 @@ git clone https://github.com/dualface/ste-zh.git ~/.claude/skills/ste
 
 ## 6. 进阶文档
 
+- [Kander v2 入门指南](docs/getting-started-cn.md)
+- [从 Kander 1.x 升级到 2.0 指南](docs/upgrade-v1-to-v2-cn.md)
+- [1 人 + 6 个 Agent](docs/one-developer-six-agents-cn.md)
+- [多模型路由指南](docs/multi-model-routing-cn.md)
+- [本地 Web 看板（`kander web`）](docs/web-ui.md)
+- [Agent 定义与插件体系](docs/agent-definitions.md)
+- [事件驱动 Hook 与事件流（`kander hook` / `kander event`）](docs/event-hooks.md)
+- [结构化 JSON 输出、`stdin` 与 `--schema`](docs/json-output.md)
+- [分布式服务端与 HTTP `/api/v1`](docs/distributed-server.md)
 - [审查机制与完成门禁](docs/review-disposition-cn.md)
 - [卡片事务与崩溃恢复](docs/card-transactions-cn.md)
 - [终端后端与容器定义](docs/terminal-backend-cn.md)
-- [任务持久化派发协议](docs/durable-dispatch-cn.md)
+- [线性共享工作树交接契约](docs/handoff-contract.md)
+- [任务组与编排退役指南](docs/group-retirement.md)
 - [GitHub Issue 导入与结果协议](docs/github-issue-import-cn.md)
 
 ## 7. 许可
@@ -159,14 +181,11 @@ git clone https://github.com/dualface/ste-zh.git ~/.claude/skills/ste
 
 发布说明见 [CHANGELOG.md](CHANGELOG.md)。
 
-## 9. 关于作者与更多项目
+## 9. 作者的其他项目
 
-作者：**dualface** — [个人主页](https://dualface.dev/) | [X (@dualface)](https://x.com/dualface) | [电子邮件](mailto:dualface@gmail.com)
+欢迎体验作者 [dualface](https://dualface.dev/) 的其他项目：
 
-- [QuickTUI](https://quicktui.ai/)：手机上的完整终端，适用于任何编码 Agent。自托管直连，单台主机免费。
-- [craft-skills](https://github.com/dualface/craft-skills)：面向 AI 编码 Agent 的纯文本工程与产品打磨 Skills（代码正确性、界面文案、UI 交互精修）。
-- [ste-zh](https://github.com/dualface/ste-zh)：让 Agent 按 ASD-STE100 原则用简体中文汇报结果，结论先行、状态词固定、写明是否验证。
-- [ste-zht](https://github.com/dualface/ste-zht)：ASD-STE100 简化技术中文规范的繁体中文（台灣用語）版本。
 - [Ullage](https://github.com/dualface/ullage-cli)：本地守护进程 + CLI，查看 Claude、ChatGPT、Grok、Cursor 等订阅的用量。
-- [ullage-win](https://github.com/dualface/ullage-win)：Windows 桌面悬浮小窗，实时显示 Ullage 守护进程的各订阅剩余额度。
+- [ste-zh](https://github.com/dualface/ste-zh)：让 Agent 按 ASD-STE100 原则用中文汇报结果，结论先行、状态词固定、写明是否验证。
 - [ask-user-question](https://github.com/dualface/ask-user-question)：让 Agent 请用户决定时调用结构化提问工具，工具不可用时按固定编号格式列选项。
+- [QuickTUI](https://quicktui.ai/)：手机上的完整终端，适用于任何编码 Agent。自托管直连，单台主机免费。

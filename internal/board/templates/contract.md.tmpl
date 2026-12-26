@@ -1,10 +1,16 @@
 # {{.Title}}
 
 - {{.F.Type}}: {{.Type}}
-- {{.F.Size}}: small
-- {{.F.TaskGroup}}:
+- {{.F.Size}}: {{.Size}}{{if .HasAssessment}}
+- {{.F.Difficulty}}:{{with .Difficulty}} {{.}}{{end}}
+- {{.F.Risk}}:{{with .Risk}} {{.}}{{end}}
+- {{.F.Scale}}:{{with .Scale}} {{.}}{{end}}{{end}}
 - {{.F.Language}}: {{.Language}}
 - {{.F.CreatedAt}}: {{.Created}}
+- {{.F.Submitter}}:{{with .Submitter}} {{.}}{{end}}{{if .RequestDocument}}
+- {{.F.Request}}: {{.RequestDocument}}{{end}}
+- {{.F.Assignee}}:
+- {{.F.DecisionMode}}: {{.DefaultDecisionMode}}
 - {{.F.Owner}}:
 - {{.F.Session}}:
 - {{.F.Window}}:

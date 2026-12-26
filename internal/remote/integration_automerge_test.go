@@ -1,0 +1,482 @@
+package remote_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
+)
+
+func (f *integrationFixture) mergeIdentity() {
+	f.t.Helper()
+	f.isolateGit()
+	deliveryGit(f.t, f.first, "config", "user.name", "Merge Author")
+	deliveryGit(f.t, f.first, "config", "user.email", "merge@example.invalid")
+}
+
+func (f *integrationFixture) localState() string {
+	f.t.Helper()
+	return strings.Join([]string{
+		deliveryGit(f.t, f.first, "rev-parse", "HEAD"),
+		deliveryGit(f.t, f.first, "symbolic-ref", "HEAD"),
+		deliveryGit(f.t, f.first, "status", "--porcelain"),
+		deliveryGit(f.t, f.first, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"),
+	}, "|")
+}
+
+func (f *integrationFixture) privateRefs() string {
+	f.t.Helper()
+	return deliveryGit(f.t, f.first, "for-each-ref", "refs/kander")
+}
+
+func (f *integrationFixture) parents(commit string) []string {
+	f.t.Helper()
+	return strings.Fields(deliveryGit(f.t, f.first, "rev-list", "--parents", "-n1", commit))[1:]
+}
+
+func (f *integrationFixture) noClaim() {
+	f.t.Helper()
+	if _, err := f.a.Project.Integration(f.t.Context(), api.IntegrationID("refs/heads/v2")); !api.IsCode(err, api.CodeNotFound) {
+		f.t.Fatalf("a rejected integration claimed the target: %v", err)
+	}
+}
+
+type journalAttempt struct {
+	Request      api.IntegrationRequest `json:"request"`
+	Retired      bool                   `json:"retired"`
+	RetiredFor   string                 `json:"retired_for"`
+	PushAttempts int                    `json:"push_attempts"`
+}
+
+func (f *integrationFixture) attempts(operation string) []journalAttempt {
+	f.t.Helper()
+	journal, _, err := f.a.BeginAction("integration", operation)
+	testassert.NoErr(f.t, err)
+	defer journal.Close()
+	var state struct {
+		Attempts []journalAttempt `json:"attempts"`
+	}
+	testassert.NoErr(f.t, json.Unmarshal(journal.Value.Result, &state))
+	return state.Attempts
+}
+
+func (f *integrationFixture) watch(onCall func(kind string) int) {
+	target := "/" + api.IntegrationID("refs/heads/v2")
+	var mu sync.Mutex
+	f.intercept = func(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
+		kind := ""
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, target+"/observation"):
+			kind = "observation"
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, target):
+			kind = "integration"
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, target+"/renew"):
+			kind = "renew"
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, target):
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				f.t.Error(err)
+				return false
+			}
+
+			r.Body = io.NopCloser(bytes.NewReader(data))
+			var command api.IntegrationCommand
+			if err := json.Unmarshal(data, &command); err != nil {
+				f.t.Error(err)
+				return false
+			}
+			kind = "action:" + command.Action
+		default:
+			return false
+		}
+		mu.Lock()
+		status := onCall(kind)
+		mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+			return true
+		}
+		return false
+	}
+}
+
+func (f *integrationFixture) foreignPush(name string) {
+	f.t.Helper()
+	run := func(args ...string) {
+		cmd := exec.CommandContext(f.t.Context(), "git", append([]string{"-C", f.second}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			f.t.Errorf("Git %v: %s: %v", args, out, err)
+		}
+	}
+	run("fetch", "-q", "origin")
+	run("checkout", "-q", "-B", "hook", "origin/v2")
+	testassert.CheckNoErr(f.t, os.WriteFile(filepath.Join(f.second, name), []byte("foreign "+name+"\n"), 0600))
+	run("add", name)
+	run("commit", "-m", "Foreign "+name)
+	run("push", "origin", "HEAD:refs/heads/v2")
+}
+
+func TestIntegrationMergesADivergedTargetWithoutAVia(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	foreign := f.advanceTarget("other.txt")
+	before := f.localState()
+	result, err := f.a.Integrate(t.Context(), f.first, f.options("auto-merge"))
+	testassert.NoErr(t, err)
+	request, merged := result.Request, f.targetHead()
+	testassert.False(t, request.Containment != api.IntegrationVia || request.ViaCommit != merged || request.AlreadyContained || !request.ViaAutoMerge || request.ViaSource != "" || request.Commit != f.commit || result.ObservedTarget != merged, "receipt: %+v", result)
+	got := f.parents(merged)
+	testassert.False(t, len(got) != 2 || got[0] != foreign || got[1] != f.commit, "parents of the merge: %v, want target %s then reviewed %s", got, foreign, f.commit)
+	want := strings.Fields(deliveryGit(t, f.first, "merge-tree", "--write-tree", foreign, f.commit))[0]
+	testassert.Eq(t, deliveryGit(t, f.first, "rev-parse", merged+"^{tree}"), want, "tree of the merge")
+	message := deliveryGit(t, f.first, "log", "-1", "--format=%B", merged)
+	for _, part := range []string{"v2", f.commit, "auto-merge"} {
+		testassert.Contains(t, message, part, "merge message lacks")
+	}
+	testassert.Eq(t, deliveryGit(t, f.first, "log", "-1", "--format=%an <%ae>|%cn <%ce>", merged), "Merge Author <merge@example.invalid>|Merge Author <merge@example.invalid>", "identity of the merge")
+	testassert.Eq(t, f.localState(), before, "the merge touched the work tree:\nbefore")
+	testassert.Eq(t, f.privateRefs(), "", "private ref left behind")
+	shown, err := f.b.Project.Integration(t.Context(), api.IntegrationID("refs/heads/v2"))
+	testassert.NoErr(t, err)
+	data, _ := json.Marshal(shown)
+	testassert.False(t, !strings.Contains(string(data), `"via_auto_merge":true`) || strings.Contains(string(data), "via_source"), "receipt JSON: %s", data)
+	f.complete(result)
+}
+
+func (f *integrationFixture) carrierAbove(name string) string {
+	f.t.Helper()
+	deliveryGit(f.t, f.first, "checkout", "-q", "-b", "carrier-"+name, f.commit)
+	carrier := commitFile(f.t, f.first, name, "carrier work\n", "Carrier "+name)
+	deliveryGit(f.t, f.first, "push", "origin", carrier+":refs/heads/carrier-"+name)
+	deliveryGit(f.t, f.first, "checkout", "-q", "-")
+	return carrier
+}
+
+func TestIntegrationMergesTheTargetThatPassedTheCallersVia(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	carrier := f.carrierAbove("carrier.txt")
+	foreign := f.advanceTarget("other.txt")
+	options := f.options("via-passed")
+	options.ViaCommit = carrier
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+	merged, request := f.targetHead(), result.Request
+	testassert.False(t, request.Containment != api.IntegrationVia || request.ViaCommit != merged || request.AlreadyContained || !request.ViaAutoMerge || request.ViaSource != carrier, "receipt: %+v", request)
+	got := f.parents(merged)
+	testassert.False(t, len(got) != 2 || got[0] != foreign || got[1] != carrier, "parents of the merge: %v, want target %s then carrier %s", got, foreign, carrier)
+	message := deliveryGit(t, f.first, "log", "-1", "--format=%B", merged)
+	testassert.False(t, !strings.Contains(message, carrier) || !strings.Contains(message, f.commit), "merge message names neither the carrier nor the reviewed commit: %s", message)
+	testassert.False(t, len(request.Edges) < 3 || !containsEdge(request.Edges, api.IntegrationEdge{Ancestor: carrier, Descendant: merged}), "edges lack the carrier: %+v", request.Edges)
+	f.complete(result)
+}
+
+func containsEdge(edges []api.IntegrationEdge, edge api.IntegrationEdge) bool {
+	for _, candidate := range edges {
+		if candidate == edge {
+			return true
+		}
+	}
+	return false
+}
+
+func TestIntegrationTargetThatContainsTheCallersViaPushesNothing(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	carrier := f.carrierAbove("carrier.txt")
+	deliveryGit(t, f.first, "push", "origin", carrier+":refs/heads/v2")
+	ahead := f.advanceTarget("ahead.txt")
+	options := f.options("via-behind-target")
+	options.ViaCommit = carrier
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+	request := result.Request
+	testassert.False(t, request.Containment != api.IntegrationVia || request.ViaCommit != ahead || !request.AlreadyContained || request.ViaAutoMerge || request.ViaSource != carrier || result.ObservedTarget != ahead, "receipt: %+v", result)
+	testassert.Eq(t, f.targetHead(), ahead, "the target moved to")
+	f.complete(result)
+}
+
+func TestIntegrationMergeConflictIsRefusedBeforeAnyClaim(t *testing.T) {
+	cases := map[string]bool{"without a via": false, "with a via passed by the target": true}
+	for name, withVia := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newIntegrationFixture(t)
+			f.mergeIdentity()
+			options := f.options("merge-conflict")
+			if withVia {
+				options.ViaCommit = f.carrierAbove("carrier.txt")
+			}
+
+			deliveryGit(t, f.second, "fetch", "-q", "origin")
+			deliveryGit(t, f.second, "checkout", "-q", "-B", "advance", "origin/v2")
+			testassert.NoErr(t, os.WriteFile(filepath.Join(f.second, "work.txt"), []byte("foreign line\n"), 0600))
+			deliveryGit(t, f.second, "commit", "-am", "Foreign line")
+			deliveryGit(t, f.second, "push", "origin", "HEAD:refs/heads/v2")
+			foreign := f.targetHead()
+			before := f.localState()
+			_, err := f.a.Integrate(t.Context(), f.first, options)
+			testassert.False(t, err == nil || !strings.Contains(err.Error(), "work.txt") || !strings.Contains(err.Error(), "via_commit"), "a conflict must name its path and the via_commit way out: %v", err)
+			testassert.Eq(t, f.targetHead(), foreign, "the refused merge moved the target")
+			f.noClaim()
+			testassert.Eq(t, f.privateRefs(), "", "private ref left behind")
+			testassert.Eq(t, f.localState(), before, "the refused merge touched the work tree")
+		})
+	}
+}
+
+func TestIntegrationMergeConflictListsAtMostTenPaths(t *testing.T) {
+	f := newIntegrationGitFixture(t)
+	f.mergeIdentity()
+	for i := range 12 {
+		name := "p" + string(rune('a'+i)) + ".txt"
+		testassert.NoErr(t, os.WriteFile(filepath.Join(f.first, name), []byte("reviewed\n"), 0600))
+		deliveryGit(t, f.first, "add", name)
+		testassert.NoErr(t, os.WriteFile(filepath.Join(f.second, name), []byte("foreign\n"), 0600))
+	}
+	deliveryGit(t, f.first, "commit", "-m", "Twelve reviewed files")
+	f.commit = deliveryGit(t, f.first, "rev-parse", "HEAD")
+	f.reviewedTask()
+	deliveryGit(t, f.second, "add", ".")
+	deliveryGit(t, f.second, "commit", "-m", "Twelve foreign files")
+	deliveryGit(t, f.second, "push", "origin", "HEAD:refs/heads/v2")
+	_, err := f.a.Integrate(t.Context(), f.first, f.options("many-conflicts"))
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "12 path") || !strings.Contains(err.Error(), "pa.txt") || strings.Contains(err.Error(), "pl.txt"), "a long conflict list must give the total and cut after ten: %v", err)
+	f.noClaim()
+}
+
+func (f *integrationFixture) gitWrapper(script string) {
+	f.t.Helper()
+	if runtime.GOOS == "windows" {
+		f.t.Skip("POSIX Git wrapper fixture")
+	}
+	git, err := exec.LookPath("git")
+	testassert.NoErr(f.t, err)
+	wrappers := filepath.Join(f.root, "bin")
+	testassert.NoErr(f.t, os.MkdirAll(wrappers, 0700))
+	testassert.NoErr(f.t, os.WriteFile(filepath.Join(wrappers, "git"), []byte("#!/bin/sh\n"+script), 0700))
+	f.t.Setenv("KANDER_TEST_REAL_GIT", git)
+	f.t.Setenv("PATH", wrappers+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestIntegrationMergeNeedsGitWithMergeTreeWriteTree(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	foreign := f.advanceTarget("other.txt")
+	f.gitWrapper(`for a do case "$a" in merge-tree) exit 129;; esac; done
+exec "$KANDER_TEST_REAL_GIT" "$@"
+`)
+	_, err := f.a.Integrate(t.Context(), f.first, f.options("old-git"))
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "2.38") || !strings.Contains(err.Error(), "via_commit"), "an old Git must name the version and the via_commit way out: %v", err)
+	testassert.Eq(t, f.targetHead(), foreign, "the refused merge moved the target")
+	f.noClaim()
+	testassert.Eq(t, f.privateRefs(), "", "private ref left behind")
+}
+
+func TestIntegrationMergeNeedsAConfiguredGitIdentity(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.isolateGit()
+	foreign := f.advanceTarget("other.txt")
+	_, err := f.a.Integrate(t.Context(), f.first, f.options("no-identity"))
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "user.name") || !strings.Contains(err.Error(), "via_commit"), "a missing identity must be named: %v", err)
+	testassert.Eq(t, f.targetHead(), foreign, "the refused merge moved the target")
+	f.noClaim()
+}
+
+func TestIntegrationDeletesTheMergeRefWhenPreparationFailsAfterTheMerge(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	foreign := f.advanceTarget("other.txt")
+	f.watch(func(kind string) int {
+		if kind == "observation" {
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	})
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, f.options("prepare-fails"))), "the failed observation was not reported")
+	testassert.Eq(t, f.privateRefs(), "", "a failed preparation kept the merge ref")
+	testassert.Eq(t, f.targetHead(), foreign, "the failed preparation moved the target")
+}
+
+func (f *integrationFixture) interruptBeforePush() {
+	interrupted := false
+	f.watch(func(kind string) int {
+		if kind == "action:pushing" && !interrupted {
+			interrupted = true
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	})
+}
+
+func TestIntegrationRetryReusesTheMergeOfAnInterruptedAttempt(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	f.advanceTarget("other.txt")
+	f.interruptBeforePush()
+	options := f.options("interrupted-merge")
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the interrupted push intent was not reported")
+	first := f.attempts(options.OperationID)
+	if len(first) != 1 || !first[0].Request.ViaAutoMerge || !strings.Contains(f.privateRefs(), first[0].Request.ViaCommit) {
+		t.Fatalf("the interrupted attempt must keep its merge ref: %+v %s", first, f.privateRefs())
+	}
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+	testassert.False(t, result.Request.ViaCommit != first[0].Request.ViaCommit || f.targetHead() != first[0].Request.ViaCommit || len(f.attempts(options.OperationID)) != 1, "the retry did not reuse the merge: %+v", result.Request)
+	testassert.Eq(t, f.privateRefs(), "", "private ref left behind after completion")
+	f.complete(result)
+}
+
+func TestIntegrationRetryStartsOverWhenTheMergeRefIsLost(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	f.advanceTarget("other.txt")
+	f.interruptBeforePush()
+	options := f.options("lost-merge-ref")
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the interrupted push intent was not reported")
+	first := f.attempts(options.OperationID)
+	deliveryGit(t, f.first, "update-ref", "-d", "refs/kander/auto-merge/"+first[0].Request.ExecutionID)
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+	attempts := f.attempts(options.OperationID)
+	testassert.False(t, len(attempts) != 2 || !attempts[0].Retired || attempts[0].RetiredFor != "auto_merge_lost" || attempts[1].Request.ExecutionID == attempts[0].Request.ExecutionID, "attempts: %+v", attempts)
+	testassert.False(t, result.Request.ExecutionID != attempts[1].Request.ExecutionID || f.targetHead() != result.Request.ViaCommit, "receipt: %+v", result.Request)
+	testassert.Eq(t, f.privateRefs(), "", "private ref left behind after completion")
+	f.complete(result)
+}
+
+func (f *integrationFixture) dropIntegrationCredentials() {
+	f.t.Helper()
+	credentials, err := remote.Credentials(f.a.Home)
+	testassert.NoErr(f.t, err)
+	for _, credential := range credentials {
+		if credential.ResourceKind == "integration" {
+			testassert.NoErr(f.t, remote.RemoveCredential(f.a.Home, credential))
+		}
+	}
+}
+
+func TestIntegrationRestartedCommandReusesTheMergeOfTheInterruptedOne(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	f.advanceTarget("other.txt")
+	t.Setenv("GIT_COMMITTER_DATE", "2030-01-01T00:00:00Z")
+	t.Setenv("GIT_AUTHOR_DATE", "2030-01-01T00:00:00Z")
+	f.interruptBeforePush()
+	options := f.options("restarted-command")
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the interrupted push intent was not reported")
+	f.dropIntegrationCredentials()
+
+	t.Setenv("GIT_COMMITTER_DATE", "2031-01-01T00:00:00Z")
+	t.Setenv("GIT_AUTHOR_DATE", "2031-01-01T00:00:00Z")
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+	attempts := f.attempts(options.OperationID)
+	testassert.False(t, len(attempts) != 2 || attempts[0].RetiredFor != "identity_changed" || attempts[1].Request.ExecutionID == attempts[0].Request.ExecutionID, "attempts: %+v", attempts)
+	if result.Request.ViaCommit != attempts[0].Request.ViaCommit || f.targetHead() != attempts[0].Request.ViaCommit {
+		t.Fatalf("a restarted command made a new merge: %s, first %s", result.Request.ViaCommit, attempts[0].Request.ViaCommit)
+	}
+	testassert.Eq(t, f.privateRefs(), "", "private ref left behind")
+	f.complete(result)
+}
+
+func TestIntegrationRestartedCommandMergesAgainWhenTheTargetMoved(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	f.advanceTarget("other.txt")
+	f.interruptBeforePush()
+	options := f.options("restarted-after-move")
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the interrupted push intent was not reported")
+	first := f.attempts(options.OperationID)[0].Request
+	f.dropIntegrationCredentials()
+	moved := f.advanceTarget("moved.txt")
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, result.Request.ViaCommit, first.ViaCommit, "a merge of the old target was reused")
+	got := f.parents(result.Request.ViaCommit)
+	testassert.False(t, len(got) != 2 || got[0] != moved, "the new merge does not start from the moved target: %v", got)
+	testassert.Eq(t, f.privateRefs(), "", "private ref left behind")
+	f.complete(result)
+}
+
+func TestIntegrationRetryStartsOverWhenTheMergeAndItsRefAreBothGone(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	f.advanceTarget("other.txt")
+	f.interruptBeforePush()
+	options := f.options("lost-merge-object")
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the interrupted push intent was not reported")
+	lost := f.attempts(options.OperationID)[0].Request
+	deliveryGit(t, f.first, "update-ref", "-d", "refs/kander/auto-merge/"+lost.ExecutionID)
+	deliveryGit(t, f.first, "reflog", "expire", "--expire=now", "--all")
+	deliveryGit(t, f.first, "prune", "--expire=now")
+	testassert.NotNil(t, exec.CommandContext(t.Context(), "git", "-C", f.first, "cat-file", "-e", lost.ViaCommit).Run(), "the merge object survived the prune")
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+	attempts := f.attempts(options.OperationID)
+	testassert.False(t, len(attempts) != 2 || attempts[0].RetiredFor != "auto_merge_lost" || f.targetHead() != result.Request.ViaCommit, "attempts: %+v", attempts)
+	f.complete(result)
+}
+
+func TestIntegrationCancelledCommandStillDeletesItsMergeRef(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	f.advanceTarget("other.txt")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.watch(func(kind string) int {
+		if kind == "observation" {
+			cancel()
+		}
+		return 0
+	})
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(ctx, f.first, f.options("cancelled-preparation"))), "a cancelled command succeeded")
+	testassert.Eq(t, f.privateRefs(), "", "a cancelled preparation kept the merge ref")
+}
+
+func TestIntegrationReplayedCompletionFinishesAnInterruptedCleanup(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	f.advanceTarget("other.txt")
+	options := f.options("cleanup-replay")
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+
+	deliveryGit(t, f.first, "update-ref", "refs/kander/auto-merge/"+result.Request.ExecutionID, result.Request.ViaCommit)
+	testassert.NoErr(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)))
+	testassert.Eq(t, f.privateRefs(), "", "the replayed completion kept the merge ref")
+}
+
+func TestIntegrationFailedDeletionOfTheCarriedRefLeavesNoRefAfterCompletion(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.mergeIdentity()
+	f.advanceTarget("other.txt")
+	f.interruptBeforePush()
+	options := f.options("carried-ref-stuck")
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the interrupted push intent was not reported")
+	f.dropIntegrationCredentials()
+
+	f.gitWrapper(`case "$*" in *"update-ref -d refs/kander/auto-merge/"*)
+ if [ ! -e "$KANDER_TEST_FAILED_ONCE" ]; then : > "$KANDER_TEST_FAILED_ONCE"; exit 1; fi;;
+esac
+exec "$KANDER_TEST_REAL_GIT" "$@"
+`)
+	t.Setenv("KANDER_TEST_FAILED_ONCE", filepath.Join(f.root, "failed-once"))
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "the failed deletion was not reported")
+	result, err := f.a.Integrate(t.Context(), f.first, options)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, f.privateRefs(), "", "a stuck deletion left a ref after completion")
+	f.complete(result)
+}

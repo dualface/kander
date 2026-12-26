@@ -1,67 +1,88 @@
 package tui
 
+import (
+	"strconv"
+	"strings"
+
+	"github.com/dualface/kander/v2/internal/remote"
+)
+
 func (a *App) statusError() string {
-	parts := []string{}
+	var parts []string
 	if err := a.Model.Error(); err != "" {
 		parts = append(parts, err)
 	}
 	if a.PrefsError != "" {
 		parts = append(parts, a.PrefsError)
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	out := parts[0]
-	for i := 1; i < len(parts); i++ {
-		out += " | " + parts[i]
-	}
-	return out
+	return strings.Join(parts, " | ")
 }
 
-func (a *App) footerMessage(detail bool) string {
-	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
-		return a.displayNotice()
-	}
-	if status := a.statusError(); status != "" {
-		return a.Context.Error + ": " + status
-	}
-	if detail && a.DetailSearching {
-		return a.Context.SearchHelp
-	}
-	if !detail && a.Searching {
-		return a.Context.SearchHelp
-	}
-	if detail {
-		return a.Context.DetailHelp
-	}
-	return a.Context.Help
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var digits [20]byte
-	i := len(digits)
-	for n > 0 {
-		i--
-		digits[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		digits[i] = '-'
-	}
-	return string(digits[i:])
-}
+func itoa(n int) string { return strconv.Itoa(n) }
 
 func orUnassigned(value, fallback string) string {
 	if value == "" {
 		return fallback
 	}
 	return value
+}
+
+func (a *App) executionLabel(task Task) string {
+	label := remote.ExecutionLabel(task.Owner, task.ClaimClientID, task.ClaimStatus)
+	if task.Owner == "" {
+		return strings.TrimPrefix(label, "@")
+	}
+	return label
+}
+
+func (a *App) showJournalWarnings(warnings []string) {
+	if len(warnings) > 0 {
+		a.showFocusNotice(strings.Join(warnings, " "))
+	}
+}
+
+type statusAction int
+
+const (
+	statusActionUpgrade statusAction = iota
+	statusActionChat
+	statusActionOptions
+	statusActionHelp
+)
+
+type statusActionHit struct {
+	x, width int
+	action   statusAction
+}
+
+func (a *App) popupClick(x, y, bstate int) bool {
+	if mouseLeftClicked(bstate) {
+		return true
+	}
+	return mouseButton1Released(bstate) && x == a.mouse.downX && y == a.mouse.downY
+}
+
+func (a *App) handleStatusMouse(x, y, bstate int) bool {
+	height, _ := a.size()
+	if y != height-1 || a.transientNotice() != "" || mouseWheelDelta(bstate) != 0 {
+		return false
+	}
+	if a.popupClick(x, y, bstate) {
+		for _, hit := range a.statusHits {
+			if x >= hit.x && x < hit.x+hit.width {
+				switch hit.action {
+				case statusActionUpgrade:
+					a.openUpgradeDialog()
+				case statusActionChat:
+					a.openChat()
+				case statusActionOptions:
+					a.openOptions()
+				case statusActionHelp:
+					a.openHelp()
+				}
+				break
+			}
+		}
+	}
+	return true
 }

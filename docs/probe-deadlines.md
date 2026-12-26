@@ -2,11 +2,18 @@
 
 ## Invocation Contract
 
-The forward query, session reverse lookup, post-reverse-lookup re-check, and process reaping of a single-card liveness probe share one context. `ClassifyTaskContext` and `ClassifyTaskLookupContext` accept the caller's context; when no deadline is set, a 10-second default deadline is supplied. An already-set deadline stays unchanged, including an explicit deadline longer than the default. After cancellation or deadline exhaustion the observation is `unknown`, the phase and reason are preserved, no subsequent external queries are started, no card is written, and the structural-check exit code of `check` is not changed.
+The forward query, session reverse lookup, post-reverse-lookup re-check, and process reaping of a single-card liveness probe share one context. `ClassifyTaskContext` and `ClassifyTaskLookupContext` accept the caller's context; when no deadline is set, a 10-second default deadline is supplied. An already-set deadline stays unchanged, including an explicit deadline longer than the default. After cancellation or deadline exhaustion the observation is `unknown`, the phase and reason are preserved, no subsequent external queries are started, and no card is written.
 
 `probe.CaptureContext`, the context-taking `terminal.Backend` operations (`PaneFacts`, `Topology`, `ReverseLookup`), and `liveness.ReverseLookup`, let composed calls reuse the same deadline. `probe.WithDefaultTimeout` only supplies the default value when a deadline is missing; the caller is responsible for executing the returned cancel. Underlying errors still support `errors.Is(err, context.Canceled)` and `errors.Is(err, context.DeadlineExceeded)`; the Chinese, English, and Japanese displays preserve the original reason.
 
 The context-less and `Within`/duration probe APIs were removed with the move to `terminal.Backend`; a caller with only a duration builds its context with `probe.TimeoutContext`, where a non-positive duration uses the 10-second default. A single tmux pane query includes reading the facts and two compatible session markers, and these steps also share the remaining budget.
+
+Startup terminal commands in `internal/launch` use an independent 30-second
+cap (`launchCommandTimeout`), including the rename send. The probe default
+(`probe.DefaultCommandTimeout`) stays 10 seconds. Startup readiness observations
+supply a caller deadline bounded by both the 30-second cap and the remaining
+readiness budget, including when extended launch waits last 120 seconds.
+Liveness, batch probes, dismiss, worker probes, and Git budgets are unchanged.
 
 ## Batch Collection and Observation Identity
 
@@ -25,7 +32,13 @@ Call `Report.ValidFor(entry, text)` before consuming an old result: a failed/unc
 
 `alive` and the runtime state are independent of each other; `idle`, `blocked`, and `done` can all be `alive`. These results provide no `ready` or business-progress facts, and cannot be used to decide delivery success, task completion, or takeover. Direct delivery continues to obey notify's independent identity and readiness checks.
 
-The liveness section of `check` uses the default batch entry point, preserves the structural-check exit code and the task output order, and displays the observation time, validity, and runtime state. The budget only bounds liveness collection and does not cover the preceding kanban scan/body reads or the subsequent output blocking. subscribe reuses the same batch entry point, decoupling from the scan via single-batch scheduling, and consumes results by revision/identity; for write-out deadlines and cancellation see [Subscription facts](subscription-facts.md#bounded-probing-and-output-lifecycle).
+In v2, service-backed `kander check` and `kander subscribe` do not scan a local `kanban/` directory or run local `ClassifyTasksContext` terminal probes. `kander check` queries the bound service under a 30-second timeout, preserves the structural-check exit code and task output order, and renders liveness from server-held worker claim observations (`channel: "server"`), displaying the observation time, validity, and runtime state. `kander subscribe` likewise reads snapshots from the bound service and uses those server-held claim observations directly (workers themselves observe local agents via `ObserveAgentStatus` under a 2-second budget). `ClassifyTasksContext` is used by local/host-side callers—specifically `ObserveExecutors` (used by `kander gc` and retained-executor probes) and the local/non-service subscription harness, where `subscribe` decouples probing from scanning via single-batch scheduling and consumes results by revision and identity; for write-out deadlines and cancellation see [Subscription facts](subscription-facts.md#bounded-probing-and-output-lifecycle).
+
+## Worker acknowledgement probes
+
+After typing a request pointer, the worker observes its marker asynchronously for 120 seconds from the original typing time. It schedules the first poll after one second, polls every second for the first ten seconds and every two seconds thereafter, and coalesces missed polls. Each probe gets at most two seconds and no more than the remaining window. A timeout records an unconfirmed submission. It never causes the pointer to be typed again.
+
+Before giving up `worker.lock` during handover, the worker cancels in-flight probes and waits for the observers to finish. If the original worker reacquires the lock after a failed handover, it keeps completed observations for writeback and resumes interrupted polls against their original deadlines. Losing the credential cancels its observations. A successor process does not inherit the old worker's in-memory observers.
 
 ## Process and Pipe Ownership
 
@@ -35,7 +48,7 @@ The liveness section of `check` uses the default batch entry point, preserves th
 
 ## Practical Bounds of the Deadline
 
-The deadline controls when to stop further work, close cancellable pipes, and issue process-termination requests; it is not a hard real-time return guarantee. Termination, scheduling, direct-process reaping, and goroutine convergence after cancellation take a small amount of system execution time; the regression tests explicitly assert that a 300ms deadline returns within 600ms, that a 1s shared deadline returns within 500ms after it, and that explicit cancellation returns within 300ms. This tolerance belongs only to the tests and is not extra budget added at runtime.
+The deadline controls when to stop further work, close cancellable pipes, and issue process-termination requests; it is not a hard real-time return guarantee. Termination, scheduling, direct-process reaping, and goroutine convergence after cancellation take a small amount of system execution time; the regression tests explicitly assert that a 2s deadline returns within a 1500ms cleanup tolerance, that a 1s shared deadline returns within 500ms after it, and that explicit cancellation returns within 300ms. This tolerance belongs only to the tests and is not extra budget added at runtime.
 
 Path lookup, `exec.Start`/`CreateProcess`, thread/Job system calls, signal delivery, and kernel process reaping itself have no Go context interruption entry point. Uninterruptible kernel I/O, an unresponsive filesystem, memory allocation/JSON decoding, and system scheduling pauses may exceed the deadline. The implementation does not abandon still-blocked goroutines to satisfy a cosmetic deadline; once these operations resume, they continue to finish resource cleanup and report the real cancellation or error. Output size limits and subscription scheduling are outside the scope of this change.
 
@@ -45,4 +58,4 @@ The real test subprocesses of `internal/probe` cover parent and child processes 
 
 Actual execution on Linux and cross-compilation for Windows must be listed separately in the delivery record. Cross-compilation cannot prove that the Windows Job, pipe cancellation, and handle reaping pass on native Windows; the fake CLI likewise cannot prove compatibility with real tmux/herdr/Agents. Environment checks that were not executed must be kept as verification gaps.
 
-The batch regression mixes fast and slow tasks with a temporary fake CLI, asserting that 12 cards share a 400ms budget, return within 750ms, and peak at concurrency 2, and that completed blocked/alive results are not erased by a whole-round timeout; it additionally tests the default concurrency of 4, explicit cancellation returning within 300ms, queued tasks carrying no fabricated observation time, process disappearance on Linux, and goroutine convergence. Identity changes, the four herdr runtime states, tmux having no runtime state, NewWindow preservation, read failures, and the uncollected reasons in Chinese, English, and Japanese are all covered.
+The batch regression mixes fast and slow tasks with a temporary fake CLI, asserting that 12 cards share a 2s budget, return within 2750ms, and peak at concurrency 2, and that completed blocked/alive results are not erased by a whole-round timeout; it additionally tests the default concurrency of 4, explicit cancellation returning within 300ms, queued tasks carrying no fabricated observation time, process disappearance on Linux, and goroutine convergence. Identity changes, the four herdr runtime states, tmux having no runtime state, NewWindow preservation, read failures, and the uncollected reasons in Chinese, English, and Japanese are all covered.

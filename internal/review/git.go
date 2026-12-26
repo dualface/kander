@@ -3,13 +3,14 @@ package review
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/fs"
+	"github.com/dualface/kander/v2/internal/fs"
 )
 
 func gitCommand(arguments []string, cwd, inputText string) (stdout, stderr string, code int, err error) {
@@ -83,54 +84,60 @@ func runtimeEqualFold() bool {
 	return os.PathSeparator == '\\'
 }
 
-func writeEvidence(ctx reviewContext, runtime, path string) error {
-	commands := []struct {
-		heading string
-		args    []string
-	}{
-		{"\n=== COMMITS ===\n", []string{"log", "--no-ext-diff", "--no-textconv", "--format=fuller", "--no-patch", ctx.base + ".." + ctx.commit}},
-		{"\n=== FILE LEDGER ===\n", []string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--name-status", ctx.base + ".." + ctx.commit}},
-		{"\n=== PATCH ===\n", []string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--patch", ctx.base + ".." + ctx.commit}},
-		{"\n=== COMMIT TREE ===\n", []string{"ls-tree", "-r", ctx.commit}},
-	}
+func writeEvidence(ctx reviewContext, runtime, path string) (string, error) {
+	var out strings.Builder
+	out.WriteString("Review range: " + ctx.base + ".." + ctx.commit + "\n")
+	type revisionRange struct{ from, prefix string }
+	ranges := []revisionRange{{ctx.base, ""}}
 	if ctx.reviewed != "" {
-		fixRange := ctx.reviewed + ".." + ctx.commit
-		commands = append(commands,
-			struct {
-				heading string
-				args    []string
-			}{"\n=== FIX RANGE COMMITS ===\n", []string{"log", "--no-ext-diff", "--no-textconv", "--format=fuller", "--no-patch", fixRange}},
-			struct {
-				heading string
-				args    []string
-			}{"\n=== FIX RANGE FILE LEDGER ===\n", []string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--name-status", fixRange}},
-			struct {
-				heading string
-				args    []string
-			}{"\n=== FIX RANGE PATCH ===\n", []string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--patch", fixRange}},
-		)
+		out.WriteString("Incremental re-review; fix range: " + ctx.reviewed + ".." + ctx.commit + "\n")
+		ranges = append(ranges, revisionRange{ctx.reviewed, "FIX RANGE "})
 	}
-	var b strings.Builder
-	b.WriteString("Review range: " + ctx.base + ".." + ctx.commit + "\n")
-	if ctx.reviewed != "" {
-		b.WriteString("Incremental re-review; fix range: " + ctx.reviewed + ".." + ctx.commit + "\n")
-	}
-	for _, command := range commands {
-		stdout, stderr, code, err := gitCommand(command.args, ctx.root, "")
-		if err != nil {
-			return err
-		}
-		if code != 0 {
-			msg := strings.TrimSpace(stderr)
-			if msg == "" {
-				msg = "failed to create review evidence"
+	out.WriteString("Diffs are not included. Inspect them with read-only Git in the review worktree; see the review contract.\n")
+
+	var largestName string
+	var largestBytes int
+	for _, interval := range ranges {
+		revisions := interval.from + ".." + ctx.commit
+		for _, section := range []struct {
+			name string
+			args []string
+		}{
+			{"COMMITS", []string{"log", "--no-ext-diff", "--no-textconv", "--format=fuller", "--no-patch", revisions}},
+			{"FILE LEDGER", []string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--name-status", revisions}},
+		} {
+			content, err := evidenceGit(ctx.root, section.args)
+			if err != nil {
+				return "", err
 			}
-			return newGateMsg(2, msg)
+			name := interval.prefix + section.name
+			out.WriteString("\n=== " + name + " ===\n")
+			out.WriteString(content)
+			if len(content) > largestBytes {
+				largestName, largestBytes = name, len(content)
+			}
 		}
-		b.WriteString(command.heading)
-		b.WriteString(stdout)
 	}
-	return fs.WriteTextAtomic(runtime, path, b.String(), false)
+	largestSection := ""
+	if largestBytes > 0 {
+		largestSection = fmt.Sprintf("%s (%d bytes)", largestName, largestBytes)
+	}
+	return largestSection, fs.WriteTextAtomic(runtime, path, out.String(), false)
+}
+
+func evidenceGit(root string, args []string) (string, error) {
+	stdout, stderr, code, err := gitCommand(args, root, "")
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		msg := strings.TrimSpace(stderr)
+		if msg == "" {
+			msg = "failed to create review evidence"
+		}
+		return "", newGateMsg(2, msg)
+	}
+	return stdout, nil
 }
 
 func targetIsUnchanged(ctx reviewContext) bool {

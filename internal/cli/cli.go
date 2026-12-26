@@ -1,266 +1,178 @@
-// Package cli registers every kander subcommand, parses the global --lang, and dispatches to the implementation packages.
-//
-// New commands extend this table; implementation packages bind their Runner.
-// The binary main.go remains a single call to Run.
 package cli
 
 import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
+	"slices"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/install"
-	"github.com/dualface/kander/internal/menu"
-	"github.com/dualface/kander/internal/terminalcheck"
-	"github.com/dualface/kander/internal/version"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/dualface/kander/v2/internal/agentcmd"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/menu"
+	"github.com/dualface/kander/v2/internal/next"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/servicecmd"
+	"github.com/dualface/kander/v2/internal/terminalcheck"
+	"github.com/dualface/kander/v2/internal/version"
 )
 
-// Runner is a subcommand entry point. args excludes the program name and the subcommand name.
-type Runner func(args []string) int
+var builders []func() *cobra.Command
 
-var commandNames = []string{
-	"doctor",
-	"config",
-	"version",
-	"install",
-	"uninstall",
-	"review",
-	"init",
-	"issue",
-	"terminal",
-	"list",
-	"show",
-	"new",
-	"move",
-	"pick",
-	"start",
-	"orchestrate",
-	"resume",
-	"notify",
-	"dismiss",
-	"check",
-	"guard-write",
-	"update",
-	"dispatch",
-	"coordinator",
-	"subscribe",
-}
+func Register(build func() *cobra.Command) { builders = append(builders, build) }
 
-var aliases = map[string]string{
-	"ls": "list",
-}
-
-// Commands is the frozen registry. Every entry starts unimplemented; later packages override entries by name.
-var Commands = map[string]Runner{}
-
-// DefaultRunner is what runs without a subcommand. internal/tui sets it on registration,
-// so a bare kander opens the alt-screen board; when nil, the usage text is printed.
-var DefaultRunner Runner
+var DefaultRunner func() int
 
 func init() {
-	for _, name := range commandNames {
-		Commands[name] = Unimplemented(name)
-	}
-	Commands["doctor"] = menu.Doctor
-	Commands["config"] = menu.Config
-	Commands["version"] = runVersion
-	Commands["install"] = install.Run
-	Commands["uninstall"] = install.RunUninstall
-	Commands["terminal"] = terminalcheck.Run
+	Register(menu.NewDoctorCommand)
+	Register(menu.NewConfigCommand)
+	Register(newVersionCommand)
+	Register(menu.NewInstallCommand)
+	Register(servicecmd.NewCommand)
+	Register(install.NewUninstallCommand)
+	Register(terminalcheck.NewCommand)
+	Register(agentcmd.NewCommand)
+	Register(remote.NewInitCommand)
+	Register(remote.NewShowCommand)
+	Register(next.NewCommand)
+	Register(remote.NewNewCommand)
+	Register(remote.NewAssignCommand)
+	Register(remote.NewDecisionCommand)
+	Register(remote.NewResidualCommand)
+	Register(remote.NewUpdateCommand)
+	Register(remote.NewMoveCommand)
+	Register(remote.NewPickCommand)
+	Register(remote.NewConfirmCommand)
+	Register(remote.NewGuardWriteCommand)
+	Register(remote.NewRequestCommand)
+	Register(remote.NewHostCommand)
+	Register(remote.NewOrderCommand)
 }
 
-func runVersion(args []string) int {
-	if len(args) != 0 {
-		fmt.Fprintln(os.Stderr, config.CommandUsage("version"))
-		return 2
-	}
-	fmt.Fprintln(os.Stdout, "kander "+version.String())
-	return 0
-}
-
-// Unimplemented returns a placeholder that exits non-zero in a stable way instead of panicking.
-func Unimplemented(name string) Runner {
-	return func(args []string) int {
-		fmt.Fprintln(os.Stderr, unimplementedMessage(name))
-		return 1
-	}
-}
-
-func unimplementedMessage(name string) string {
-	return config.Text(
-		"cli.subcommand_is_not_implemented", name,
-	)
-}
-
-func usage(w io.Writer) {
-	fmt.Fprintln(w, config.Text("cli.usage"))
-	fmt.Fprintln(w, config.Text("cli.commands"))
-	for _, name := range commandNames {
-		label := name
-		if name == "list" {
-			label = "list / ls"
-		}
-		fmt.Fprintf(w, "  %s\n", label)
-	}
-	fmt.Fprintln(w, config.Text("cli.global_options"))
-}
-
-type parsedArgs struct {
-	help    bool
-	command string
-	rest    []string
-	langErr string
-}
-
-func parseArgs(arguments []string) parsedArgs {
-	var parsed parsedArgs
-	args := arguments
-	if len(args) > 0 {
-		args = args[1:]
-	}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			if parsed.command == "" && i+1 < len(args) {
-				parsed.command = args[i+1]
-				parsed.rest = append([]string{}, args[i+2:]...)
-			} else {
-				parsed.rest = append(parsed.rest, args[i+1:]...)
+func newVersionCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:  "version",
+		Args: command.Args(0, 0),
+		RunE: func(*cobra.Command, []string) error {
+			if command.JSON() {
+				return command.Exit(command.Result(struct {
+					Version string `json:"version"`
+				}{version.String()}))
 			}
-			return parsed
+			fmt.Fprintln(os.Stdout, "kander "+version.String())
+			return nil
+		},
+	}
+}
+
+type RootOptions struct{ NoWeb bool }
+
+func NewRoot() *cobra.Command { return NewRootWithOptions(RootOptions{}) }
+
+func NewRootWithOptions(options RootOptions) *cobra.Command {
+	root := command.NewRoot()
+	root.PersistentFlags().Var(languageValue{}, "lang", "")
+	root.RunE = func(*cobra.Command, []string) error {
+		if err := command.NoJSON(); err != nil {
+			return err
 		}
-		if arg == "-h" || arg == "--help" {
-			if parsed.command == "" {
-				parsed.help = true
-				continue
-			}
-			parsed.rest = append(parsed.rest, arg)
+		if DefaultRunner == nil {
+			return command.UsageText("")
+		}
+		return command.Exit(DefaultRunner())
+	}
+	seen := map[string]bool{}
+	for _, build := range builders {
+		c := build()
+		if options.NoWeb && c.Name() == "web" {
 			continue
 		}
-		if arg == "--lang" {
-			if i+1 >= len(args) {
-				parsed.langErr = "missing"
-				return parsed
-			}
-			i++
-			continue
+		if seen[c.Name()] {
+			panic("cli: command registered twice: " + c.Name())
 		}
-		if strings.HasPrefix(arg, "--lang=") {
-			continue
-		}
-		if parsed.command == "" {
-			if strings.HasPrefix(arg, "-") {
-				parsed.langErr = "unknown:" + arg
-				return parsed
-			}
-			parsed.command = arg
-			continue
-		}
-		parsed.rest = append(parsed.rest, arg)
+		seen[c.Name()] = true
+		root.AddCommand(c)
 	}
-	return parsed
+	command.GateProject(root, remote.CheckProject)
+	command.BeforeRun(root, startupMaintenance)
+	preserveEmptyOverlayForReadOnlyCommands(root)
+	return root
 }
 
-func validateLang(arguments []string) string {
-	args := arguments
-	if len(args) > 0 {
-		args = args[1:]
+type languageValue struct{}
+
+func (languageValue) String() string { return "" }
+func (languageValue) Type() string   { return "lang" }
+func (languageValue) Set(raw string) error {
+	if !slices.Contains(config.Languages, raw) {
+		return command.Usage("cli.error_lang_must_be_cn_or_en")
 	}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		var value string
-		switch {
-		case arg == "--lang":
-			if i+1 >= len(args) {
-				return "missing"
-			}
-			value = args[i+1]
-			i++
-		case strings.HasPrefix(arg, "--lang="):
-			value = strings.TrimPrefix(arg, "--lang=")
-		default:
-			continue
-		}
-		if !containsString(config.Languages, value) {
-			return value
-		}
-	}
-	return ""
+	return nil
 }
 
-func containsString(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
-}
-
-func failUsage(message string) int {
-	usage(os.Stderr)
-	if message != "" {
-		fmt.Fprintln(os.Stderr, message)
-	}
-	return 2
-}
-
-func langErrorMessage(kind string) string {
-	if kind == "missing" {
-		return config.Text("cli.error_lang_must_be_cn_or_en")
-	}
-	if strings.HasPrefix(kind, "unknown:") {
-		return config.Text(
-			"cli.error_unknown_option", strings.TrimPrefix(kind, "unknown:"),
-		)
-	}
-	return config.Text("cli.error_lang_must_be_cn_or_en")
-}
-
-func unknownCommandMessage(name string) string {
-	return config.Text("cli.error_unknown_command", name)
-}
-
-// Run parses os.Args-shaped arguments and dispatches. It returns the process exit code.
 func Run(arguments []string) int {
-	langKind := validateLang(arguments)
-	config.ApplyLanguageArgument(arguments)
-	if langKind != "" {
-		return failUsage(langErrorMessage(langKind))
+	return Execute(NewRoot(), arguments)
+}
+
+func Execute(root *cobra.Command, arguments []string) int {
+	args := arguments
+	if len(args) > 0 {
+		args = args[1:]
 	}
-	parsed := parseArgs(arguments)
-	if parsed.langErr != "" {
-		return failUsage(langErrorMessage(parsed.langErr))
+	config.ApplyLanguageArgument(languageArguments(root, args))
+	return command.Execute(root, args)
+}
+
+func languageArguments(root *cobra.Command, args []string) []string {
+	target, _, err := root.Find(args)
+	if err != nil || target.DisableFlagParsing {
+		target = root
 	}
-	if parsed.help && parsed.command == "" {
-		usage(os.Stdout)
-		return 0
-	}
-	if parsed.command == "" {
-		if DefaultRunner != nil {
-			return DefaultRunner(parsed.rest)
+	var selected string
+	var flags pflag.FlagSet
+	flags.Init("lang", pflag.ContinueOnError)
+	flags.SetInterspersed(true)
+	flags.SetOutput(io.Discard)
+	flags.ParseErrorsAllowlist.UnknownFlags = true
+	add := func(f *pflag.Flag) {
+		if flags.Lookup(f.Name) != nil {
+			return
 		}
-		return failUsage("")
+		flags.AddFlag(&pflag.Flag{
+			Name:        f.Name,
+			Shorthand:   f.Shorthand,
+			NoOptDefVal: f.NoOptDefVal,
+			Value:       &scanValue{kind: f.Value.Type(), selected: &selected, record: f.Name == "lang"},
+		})
 	}
-	if parsed.command == "help" {
-		usage(os.Stdout)
-		return 0
+	target.LocalFlags().VisitAll(add)
+	target.InheritedFlags().VisitAll(add)
+
+	if flags.Lookup("help") == nil {
+		flags.BoolP("help", "h", false, "")
 	}
-	name := parsed.command
-	if canonical, ok := aliases[name]; ok {
-		name = canonical
+	_ = flags.Parse(args)
+	if selected == "" {
+		return nil
 	}
-	runner, ok := Commands[name]
-	if !ok {
-		return failUsage(unknownCommandMessage(parsed.command))
+	return []string{"kander", "--lang", selected}
+}
+
+type scanValue struct {
+	kind     string
+	selected *string
+	record   bool
+}
+
+func (v *scanValue) String() string { return "" }
+func (v *scanValue) Type() string   { return v.kind }
+func (v *scanValue) Set(raw string) error {
+	if v.record {
+		*v.selected = raw
 	}
-	// `kander <command> --help` prints the command's contract usage for every registered
-	// command in one place; the contract file is the single source of that text.
-	if len(parsed.rest) == 1 && (parsed.rest[0] == "-h" || parsed.rest[0] == "--help") {
-		fmt.Fprintln(os.Stdout, config.CommandUsage(name))
-		return 0
-	}
-	return runner(parsed.rest)
+	return nil
 }

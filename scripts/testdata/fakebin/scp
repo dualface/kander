@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'scp %s\n' "$*" >>"$FAKE_LOG"
+shift
+while [ "$1" = -o ]; do shift 2; done
+exec cp "${1#*:}" "${2#*:}"

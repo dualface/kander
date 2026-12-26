@@ -1,0 +1,12 @@
+{
+  "remote.interactive_select_task": "不带任务 ID 的 pick 要在终端里询问选哪张卡；请给出任务 ID",
+  "launch.interactive_launcher": "{{.V0}} 启动方式在当前终端里运行 Agent，而 --json 没有终端；请换用带容器的启动方式",
+  "launch.interactive_select_task": "不带任务 ID 的 start 要在终端里询问选哪张卡；请给出任务 ID",
+  "install.interactive_wizard": "安装向导要在终端里提问",
+  "menu.doctor_confirm_agent_replacement": "{{.V0}} 指向不可用的 Agent {{.V1}}，需要选择替代项",
+  "menu.doctor_confirm_herdr_install": "没有安装任何终端后端，需要确认是否安装 herdr",
+  "menu.doctor_confirm_brew_upgrade": "Homebrew 里的 kander 版本过旧，需要确认是否升级",
+  "menu.doctor_confirm_required": "doctor 有需要确认的修复，而 --json 没有终端可以提问（{{.V0}}；共 {{.V1}} 项）。没有做任何修复。请在终端里运行 kander doctor",
+  "review.json_prepared_not_published": "运行 {{.V0}}（批次 {{.V1}}）已准备，但它的证据没有发布到卡片",
+  "menu.doctor_confirm_path_cleanup": "PATH 上有 {{.V0}} 个 kander 可执行文件，交互式 doctor 会询问保留哪一个"
+}

@@ -1,11 +1,12 @@
 package launch
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sync"
-	"syscall"
 )
 
 func isWindowsGOOS() bool { return runtime.GOOS == "windows" }
@@ -27,8 +28,8 @@ func fileIsTTY(f *os.File) bool {
 
 func envSlice(env map[string]string) []string {
 	out := make([]string, 0, len(env))
-	for k, v := range env {
-		out = append(out, k+"="+v)
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		out = append(out, k+"="+env[k])
 	}
 	return out
 }
@@ -96,18 +97,4 @@ func startProcess(argv []string, env map[string]string, cwd string, console bool
 		close(wait)
 	}()
 	return handle, nil
-}
-
-func terminateProcess(p *os.Process) error {
-	if p == nil {
-		return nil
-	}
-	return p.Signal(syscall.SIGTERM)
-}
-
-func killProcess(p *os.Process) error {
-	if p == nil {
-		return nil
-	}
-	return p.Kill()
 }

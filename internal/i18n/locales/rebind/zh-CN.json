@@ -1,0 +1,21 @@
+{
+  "remote.rebind_no_origin": "当前 checkout 没有 origin。请传入 --remote <URL>，或运行 kander project rebind --local 绑定当前 checkout 的本地仓库。",
+  "remote.rebind_project_missing": "项目 {{.V0}} 尚未登记。请先运行 kander init。",
+  "remote.rebind_needs_yes": "kander project rebind 不在终端中运行或使用 --json 时需要 --yes；未作任何更改。",
+  "remote.rebind_preview": "当前绑定：{{.V0}}\n目标绑定：{{.V1}}",
+  "remote.rebind_confirm": "是否更改受信任的仓库？[y/N] ",
+  "remote.rebind_local": "本地（客户端 {{.V0}}，仓库 {{.V1}}）",
+  "remote.rebind_unbound": "未绑定",
+  "remote.rebind_ref_unavailable": "无法读取仓库分支。",
+  "remote.rebind_unchecked": "无法比较当前与目标仓库的 {{.V0}} 分支（本地绑定属于其他 checkout 或客户端、分支缺失、仓库不可访问或本地缺少提交对象）。请自行检查并同步；命令不会 fetch。",
+  "remote.rebind_missing_target": "目标仓库的 {{.V0}} 分支缺少当前仓库的提交。请在改绑前同步（目标为 origin 时请先推送）。确认后仍会改绑。",
+  "remote.rebind_missing_current": "当前仓库的 {{.V0}} 分支缺少目标仓库的提交。请在改绑前同步。确认后仍会改绑。",
+  "remote.rebind_project_unbound": "项目尚未绑定仓库。请先运行 kander init。",
+  "remote.rebind_invalid_remote": "--remote 需要一个不含凭据、查询参数或片段的 Git 远端 URL；绑定本地仓库请使用 --local。",
+  "remote.rebind_done": "项目 {{.V0}}（{{.V1}}）已绑定到新仓库。",
+  "remote.rebind_unchanged": "项目 {{.V0}}（{{.V1}}）已经绑定到该仓库，未作更改。",
+  "remote.rebind_registration_skipped": "未在本机登记 {{.V0}}，因为它的 origin 不是项目绑定的仓库。",
+  "remote.rebind_registration_preview": "项目 {{.V0}} 在本机登记的目录：{{.V1}}\n新目录：{{.V2}}",
+  "remote.rebind_registration_confirm": "是否登记新目录？[y/N] ",
+  "remote.rebind_registration_failed": "服务端已将项目 {{.V0}} 绑定到 {{.V1}}，但本机登记没有更新：{{.V2}}\n请重新运行同一命令完成登记。"
+}

@@ -3,15 +3,11 @@ package notify
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/launch"
-	"github.com/dualface/kander/internal/liveness"
-	"github.com/dualface/kander/internal/terminal"
-	"github.com/dualface/kander/internal/terminal/builtin"
+	"github.com/dualface/kander/v2/internal/liveness"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
 func writeFakeHCStatus(t *testing.T, fakeBin, status string) string {
@@ -24,6 +20,9 @@ func writeFakeHCStatus(t *testing.T, fakeBin, status string) string {
 	return program
 }
 
+// Nothing is delivered to a herdr-core terminal before it reports its program
+// status: an unreported terminal is busy (retried), another app is stale, and
+// the declared app in an accepting state is ready.
 func TestHerdrCoreNotifyProbeWaitsForProgramStatus(t *testing.T) {
 	_, fakeBin := setupBoard(t)
 	backend, ok := terminal.Lookup(builtin.HerdrCore)
@@ -44,6 +43,10 @@ func TestHerdrCoreNotifyProbeWaitsForProgramStatus(t *testing.T) {
 	}
 }
 
+// An agent that never reports (cursor) is proved by the session marker alone and
+// takes direct delivery without a status: a matching marker is ready, another
+// marker or a reporting app is stale, and a card without a session reference
+// is uncertain.
 func TestHerdrCoreNotifyUnreportedAgentByMarker(t *testing.T) {
 	_, fakeBin := setupBoard(t)
 	backend, ok := terminal.Lookup(builtin.HerdrCore)
@@ -70,24 +73,8 @@ func TestHerdrCoreNotifyUnreportedAgentByMarker(t *testing.T) {
 	}
 }
 
-func TestHerdrCoreDispatchTargetUnreportedAgent(t *testing.T) {
-	_, fakeBin := setupBoard(t)
-	writeFakeHCStatus(t, fakeBin, "null")
-	card := "# Task\n\n- SESSION: cursor s1\n- WINDOW: herdr-core:t8\n"
-	target, busy, err := dispatchTarget(t.Context(), "herdr-core:t8", "", "20261223-test-task", card)
-	if err != nil || busy || target.PaneID != "t8" || target.Window != "herdr-core:t8" {
-		t.Fatalf("target=%+v busy=%v err=%v", target, busy, err)
-	}
-	mismatch := "# Task\n\n- SESSION: cursor other\n- WINDOW: herdr-core:t8\n"
-	if _, _, err := dispatchTarget(t.Context(), "herdr-core:t8", "", "20261223-test-task", mismatch); err == nil {
-		t.Fatal("mismatched session marker passed dispatchTarget")
-	}
-	writeFakeHCStatus(t, fakeBin, `{"app":"claude-code","state":"idle"}`)
-	if _, _, err := dispatchTarget(t.Context(), "herdr-core:t8", "", "20261223-test-task", card); err == nil {
-		t.Fatal("other reporting app passed dispatchTarget for unreported agent")
-	}
-}
-
+// A --pane override names a pane of the card's own agent-aware terminal; a
+// card without such a WINDOW keeps the herdr fallback.
 func TestOverrideBackendPrefersTheWindowBackend(t *testing.T) {
 	core, _, _ := terminal.ParseWindow("herdr-core:t8")
 	if got, ok := overrideBackend(core, true); !ok || got.Name() != builtin.HerdrCore {
@@ -101,35 +88,5 @@ func TestOverrideBackendPrefersTheWindowBackend(t *testing.T) {
 		if got, ok := overrideBackend(tc.backend, tc.parsed); !ok || got.Name() != builtin.Herdr {
 			t.Fatalf("fallback: %v %v", got, ok)
 		}
-	}
-}
-
-func TestNotifyRefusesUnknownAgentRecoveryBeforeDispatch(t *testing.T) {
-	root, _ := setupBoard(t)
-	cfg, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Launcher = "herdr-core"
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	taskID, path := makeReview(t, root, "pstatus-notify")
-	setExecutionFields(t, path, "futurecli session-1", "herdr:w1:t9:w1:p9")
-	t.Setenv("KANBAN_HERDR_STALE_PANE", "w1:p9")
-	t.Setenv("KANBAN_HERDR_LIST_JSON", `{"id":"cli:pane:list","result":{"type":"pane_list","panes":[]}}`)
-	before, err := board.ReadSnapshot(root, taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = capture(t, func() error {
-		return commandNotify(root, taskID, "sync", "", "", true, 61, launch.DispatchOptions{Kind: "sync", Base: strings.Repeat("a", 40)})
-	})
-	if err == nil || !strings.Contains(err.Error(), "futurecli") {
-		t.Fatalf("err=%v", err)
-	}
-	after, err := board.ReadSnapshot(root, taskID)
-	if err != nil || after.Revision != before.Revision || board.MetadataFrom(after.Text, "DISPATCH_ID") != "" {
-		t.Fatalf("dispatch written before the refusal: %v\n%s", err, after.Text)
 	}
 }

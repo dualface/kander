@@ -1,0 +1,176 @@
+name: release-gate
+
+on:
+  push:
+    branches: ['release-gate/**']
+  workflow_dispatch:
+    inputs:
+      windows_extra_packages:
+        description: >-
+          Extra packages for the Windows services job, separated by spaces.
+          Only ./internal/<path> and ./cmd/<path> are accepted.
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: release-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Shard plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Read the shard plan
+        id: matrix
+        run: |
+          matrix=$(go run ./scripts/gateshards matrix)
+          echo "$matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  native:
+    name: Native ${{ matrix.platform }} (${{ matrix.shard }})
+    needs: plan
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    env:
+      GOMEMLIMIT: 2GiB
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Build kander
+        if: matrix.common
+        run: go build -o "${{ runner.temp }}/kander-check${{ runner.os == 'Windows' && '.exe' || '' }}" ./cmd/kander
+      - name: Static analysis
+        if: matrix.common
+        run: go vet ./...
+      - name: Import under the exclusive source lock
+        if: matrix.common
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+          TMP: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+          TEMP: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+        run: bash scripts/go-test-json.sh "$RUNNER_TEMP/test-json/import.json" -p 1 -count=1 -timeout 5m ./internal/fs ./internal/server -run '^(TestWindowsReadingLockedFilesPreservesEmptyAndNonemptySemantics|TestImport.*|TestOfflineMaintenance.*|TestMaintainCommand.*|TestIssueResult.*)$'
+      - name: Concurrent lock and launcher regressions
+        if: ${{ !cancelled() && matrix.common }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+          TMP: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+          TEMP: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+        run: bash scripts/go-test-json.sh "$RUNNER_TEMP/test-json/concurrent-locks.json" -p 1 -count=20 -timeout 10m ./internal/fs ./internal/board ./cmd/kander ./internal/launch -run '^(TestOpenLockFile.*|TestSortedBatchLocksAndConcurrentIndexAppend|TestBoardRootOverrideAfterCWDDeletion|TestLuvusLauncherStart|TestLateExecOfANativeWrapperIsNeverAMismatch|TestACardWriteBeforeTheExecRecordsNothing|TestForegroundIdentityWaitsForTheTaskFileRead|TestARemovedTaskFileCountsAsRead)$'
+      - name: List the packages of the platform
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.platform }}" = ubuntu ]; then
+            go list ./... > "$RUNNER_TEMP/universe.txt"
+          else
+            bash scripts/platform-test-packages.sh > "$RUNNER_TEMP/universe.txt"
+            go list ./internal/board ./internal/remote >> "$RUNNER_TEMP/universe.txt"
+          fi
+          cat "$RUNNER_TEMP/universe.txt"
+      - name: Shard tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+          TMP: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+          TEMP: ${{ runner.os == 'macOS' && '/private/tmp' || runner.temp }}
+        run: go run ./scripts/gateshards run -platform "${{ matrix.platform }}" -shard "${{ matrix.shard }}" -universe "$RUNNER_TEMP/universe.txt" -json-dir "$RUNNER_TEMP/test-json"
+      - name: Extra Windows packages
+        if: ${{ !cancelled() && matrix.platform == 'windows' && matrix.common && inputs.windows_extra_packages != '' }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          WINDOWS_EXTRA_PACKAGES: ${{ inputs.windows_extra_packages }}
+        run: |
+          read -r -a packages <<<"$WINDOWS_EXTRA_PACKAGES"
+          for package in "${packages[@]}"; do
+            if ! [[ $package =~ ^\./(internal|cmd)(/[A-Za-z0-9_-]+)+$ ]]; then
+              echo "windows_extra_packages: refused package path: $package" >&2
+              exit 1
+            fi
+          done
+          if [ "${#packages[@]}" -eq 0 ]; then exit 0; fi
+          bash scripts/go-test-json.sh "$RUNNER_TEMP/test-json/extra.json" -p 1 -count=1 -timeout 30m -skip '^TestModelCompositeStates$' "${packages[@]}"
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-json-native-${{ matrix.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-json/
+          if-no-files-found: warn
+          retention-days: 30
+
+  race:
+    name: race (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.shard == 'server' && 45 || 30 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: server
+            packages: ./internal/server
+          - shard: launch-review
+            packages: ./internal/issue ./internal/liveness ./internal/review ./internal/launch
+          - shard: remote-worker-tui
+            packages: ./internal/tui ./internal/worker ./internal/remote
+    env:
+      GOMEMLIMIT: 2GiB
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Distributed and lifecycle race tests
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          PACKAGE_TIMEOUT: ${{ matrix.shard == 'server' && '35m' || '20m' }}
+        run: |
+          # shellcheck disable=SC2086
+          bash scripts/go-test-json.sh "$RUNNER_TEMP/test-json/race.json" -race -p 1 -count=1 -timeout "$PACKAGE_TIMEOUT" $PACKAGES
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-json-race-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-json/
+          if-no-files-found: warn
+          retention-days: 30
+
+  dsh:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Plugin tests
+        working-directory: integrations/kander-dsh
+        run: node --test "test/*.test.mjs"

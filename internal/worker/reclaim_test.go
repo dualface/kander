@@ -1,0 +1,425 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
+)
+
+type reclaimFixture struct {
+	*harness
+	project *client.Project
+	session *remote.Session
+	repo    string
+}
+
+func newReclaimFixture(t *testing.T) *reclaimFixture {
+	t.Helper()
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
+	f := &reclaimFixture{harness: newHarness(t), repo: t.TempDir()}
+	f.project = f.harness.project("host-a")
+	var err error
+	f.repo, err = filepath.EvalSymlinks(f.repo)
+	testassert.NoErr(t, err)
+	f.git("init", "-q")
+	f.git("commit", "-q", "--allow-empty", "-m", "Base")
+	f.write(filepath.Join(f.repo, config.OverlayFilename), `{"server":{"url":"`+f.http.URL+`"},"project":{"name":"demo"}}`)
+	f.write(filepath.Join(f.repo, ".git", "info", "exclude"), config.OverlayFilename+"\n/worktrees/\n")
+	testassert.NoErr(t, testassert.ErrOf(remote.ClientID(f.home)))
+	reg := remote.ProjectRegistration{ServerURL: f.http.URL, Project: "demo", Root: f.repo, RegisteredAt: time.Now()}
+	testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error { r.Projects = append(r.Projects, reg); return nil }))
+	f.session, _, err = remote.OpenRegistered(t.Context(), f.home, reg)
+	testassert.NoErr(t, err)
+	return f
+}
+
+func (f *reclaimFixture) git(args ...string) string {
+	f.t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", f.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+	testassert.NoErr(f.t, err, "git %v: %v\n%s", args, err, out)
+	return strings.TrimSpace(string(out))
+}
+
+func (f *reclaimFixture) write(path, text string) {
+	f.t.Helper()
+	testassert.NoErr(f.t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testassert.NoErr(f.t, os.WriteFile(path, []byte(text), 0o600))
+}
+
+func (f *reclaimFixture) card(slug string, terminal bool) (string, string) {
+	f.t.Helper()
+	ctx := f.t.Context()
+	task, err := f.project.NewTask(ctx, "", api.NewTask{Type: "chore", Slug: slug, Title: slug, Language: "en"})
+	testassert.NoErr(f.t, err)
+	if terminal {
+		testassert.NoErr(f.t, testassert.ErrOf(f.project.Move(ctx, "", task.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "fixture", Decision: "fixture"}, nil)))
+	}
+	path := filepath.Join(f.repo, "worktrees", task.TaskID, "g1")
+	branch := api.ExecutionBranch(f.session.Info.ID, task.TaskID, 1)
+	f.git("worktree", "add", "-q", "-b", branch, path, "HEAD")
+	root, err := f.session.LocalDataRoot()
+	testassert.NoErr(f.t, err)
+	record, err := json.Marshal(remote.ExecutionWorktree{Path: path, Branch: branch, Base: f.git("rev-parse", "HEAD"), ExecutionID: "x-" + slug, Generation: 1, Phase: "ready"})
+	testassert.NoErr(f.t, err)
+	f.write(filepath.Join(root, "worktree-intents", task.TaskID, "g1.json"), string(record))
+	return task.TaskID, path
+}
+
+type reclaimClock struct {
+	next  chan time.Time
+	waits chan time.Duration
+}
+
+func newReclaimClock(o *Options) *reclaimClock {
+	c := &reclaimClock{next: make(chan time.Time), waits: make(chan time.Duration, 16)}
+	o.ReclaimWorktrees = true
+	o.ReclaimInterval = 10*time.Minute + time.Nanosecond
+	o.After = func(d time.Duration) <-chan time.Time {
+		if d <= 5*time.Minute {
+			return time.After(d)
+		}
+		c.waits <- d
+		return c.next
+	}
+	return c
+}
+
+func (c *reclaimClock) round(t *testing.T) time.Duration {
+	t.Helper()
+	select {
+	case d := <-c.waits:
+		return d
+	case <-time.After(waitCap):
+		t.Fatal("the reclaim round did not end")
+		return 0
+	}
+}
+
+func (c *reclaimClock) run(t *testing.T) time.Duration {
+	t.Helper()
+	c.next <- time.Now()
+	return c.round(t)
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func TestReclaimLoopRemovesWorktreesOfTerminalCards(t *testing.T) {
+	const roundElapsed = 30 * time.Second
+	for _, managed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unmanaged", true: "managed"}[managed], func(t *testing.T) {
+			f := newReclaimFixture(t)
+			_, done := f.card("first-card", true)
+			_, working := f.card("open-card", false)
+			o := f.workerOptions()
+			o.Managed = managed
+			clock := newReclaimClock(&o)
+			var resolved, firstRound sync.Once
+			ready := make(chan struct{})
+			o.ResolveEnvironment = func(context.Context, []string) (Resolution, error) {
+				resolved.Do(func() { close(ready) })
+				return Resolution{Env: os.Environ(), Source: "fixture"}, nil
+			}
+			o.reclaimTask = func(s *remote.Session, ctx context.Context, task string, opts remote.TaskWorktreeOptions) remote.TaskWorktreeReport {
+				select {
+				case <-ready:
+				default:
+					t.Error("the round ran before the environment was resolved")
+				}
+				testassert.CheckFalse(t, opts.Checkout != "" || opts.Probe != nil || opts.Mainline != config.MainlineBranch(config.DefaultConfig()), "options: %+v", opts)
+				testassert.CheckTrue(t, testassert.OkOf(ctx.Deadline()), "one card has no budget")
+				firstRound.Do(func() { f.advance(roundElapsed) })
+				return s.ReclaimTaskWorktrees(ctx, task, opts)
+			}
+			stop := serveWorker(t, o)
+			defer stop()
+			testassert.Eq(t, clock.round(t), o.ReclaimInterval-roundElapsed)
+			if exists(done) || !exists(working) {
+				t.Fatalf("first round: done %v working %v", exists(done), exists(working))
+			}
+			_, later := f.card("later-card", true)
+			testassert.Eq(t, clock.run(t), o.ReclaimInterval)
+			if exists(later) || !exists(working) {
+				t.Fatalf("second round: later %v working %v", exists(later), exists(working))
+			}
+		})
+	}
+}
+
+func TestWorkerReclaimsOnlyWhenAsked(t *testing.T) {
+	f := newReclaimFixture(t)
+	_, path := f.card("kept-card", true)
+	o := f.workerOptions()
+	o.reclaimTask = func(*remote.Session, context.Context, string, remote.TaskWorktreeOptions) remote.TaskWorktreeReport {
+		t.Error("reclaim ran")
+		return remote.TaskWorktreeReport{}
+	}
+	o.Now, o.IdleExit = time.Now, 30*time.Millisecond
+	o.Tick = 10 * time.Millisecond
+	if err := Serve(t.Context(), o); err != nil || !exists(path) {
+		t.Fatalf("Serve: %v %v", err, exists(path))
+	}
+}
+
+func TestReclaimLoopDoesNotHoldTheWorker(t *testing.T) {
+	f := newReclaimFixture(t)
+	f.card("blocked-card", true)
+	o := f.workerOptions()
+	newReclaimClock(&o)
+	entered, left := make(chan struct{}), make(chan struct{})
+	o.reclaimTask = func(_ *remote.Session, ctx context.Context, _ string, _ remote.TaskWorktreeOptions) remote.TaskWorktreeReport {
+		close(entered)
+		<-ctx.Done()
+		close(left)
+		return remote.TaskWorktreeReport{}
+	}
+	o.Now, o.IdleExit = time.Now, 200*time.Millisecond
+	o.Tick = 10 * time.Millisecond
+	done := make(chan error, 1)
+	go func() { done <- Serve(t.Context(), o) }()
+	for _, wait := range []<-chan struct{}{entered, left} {
+		select {
+		case <-wait:
+		case <-time.After(waitCap):
+			t.Fatal("the round did not start and stop with an idle worker")
+		}
+	}
+	select {
+	case err := <-done:
+		testassert.NoErr(t, err)
+	case <-time.After(waitCap):
+		t.Fatal("Serve did not return")
+	}
+}
+
+type recordedLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (r *recordedLog) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lines = append(r.lines, string(p))
+	return len(p), nil
+}
+
+func (r *recordedLog) take() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lines := r.lines
+	r.lines = nil
+	return lines
+}
+
+func matching(lines []string, parts ...string) int {
+	count := 0
+	for _, line := range lines {
+		if !slices.ContainsFunc(parts, func(p string) bool { return !strings.Contains(line, p) }) {
+			count++
+		}
+	}
+	return count
+}
+
+func TestReclaimLoopLogs(t *testing.T) {
+	f := newReclaimFixture(t)
+	task, _ := f.card("logged-card", true)
+	o := f.workerOptions()
+	log := &recordedLog{}
+	o.Logger = slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	o.ReclaimWorktrees = true
+	o.reclaimTask = func(*remote.Session, context.Context, string, remote.TaskWorktreeOptions) remote.TaskWorktreeReport {
+		return remote.TaskWorktreeReport{
+			Removed: []remote.ReclaimedWorktree{{ID: task + "/g1", Path: "/gone"}},
+			Kept: []remote.GCEntry{{ID: task + "/g2", Reason: "uncommitted"}, {ID: task + "/g3", Reason: "running", Wait: remote.WorktreeWaitExecutor},
+				{ID: task + "/g4", Reason: "unconfirmed", Wait: remote.WorktreeWaitUnconfirmed}},
+			Errors: []string{"boom"},
+		}
+	}
+	w := newLoop(o)
+	round := func() []string {
+		w.reclaimRound(t.Context())
+		return log.take()
+	}
+	check := func(lines []string, warnings int) {
+		t.Helper()
+		testassert.False(t, matching(lines, "level=INFO", "task="+task, "worktree="+task+"/g1", "path=/gone") != 1 || matching(lines, "level=DEBUG", "reason=running") != 1 || matching(lines, "level=WARN", "reason=uncommitted") != warnings || matching(lines, "level=WARN", "reason=unconfirmed") != warnings || matching(lines, "level=WARN", "error=boom") != warnings, "lines (want %d warnings):\n%s", warnings, strings.Join(lines, ""))
+	}
+	check(round(), 1)
+	f.advance(reclaimWarnInterval - time.Second)
+	check(round(), 0)
+	f.advance(time.Second)
+	check(round(), 1)
+}
+
+func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
+	f := newReclaimFixture(t)
+	first, _ := f.card("a-card", true)
+	second, _ := f.card("b-card", true)
+	testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+		r.Projects = append(r.Projects, remote.ProjectRegistration{ServerURL: f.http.URL, Project: "gone", Root: filepath.Join(f.repo, "gone"), RegisteredAt: time.Now()})
+		return nil
+	}))
+	o := f.workerOptions()
+	log := &recordedLog{}
+	o.Logger = slog.New(slog.NewTextHandler(log, nil))
+	var served []string
+	spend := time.Duration(0)
+	o.reclaimTask = func(_ *remote.Session, _ context.Context, task string, _ remote.TaskWorktreeOptions) remote.TaskWorktreeReport {
+		served = append(served, task)
+		f.advance(spend)
+		return remote.TaskWorktreeReport{}
+	}
+	w := newLoop(o)
+	spend = reclaimRoundBudget - remote.TaskWorktreeTimeout + time.Second
+	for range 3 {
+		w.reclaimRound(t.Context())
+	}
+	want := []string{first, second, first}
+	testassert.True(t, slices.Equal(served, want), "served %v, want %v", served, want)
+	if lines := log.take(); matching(lines, "level=WARN", "project=gone") != 1 {
+		t.Fatalf("lines:\n%s", strings.Join(lines, ""))
+	}
+}
+
+func (f *reclaimFixture) addHanging(n int) (func(context.Context, string, remote.ProjectRegistration) (*remote.Session, *config.Config, error), *atomic.Int32) {
+	f.t.Helper()
+	testassert.NoErr(f.t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+		for i := range n {
+			r.Projects = append(r.Projects, remote.ProjectRegistration{ServerURL: f.http.URL, Project: fmt.Sprintf("hung-%d", i), Root: f.repo, RegisteredAt: time.Now()})
+		}
+		return nil
+	}))
+	release := make(chan struct{})
+	f.t.Cleanup(func() { close(release) })
+	opens := &atomic.Int32{}
+	return func(ctx context.Context, home string, reg remote.ProjectRegistration) (*remote.Session, *config.Config, error) {
+		if strings.HasPrefix(reg.Project, "hung-") {
+			opens.Add(1)
+			<-release
+			return nil, nil, errors.New("released")
+		}
+		return remote.OpenRegistered(ctx, home, reg)
+	}, opens
+}
+
+func TestReclaimRoundServesOtherProjectsWhileOpensHang(t *testing.T) {
+	f := newReclaimFixture(t)
+	_, path := f.card("served-card", true)
+	o := f.workerOptions()
+	log := &recordedLog{}
+	o.Logger = slog.New(slog.NewTextHandler(log, nil))
+	var opens *atomic.Int32
+	o.openProject, opens = f.addHanging(9)
+	o.reclaimOpenTimeout = 2 * time.Second
+	w := newLoop(o)
+	w.reclaimRound(t.Context())
+	testassert.False(t, exists(path), "the card of the healthy project was not served")
+	w.reclaimRound(t.Context())
+	testassert.Eq(t, opens.Load(), 9)
+	if lines := log.take(); matching(lines, "level=WARN", "project=hung-0") != 1 {
+		t.Fatalf("lines:\n%s", strings.Join(lines, ""))
+	}
+}
+
+func TestReclaimRoundOpensAReplacedRegistration(t *testing.T) {
+	f := newReclaimFixture(t)
+	_, path := f.card("moved-card", true)
+	o := f.workerOptions()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	o.openProject = func(ctx context.Context, home string, reg remote.ProjectRegistration) (*remote.Session, *config.Config, error) {
+		if reg.Root != f.repo {
+			<-release
+			return nil, nil, errors.New("released")
+		}
+		return remote.OpenRegistered(ctx, home, reg)
+	}
+	o.reclaimOpenTimeout = 2 * time.Second
+	register := func(root string) {
+		testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error { r.Projects[0].Root = root; return nil }))
+	}
+	w := newLoop(o)
+	register(filepath.Join(f.repo, "old"))
+	w.reclaimRound(t.Context())
+	register(f.repo)
+	w.reclaimRound(t.Context())
+	testassert.False(t, exists(path), "the replaced registration was not served")
+}
+
+func TestReclaimStopDoesNotWaitForAHungOpen(t *testing.T) {
+	f := newReclaimFixture(t)
+	o := f.workerOptions()
+	var opens *atomic.Int32
+	o.openProject, opens = f.addHanging(1)
+	o.ReclaimWorktrees, o.reclaimOpenTimeout = true, time.Hour
+	w := newLoop(o)
+	w.startReclaim(t.Context())
+	waitFor(t, "the open", func() bool { return opens.Load() == 1 })
+	stopped := make(chan struct{})
+	go func() {
+		w.stopReclaim()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(waitCap):
+		t.Fatal("the stop waited for the open")
+	}
+}
+
+func TestReclaimLoopStopsForAHandoverAndComesBack(t *testing.T) {
+	f := newReclaimFixture(t)
+	f.card("handed-card", true)
+	r := newRigOn(t, f.harness)
+	r.claimed("renewed-card")
+	var running atomic.Bool
+	var entered atomic.Int32
+	o := r.options()
+	o.ReclaimWorktrees = true
+	o.reclaimTask = func(_ *remote.Session, ctx context.Context, _ string, _ remote.TaskWorktreeOptions) remote.TaskWorktreeReport {
+		running.Store(true)
+		defer running.Store(false)
+		entered.Add(1)
+		<-ctx.Done()
+		return remote.TaskWorktreeReport{}
+	}
+	var runningAtSpawn atomic.Bool
+	o.Spawn = func(string, string) (Successor, error) {
+		runningAtSpawn.Store(running.Load())
+		r.spawns.Add(1)
+		return nil, errors.New("exec format error")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, o) }()
+	waitFor(t, "the first round", func() bool { return entered.Load() == 1 })
+	r.expectRenewal()
+	r.writeExecutable("v2")
+	waitFor(t, "the start attempt", func() bool { return r.spawns.Load() == 1 })
+	waitFor(t, "the loop after the failed handover", func() bool { return entered.Load() == 2 })
+	testassert.False(t, runningAtSpawn.Load(), "the round ran while the successor was started")
+	finish(t, done, cancel)
+	testassert.False(t, running.Load(), "the round survived the worker")
+}

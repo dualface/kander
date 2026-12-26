@@ -1,13 +1,13 @@
 package board
 
-import "fmt"
+import "strings"
 
-// ReadReviewInput reads the frozen input even after a crash before finalization.
-func ReadReviewInput(root, id, name string) (data []byte, err error) {
-	if !ValidReviewID(id) || name != "task-context.md" && name != "review-context.md" {
+func (r *ReadTx) ReadReviewInputFull(id, name string) (data []byte, err error) {
+	frozen := name == "task-context.md" || name == "review-context.md"
+	if !ValidReviewID(id) || !frozen && !safeInputName(name) {
 		return nil, reviewError("review input name")
 	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err = r.runBoardReadTx(func(tx *Transaction) error {
 		var run ReviewRun
 		ok, e := readReviewJSON(tx, reviewRunName(id), &run)
 		if e != nil {
@@ -16,9 +16,35 @@ func ReadReviewInput(root, id, name string) (data []byte, err error) {
 		if !ok {
 			return reviewError("missing run")
 		}
+		if !frozen {
+			compacted, e := tx.compactionLookupTx(run)
+			if e != nil {
+				return e
+			}
+			exists, e := tx.hasGroupFile(reviewControlGroup, "runs/"+id+"/inputs/"+name)
+			if e != nil {
+				return e
+			}
+			if exists {
+				return reviewError("review input name")
+			}
+			if compacted(compactedInputs, name) {
+				return compactedError(id, name)
+			}
+			return reviewError("review input name")
+		}
 		data, ok, e = tx.ReadGroup(reviewControlGroup, "runs/"+id+"/inputs/"+name)
 		if e != nil {
 			return e
+		}
+		if !ok {
+			compacted, e := tx.compactionLookupTx(run)
+			if e != nil {
+				return e
+			}
+			if compacted(compactedInputs, name) {
+				return compactedError(id, name)
+			}
 		}
 		if !ok || ReviewDigest(data) != run.InputHashes[name] {
 			return reviewError("frozen input mismatch")
@@ -28,14 +54,12 @@ func ReadReviewInput(root, id, name string) (data []byte, err error) {
 	return
 }
 
-// ReviewIncrementalContext accepts unresolved semantic findings. Execution and
-// archive integrity are required; semantic PASS is deliberately not a precondition.
-func ReviewIncrementalContext(root, id string) (data []byte, err error) {
-	run, err := ReadReviewRun(root, id)
+func (r *ReadTx) ReviewIncrementalContext(id string) (data []byte, err error) {
+	run, err := r.ReadReviewRun(id)
 	if err != nil {
 		return nil, err
 	}
-	err = WithTransaction(root, reviewScope(run.TaskIDs, true), func(tx *Transaction) error { var e error; data, e = incrementalReviewContext(tx, run); return e })
+	err = r.runBoardReadTx(func(tx *Transaction) error { var e error; data, e = incrementalReviewContext(tx, run); return e })
 	return
 }
 func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err error) {
@@ -69,7 +93,11 @@ func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err 
 		if e != nil {
 			return e
 		}
-		// A published disposition is optional; when present, its copies must agree.
+		findings, e := runFindings(tx, run)
+		if e != nil {
+			return e
+		}
+
 		var published ReviewBatchView
 		exists, e := readReviewJSON(tx, "dispositions/"+b.BatchID+".json", &published)
 		if e != nil {
@@ -90,8 +118,12 @@ func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err 
 				}
 			}
 		}
-		data = []byte(fmt.Sprintf("PREVIOUS_RUN_ID: %s\nPrior report (verbatim):\n%s\nAuthor records (verbatim JSON):\n%s\nCurrent batch disposition (tool generated):\n%s", run.RunID, report, reviewJSON(ledger), reviewJSON(view)))
+		data = renderIncrementalContext(run, report, findings, ledger.Records, view)
 		return nil
 	}()
 	return
+}
+
+func safeInputName(name string) bool {
+	return name != "" && len(name) <= 255 && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, "/\\:\x00") && strings.TrimRight(name, " .") == name
 }

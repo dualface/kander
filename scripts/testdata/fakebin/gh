@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -euo pipefail
+state="$FAKE_STATE"
+printf '%s\n' "$*" >>"$FAKE_LOG"
+call="$1 ${2-}"
+if [ "${FAKE_GH_FAIL-}" = "$call" ]; then exit 1; fi
+
+option() {
+	local want="$1"
+	shift
+	while [ $# -gt 0 ]; do
+		if [ "$1" = "$want" ]; then
+			printf '%s' "$2"
+			return
+		fi
+		shift
+	done
+}
+
+release=
+if [ -f "$state/release" ]; then release="$(cat "$state/release")"; fi
+
+case "$call" in
+"auth status") ;;
+"run list")
+	commit="$(option --commit "$@")"
+	case "$(option --workflow "$@")" in
+	release-gate.yml)
+		if [ -n "${FAKE_GATE_RUNS-}" ]; then printf '%s\n' "$FAKE_GATE_RUNS" | sed "s/@HEAD@/$commit/g"; fi
+		;;
+	release.yml)
+		if [ -f "$state/build" ]; then sed "s/@HEAD@/$commit/g; s/@TAG@/$(option --branch "$@")/g" "$state/build"; fi
+		;;
+	*) exit 1 ;;
+	esac
+	;;
+"run download")
+	cp "$state/artifact/"* "$(option --dir "$@")/"
+	;;
+"api --paginate")
+	case "$3" in
+	*/releases\?per_page=100)
+		if [ "$release" = published ] && [ -s "$state/unreadable" ]; then
+			sed -i.bak 1d "$state/unreadable"
+			exit 1
+		fi
+		case "$release" in
+		draft) printf '900\ttrue\n' ;;
+		published) printf '900\tfalse\n' ;;
+		esac
+		;;
+	*/releases/900/assets\?per_page=100) ls "$state/assets" ;;
+	*) exit 1 ;;
+	esac
+	;;
+"api --method")
+	[ "$3" = DELETE ] || exit 1
+	rm "$state/assets/${4##*/}"
+	;;
+"api repos/dualface/kander/actions/runs/500/artifacts")
+	cat "$state/expired"
+	;;
+"release create")
+	[ -z "$release" ] || exit 1
+	printf 'draft\n' >"$state/release"
+	;;
+"release upload")
+	[ -n "$release" ] || exit 1
+	shift 5
+	count=0
+	for file in "$@"; do
+		if [ -n "${FAKE_UPLOAD_LIMIT-}" ] && [ "$count" -ge "$FAKE_UPLOAD_LIMIT" ]; then exit 1; fi
+		[ ! -e "$state/assets/$file" ] || exit 1
+		cp "$file" "$state/assets/$file"
+		count=$((count + 1))
+	done
+	if [ -n "${FAKE_CORRUPT_UPLOAD-}" ]; then printf 'x' >>"$state/assets/$FAKE_CORRUPT_UPLOAD"; fi
+	;;
+"release download")
+	[ -n "$release" ] || exit 1
+	dir="$(option --dir "$@")"
+	patterns=
+	while [ $# -gt 0 ]; do
+		if [ "$1" = --pattern ]; then
+			patterns=1
+			cp "$state/assets/$2" "$dir/$2"
+		fi
+		shift
+	done
+	if [ -z "$patterns" ]; then cp "$state/assets/"* "$dir/"; fi
+	;;
+"release edit")
+	[ "$release" = draft ] || exit 1
+	printf 'published\n' >"$state/release"
+	if [ -n "${FAKE_LOST_PUBLISH-}" ]; then exit 1; fi
+	;;
+"release view")
+	[ -n "$release" ] || exit 1
+	case "$(option --json "$@")" in
+	isDraft) if [ "$release" = draft ]; then printf 'true\n'; else printf 'false\n'; fi ;;
+	isDraft,assets) if [ "$release" = published ]; then printf '0\n'; fi ;;
+	*) exit 1 ;;
+	esac
+	;;
+*) exit 1 ;;
+esac

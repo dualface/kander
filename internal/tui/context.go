@@ -1,6 +1,6 @@
 package tui
 
-import "github.com/dualface/kander/internal/config"
+import "github.com/dualface/kander/v2/internal/config"
 
 func t(id string, args ...any) string {
 	return config.Text(id, args...)
@@ -120,13 +120,14 @@ func tuiPageContext() pageContext {
 			"all":    t("tui.issues_state_all"),
 		},
 		StateLabels: map[string]string{
-			"backlog":  t("tui.backlog"),
-			"todo":     t("tui.todo"),
-			"working":  t("tui.working"),
-			"review":   t("tui.review"),
-			"done":     t("tui.done"),
-			"archived": t("tui.archived"),
-			"trash":    t("tui.trash"),
+			"backlog":    t("tui.backlog"),
+			"todo":       t("tui.todo"),
+			"working":    t("tui.working"),
+			"handed_off": t("tui.handed_off"),
+			"review":     t("tui.review"),
+			"done":       t("tui.done"),
+			"archived":   t("tui.archived"),
+			"trash":      t("tui.trash"),
 		},
 		SizeLabels: map[string]string{
 			"small": t("tui.small"),

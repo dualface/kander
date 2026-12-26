@@ -1,0 +1,6 @@
+{
+  "types": ["bug", "chore", "feature", "research"],
+  "difficulties": ["routine", "standard", "hard", "frontier"],
+  "risks": ["low", "medium", "high", "critical"],
+  "scales": ["S", "M", "L"]
+}

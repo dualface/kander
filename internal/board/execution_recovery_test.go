@@ -1,0 +1,578 @@
+package board
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
+)
+
+func writeLegacyAttempt(root string, s Snapshot, id, status string, finished uint64) error {
+	cycle, owner, session := planCycle(s), MetadataFrom(s.Text, FieldOwner), MetadataFrom(s.Text, FieldSession)
+	type attempt struct {
+		ID               string `json:"id"`
+		TaskID           string `json:"task_id"`
+		PreviousID       string `json:"previous_id,omitempty"`
+		Cycle            string `json:"cycle"`
+		Owner            string `json:"owner"`
+		Session          string `json:"session"`
+		Revision         uint64 `json:"revision"`
+		Status           string `json:"status"`
+		FinishedRevision uint64 `json:"finished_revision,omitempty"`
+	}
+	dir := control(root, "groups", taskStartGroup, s.Entry.TaskID)
+	pending := attempt{ID: id, TaskID: s.Entry.TaskID, Cycle: cycle, Owner: owner, Session: session, Revision: s.Revision, Status: "pending"}
+	result := pending
+	result.Status, result.FinishedRevision = status, finished
+	files := []struct {
+		path  string
+		value attempt
+	}{{filepath.Join(dir, id, "pending.json"), pending}, {filepath.Join(dir, "current.json"), result}}
+	if status != "pending" {
+		files = append(files, struct {
+			path  string
+			value attempt
+		}{filepath.Join(dir, id, "result.json"), result})
+	}
+	for _, file := range files {
+		if err := boardWriteFile(file.path, []byte(reviewJSON(file.value)), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func legacyAttempt(t *testing.T, root string, s Snapshot, id, status string, finished uint64) {
+	t.Helper()
+	testassert.NoErr(t, writeLegacyAttempt(root, s, id, status, finished))
+}
+
+func writeLegacyTakeover(root string, s Snapshot, owner, session, window string) error {
+	text, err := setMetadata(s.Text, FieldOwner, owner)
+	if err == nil {
+		text, err = setMetadata(text, FieldSession, session)
+	}
+	if err == nil {
+		text, err = setMetadata(text, FieldWindow, window)
+	}
+	if err != nil {
+		return err
+	}
+	return WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}}, func(tx *Transaction) error {
+		return tx.Put(s.Entry.TaskID, "spec.md", text)
+	})
+}
+
+func legacyStartedCard(t *testing.T, root, slug string) Snapshot {
+	t.Helper()
+	s := coordinatorTodo(t, root, slug)
+	text, err := moveMetadata(s.Text, "todo", "working", MoveOptions{Owner: "codex"})
+	if err == nil {
+		text, err = setMetadata(text, FieldSession, "codex old")
+	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}, ExclusiveBoard: true}, func(tx *Transaction) error {
+		if e := tx.Put(s.Entry.TaskID, "spec.md", text); e != nil {
+			return e
+		}
+		return tx.Relocate(s.Entry.TaskID, "working")
+	}))
+
+	return transactionSnapshot(t, root, s.Entry.TaskID)
+}
+
+func TestLegacyCardReadsThroughASynthesizedChain(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	s := legacyStartedCard(t, root, "legacy-running")
+	id := s.Entry.TaskID
+	legacyAttempt(t, root, s, "old-attempt", "succeeded", s.Revision)
+	before := boardReadPath(t, filepath.Join(root, s.Entry.Document))
+	l := ledgerOf(t, root, id)
+	testassert.False(t, l.synthesized == 0 || l.synthesized != len(l.chain) || l.current.Status != ExecutionRunning || l.current.Kind != ExecutionStart || l.current.Session != "codex old", "view %+v %+v", l, l.current)
+
+	testassert.Eq(t, boardReadPath(t, filepath.Join(root, s.Entry.Document)), before, "reading a legacy card changed its bytes")
+
+	requireNotExist(t, filepath.Join(control(root, "groups", taskStartGroup, id), "transitions"), "the synthesized chain was written back")
+}
+
+func TestLegacyManualClaimReadsAsSelfClaimed(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	s := coordinatorTodo(t, root, "legacy-claim")
+	text, err := moveMetadata(s.Text, "todo", "working", MoveOptions{Owner: "codex"})
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}, ExclusiveBoard: true}, func(tx *Transaction) error {
+		if e := tx.Put(s.Entry.TaskID, "spec.md", text); e != nil {
+			return e
+		}
+		return tx.Relocate(s.Entry.TaskID, "working")
+	}))
+
+	cur := ledgerOf(t, root, s.Entry.TaskID).current
+	testassert.False(t, cur == nil || !cur.SelfClaimed() || cur.Status != ExecutionRunning, "record %+v", cur)
+}
+
+func TestFirstWriteStoresASynthesizedRecord(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	s := legacyStartedCard(t, root, "legacy-first-write")
+	id := s.Entry.TaskID
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, s.Entry, "foreground", "")))
+
+	l := ledgerOf(t, root, id)
+	testassert.False(t, l.current == nil || l.current.Window != "foreground" || l.chain[len(l.chain)-1].Kind != TransitionWindowUpdate || l.chain[len(l.chain)-1].Seq != uint64(l.synthesized)+1, "view %+v %v", l.current, chainKinds(l))
+	testassert.NoErr(t, l.assertCard(transactionSnapshot(t, root, id)))
+}
+
+func TestLegacyPendingAcceptsATakeover(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	s := legacyStartedCard(t, root, "legacy-pending")
+	id := s.Entry.TaskID
+	legacyAttempt(t, root, s, "stuck-attempt", "pending", 0)
+	s = transactionSnapshot(t, root, id)
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
+	testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
+
+	l := ledgerOf(t, root, id)
+	testassert.False(t, l.synthesized == 0 || len(l.chain) != l.synthesized+2 || l.chain[l.synthesized].Kind != TransitionHandoff, "chain %v at %d", chainKinds(l), l.synthesized)
+}
+
+func writeOldReclaim(root string, s Snapshot, owner string) error {
+	text, err := setMetadata(s.Text, FieldOwner, owner)
+	if err != nil {
+		return err
+	}
+	text, err = setMetadata(text, FieldStartedAt, nowStamp())
+	if err != nil {
+		return err
+	}
+	text, err = NewClaimMetadata(text)
+	if err != nil {
+		return err
+	}
+	return WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}, ExclusiveBoard: true}, func(tx *Transaction) error {
+		if e := tx.Put(s.Entry.TaskID, "spec.md", text); e != nil {
+			return e
+		}
+		return tx.Relocate(s.Entry.TaskID, "working")
+	})
+}
+
+func legacyReviewCard(t *testing.T, root, slug string) Snapshot {
+	t.Helper()
+	id := legacyRunningCard(t, root, slug).Entry.TaskID
+	relocateCards(t, root, "review", id)
+	return transactionSnapshot(t, root, id)
+}
+
+func oldReclaim(t *testing.T, root string, s Snapshot, owner string) Snapshot {
+	t.Helper()
+	testassert.NoErr(t, writeOldReclaim(root, s, owner))
+
+	return transactionSnapshot(t, root, s.Entry.TaskID)
+}
+
+var oldReclaimOwners = map[string]string{"owner changes": "claude", "owner stays": "codex"}
+
+func forOldReclaimOwners(t *testing.T, run func(t *testing.T, owner string)) {
+	for name, owner := range oldReclaimOwners {
+		t.Run(name, func(t *testing.T) { run(t, owner) })
+	}
+}
+
+func TestOldReclaimFixtureHasTheShapeOfTheOldBinary(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	before := legacyReviewCard(t, root, "old-shape")
+	after := oldReclaim(t, root, before, "claude")
+	testassert.False(t, after.Entry.State != "working" || MetadataFrom(after.Text, FieldOwner) != "claude" || MetadataFrom(after.Text, FieldStartedAt) == "", "card %s\n%s", after.Entry.State, after.Text)
+	testassert.False(t, MetadataFrom(after.Text, FieldSession) != MetadataFrom(before.Text, FieldSession) || MetadataFrom(after.Text, FieldWindow) != MetadataFrom(before.Text, FieldWindow), "the reclaim changed SESSION or WINDOW")
+	testassert.Eq(t, claimLines(after.Text), claimLines(before.Text)+1, "claim lines")
+	testassert.NotContains(t, modelSection(after.Text, "LIFECYCLE_DECISION"), `"kind":"reclaim"`, "the old binary wrote no handoff here")
+	testassert.NotEq(t, planCycle(after), planCycle(before), "the reclaim kept the cycle")
+}
+
+func TestOldReclaimReadsAsAReclaimOfTheCardCycle(t *testing.T) {
+	t.Parallel()
+	forOldReclaimOwners(t, func(t *testing.T, owner string) {
+		root := memBoard(t)
+		s := oldReclaim(t, root, legacyReviewCard(t, root, "old-read"), owner)
+		id := s.Entry.TaskID
+		before := boardReadPath(t, filepath.Join(root, s.Entry.Document))
+		r := requireRecordMatchesCard(t, root, id)
+		testassert.False(t, r.Cycle != planCycle(s) || r.Kind != ExecutionReclaim || !r.SelfClaimed() || r.Status != ExecutionRunning || r.PreviousID != legacyAttemptID || r.Session != "codex old", "record %+v", r)
+
+		l := ledgerOf(t, root, id)
+		testassert.False(t, strings.Join(chainKinds(l), " ") != "start confirm reclaim" || l.synthesized != len(l.chain), "chain %v at %d", chainKinds(l), l.synthesized)
+
+		tail, _ := l.tail()
+		testassert.False(t, !tail.Unrecorded || tail.ToRecord != r.ID || tail.ToCycle != planCycle(s), "link %+v", tail)
+		testassert.NoErr(t, l.assertCard(s))
+		testassert.Eq(t, boardReadPath(t, filepath.Join(root, s.Entry.Document)), before, "reading the card changed its bytes")
+
+		requireNotExist(t, filepath.Join(control(root, "groups", taskStartGroup, id), "transitions"), "the synthesized chain was written back")
+	})
+}
+
+func TestOldReclaimKeepsWorkingAfterTheFirstWrite(t *testing.T) {
+	t.Parallel()
+	for _, first := range legacyFirstWrites {
+		t.Run(first.name, func(t *testing.T) {
+			forOldReclaimOwners(t, func(t *testing.T, owner string) {
+				root := memBoard(t)
+				s := legacyReviewCard(t, root, "old-first")
+				id := s.Entry.TaskID
+				oldReclaim(t, root, s, owner)
+				originals := legacyOriginals(t, root, id)
+				testassert.NoErr(t, first.write(t, root, bound(t, root, id)))
+
+				r := requireRecordMatchesCard(t, root, id)
+				testassert.Eq(t, r.Kind, ExecutionReclaim, "record %+v", r)
+
+				l := ledgerOf(t, root, id)
+				testassert.False(t, l.synthesized != 3 || len(l.chain) != 4 || !l.chain[2].Unrecorded, "chain %v at %d", chainKinds(l), l.synthesized)
+
+				next := bound(t, root, id)
+				testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, next.Entry, TakeoverInput{Owner: "grok", Session: "grok next", Decision: "user"})))
+				testassert.NoErr(t, ConfirmTaskStart(root, next.Entry))
+
+				r = requireRecordMatchesCard(t, root, id)
+				testassert.False(t, r.Owner != "grok" || r.Kind != ExecutionTakeover, "record %+v", r)
+				testassert.DeepEq(t, legacyOriginals(t, root, id), originals, "the attempt originals changed")
+			})
+		})
+	}
+}
+
+func TestOldReclaimTakesATakeoverAsItsFirstWrite(t *testing.T) {
+	t.Parallel()
+	forOldReclaimOwners(t, func(t *testing.T, owner string) {
+		root := memBoard(t)
+		s := legacyReviewCard(t, root, "old-takeover")
+		id := s.Entry.TaskID
+		reclaimed := oldReclaim(t, root, s, owner)
+		next := bound(t, root, id)
+		testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, next.Entry, TakeoverInput{Owner: "grok", Session: "grok next", Decision: "user"})))
+		testassert.NoErr(t, ConfirmTaskStart(root, next.Entry))
+
+		l := ledgerOf(t, root, id)
+		testassert.Eq(t, strings.Join(chainKinds(l), " "), "start confirm reclaim handoff confirm")
+		testassert.False(t, l.chain[l.synthesized].FromCycle != planCycle(reclaimed) || !l.chain[2].Unrecorded, "handoff %+v", l.chain[l.synthesized])
+
+	})
+}
+
+func dispatchlessHandoff(t *testing.T, root string, s Snapshot) Snapshot {
+	t.Helper()
+	text, err := NewClaimMetadata(s.Text)
+	testassert.NoErr(t, err)
+
+	h := lifecycleHandoff{Kind: "reclaim", OldCycle: planCycle(s), NewCycle: planCycle(Snapshot{Entry: s.Entry, Text: text}), Decision: "user", Owner: "pi", CardRevision: s.Revision + 1}
+	mustPutSpec(t, root, s.Entry.TaskID, appendLifecycleRecord(text, "LIFECYCLE_DECISION", lifecycleJSON(h)))
+	return transactionSnapshot(t, root, s.Entry.TaskID)
+}
+
+func TestOldReclaimBesideARecordedHandoff(t *testing.T) {
+	t.Parallel()
+	t.Run("silent first", func(t *testing.T) {
+		root := memBoard(t)
+		s := legacyReviewCard(t, root, "silent-first")
+		id := s.Entry.TaskID
+		dispatchlessHandoff(t, root, oldReclaim(t, root, s, "claude"))
+		testassert.Eq(t, strings.Join(chainKinds(ledgerOf(t, root, id)), " "), "start confirm reclaim reclaim")
+
+	})
+	t.Run("silent last", func(t *testing.T) {
+		root := memBoard(t)
+		s := legacyReviewCard(t, root, "silent-last")
+		id := s.Entry.TaskID
+		s = dispatchlessHandoff(t, root, s)
+
+		relocateCards(t, root, "review", id)
+		oldReclaim(t, root, transactionSnapshot(t, root, id), "claude")
+	})
+}
+
+func TestStoredCycleChangeStillNeedsAHandoff(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	s := legacyReviewCard(t, root, "stored-reclaim")
+	id := s.Entry.TaskID
+	mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "pi", Decision: "user"})
+	moved := transactionSnapshot(t, root, id)
+	var lines []string
+	for line := range strings.SplitSeq(moved.Text, "\n") {
+		if !strings.Contains(line, `"kind":"reclaim"`) {
+			lines = append(lines, line)
+		}
+	}
+	mustPutSpec(t, root, id, strings.Join(lines, "\n"))
+	l := ledgerOf(t, root, id)
+	testassert.False(t, len(l.unrecordedReclaims()) != 0 || l.chain[l.synthesized].Kind != TransitionReclaim, "chain %v at %d", chainKinds(l), l.synthesized)
+
+}
+
+func TestOnlyThePrefixCanHoldAMark(t *testing.T) {
+	t.Parallel()
+	l := executionLedger{chain: []ExecutionTransition{{Kind: TransitionReclaim, Unrecorded: true}, {Kind: TransitionReclaim, Unrecorded: true}}, synthesized: 1}
+	testassert.Len(t, l.unrecordedReclaims(), 1)
+	testassert.NotContains(t, string(testkit.MarshalJSON(t, ExecutionTransition{Unrecorded: true})), "nrecorded", "the mark reached a stored link")
+}
+
+func TestCycleChangeWithoutAClaimStaysRefused(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	s := legacyReviewCard(t, root, "forged-start")
+	id := s.Entry.TaskID
+	text, err := setMetadata(s.Text, FieldStartedAt, "2030-01-01 00:00")
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, fixtureWrite(root, s.Entry, text))
+	testassert.Len(t, ledgerOf(t, root, id).unrecordedReclaims(), 0, "a forged time read as a reclaim")
+
+}
+
+func TestStartBindingStillRefusesAStoredRecordOfAnotherCycle(t *testing.T) {
+	t.Parallel()
+	builds := map[string]func(*testing.T, string) string{
+		"ledger card": func(t *testing.T, root string) string {
+			moved := startedCard(t, root, "stored-ledger")
+			testassert.NoErr(t, ConfirmTaskStart(root, moved))
+
+			return moved.TaskID
+		},
+		"legacy card after its first write": func(t *testing.T, root string) string {
+			id := legacyRunningCard(t, root, "stored-legacy").Entry.TaskID
+			testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:drifted", "")))
+
+			return id
+		},
+	}
+	for name, build := range builds {
+		t.Run(name, func(t *testing.T) {
+			root := memBoard(t)
+			id := build(t, root)
+			staleReclaim(t, root, id)
+			s := transactionSnapshot(t, root, id)
+			testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+			testassert.ErrContains(t, testassert.ErrOf(RecordExecutionWindow(root, s.Entry, "tmux:next", "")), "start success binding")
+			testassert.False(t, slices.ContainsFunc(ledgerOf(t, root, id).chain, func(l ExecutionTransition) bool {
+				return l.Unrecorded
+			}), "a cycle change after a stored link got a mark")
+		})
+	}
+}
+
+func cursorRecord(t *testing.T, root, id string) ExecutionRecord {
+	t.Helper()
+	r, ok, err := CurrentExecution(root, id)
+	testassert.False(t, err != nil || !ok, "record %+v %v %v", r, ok, err)
+
+	return r
+}
+
+func TestStandingIgnoresTheLaunchersOwnWrites(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "own-writes")
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, moved, "tmux:a:b:c", "")))
+
+	standing, err := ReadExecutionStanding(root, moved)
+	testassert.False(t, err != nil || standing != (ExecutionStanding{}), "standing %+v err=%v", standing, err)
+}
+
+func TestStandingKeepsEvidenceAcrossAnEntrance(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "kept-evidence")
+	s := transactionSnapshot(t, root, moved.TaskID)
+	updateSnapshot(t, root, s, s.Text+"\nexecutor record\n")
+	standing, err := ReadExecutionStanding(root, moved)
+	testassert.False(t, err != nil || !standing.Evidence, "before the write: %+v err=%v", standing, err)
+	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, moved, "tmux:a:b:c", "")))
+
+	standing, err = ReadExecutionStanding(root, moved)
+	testassert.False(t, err != nil || !standing.Evidence, "after the write: %+v err=%v", standing, err)
+}
+
+func TestStandingSeesAColumnChange(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "column-evidence")
+	mustMoveID(t, root, moved.TaskID, "review")
+	standing, err := ReadExecutionStanding(root, moved)
+	testassert.False(t, err != nil || !standing.Evidence, "standing %+v err=%v", standing, err)
+}
+
+func TestUnresolveKeepsCycleAndRecordsTheAddress(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "unresolve")
+	id := moved.TaskID
+	before := transactionSnapshot(t, root, id)
+	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "tmux:a:b:c", "late failure")))
+
+	after := transactionSnapshot(t, root, id)
+	r := cursorRecord(t, root, id)
+	testassert.False(t, r.Status != ExecutionUnresolved || r.Failure != "late failure" || r.Window != "tmux:a:b:c" || r.Cycle != planCycle(before), "record %+v", r)
+	testassert.False(t, planCycle(after) != planCycle(before) || MetadataFrom(after.Text, FieldWindow) != "tmux:a:b:c" || after.Entry.State != "working", "card %s", after.Text)
+
+	l := ledgerOf(t, root, id)
+	tail, _ := l.tail()
+	testassert.False(t, tail.Kind != TransitionUnresolve || tail.FromStatus != ExecutionPending || tail.ToCycle != tail.FromCycle, "tail %+v", tail)
+	testassert.NoErr(t, l.assertCard(after))
+}
+
+func TestUnresolveAcceptsOnlyTheLauncher(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "unresolve-writer")
+	id := moved.TaskID
+	stranger := bound(t, root, id)
+	testassert.Err(t, testassert.ErrOf(UnresolveExecution(root, stranger.Entry, "", "forged")), "a writer that is not the launcher wrote unresolved")
+
+	stale := moved
+	stale.Version = &Version{revision: moved.Version.revision - 1, fence: moved.Version.fence}
+	testassert.Err(t, testassert.ErrOf(UnresolveExecution(root, stale, "", "stale")), "a cursor behind the attempt wrote unresolved")
+	testassert.Err(t, testassert.ErrOf(UnresolveExecution(root, moved, "", " ")), "unresolved without a reason")
+	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+	testassert.Err(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "too late")), "a running record became unresolved")
+}
+
+func TestUnresolveLeavesAFinishedCardUnchanged(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "unresolve-finished")
+	id := moved.TaskID
+	mustMove(t, root, transactionSnapshot(t, root, id).Entry, "trash", MoveOptions{Result: "trashed", Reason: "gone", Decision: "user"})
+	before := transactionSnapshot(t, root, id)
+	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "tmux:a:b:c", "late failure")))
+	testassert.Eq(t, transactionSnapshot(t, root, id).Revision, before.Revision, "card changed")
+}
+
+func TestAdoptEndsAnUnfinishedStart(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{ExecutionPending, ExecutionUnresolved} {
+		t.Run(status, func(t *testing.T) {
+			root := memBoard(t)
+			moved := startedCard(t, root, "adopt")
+			id := moved.TaskID
+			if status == ExecutionUnresolved {
+				testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "late failure")))
+			}
+			before := transactionSnapshot(t, root, id)
+			testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")))
+
+			r := cursorRecord(t, root, id)
+			testassert.False(t, r.Status != ExecutionRunning || r.Failure != "", "record %+v", r)
+			testassert.Eq(t, transactionSnapshot(t, root, id).Revision, before.Revision, "adoption changed the card")
+
+			tail, _ := ledgerOf(t, root, id).tail()
+			testassert.False(t, tail.Kind != TransitionAdopt || tail.Decision != "user" || tail.FromStatus != status || tail.ToRecord != r.ID || tail.CardRevision != before.Revision, "tail %+v", tail)
+		})
+	}
+}
+
+func TestAdoptRefuses(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "adopt-refused")
+	id := moved.TaskID
+	requireBoardCode(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), " ")), "board.adopt_decision_required")
+	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+
+	requireBoardCode(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")), "board.adopt_needs_unfinished_start")
+}
+
+func TestAdoptIsFencedToTheObservedRecord(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "adopt-fenced")
+	id := moved.TaskID
+	observed := bound(t, root, id)
+	taker := bound(t, root, id)
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, taker.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
+	testassert.Err(t, testassert.ErrOf(AdoptExecution(root, observed, "user")), "a stale observation adopted the new attempt")
+}
+
+func TestTakeoverOfAnUnfinishedStartNeedsADecision(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "takeover-decision")
+	id := moved.TaskID
+	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "late failure")))
+
+	s := bound(t, root, id)
+	requireBoardCode(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next"})), "board.takeover_decision_required")
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
+
+	tail, _ := ledgerOf(t, root, id).tail()
+	testassert.False(t, tail.Kind != TransitionHandoff || tail.FromStatus != ExecutionUnresolved || tail.Decision != "user", "tail %+v", tail)
+	testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, bound(t, root, id).Entry, TakeoverInput{Owner: "codex", Session: "codex again"})))
+}
+
+func TestRollbackRestoresTheUnresolvedRecord(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	moved := startedCard(t, root, "restore-unresolved")
+	id := moved.TaskID
+	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "late failure")))
+
+	s := bound(t, root, id)
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
+	testassert.NoErr(t, RollbackDocument(root, s.Entry, s.Text, "working"))
+
+	r := cursorRecord(t, root, id)
+	testassert.False(t, r.Status != ExecutionUnresolved || r.Failure != "late failure" || r.Kind != ExecutionStart, "record %+v", r)
+}
+
+func TestSupersededLauncherStepsAside(t *testing.T) {
+	t.Parallel()
+	overtake := map[string]func(t *testing.T, root, id string){
+		"handoff": func(t *testing.T, root, id string) {
+			testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, bound(t, root, id).Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
+		},
+		"adoption": func(t *testing.T, root, id string) {
+			testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")))
+		},
+		"reclaim": func(t *testing.T, root, id string) {
+			s := mustMoveID(t, root, id, "review")
+			mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "claude", Decision: "user"})
+		},
+	}
+	for name, run := range overtake {
+		t.Run(name, func(t *testing.T) {
+			root := memBoard(t)
+			moved := startedCard(t, root, "superseded")
+			id := moved.TaskID
+			run(t, root, id)
+			before := cursorRecord(t, root, id)
+			standing, err := ReadExecutionStanding(root, moved)
+			testassert.False(t, err != nil || !standing.Superseded, "standing %+v err=%v", standing, err)
+			testassert.ErrIs(t, ConfirmTaskStart(root, moved), ErrExecutionSuperseded, "confirm")
+			testassert.ErrIs(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "late failure")), ErrExecutionSuperseded, "unresolve")
+
+			after := cursorRecord(t, root, id)
+			testassert.False(t, after.ID != before.ID || after.Status != before.Status, "record changed: %+v", after)
+		})
+	}
+}
+
+func TestLegacyPendingAcceptsAnAdoption(t *testing.T) {
+	t.Parallel()
+	root := memBoard(t)
+	s := legacyStartedCard(t, root, "legacy-adopt")
+	id := s.Entry.TaskID
+	legacyAttempt(t, root, s, "stuck-attempt", "pending", 0)
+	s = transactionSnapshot(t, root, id)
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+	testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, s, "user")))
+	testassert.Eq(t, cursorRecord(t, root, id).Status, ExecutionRunning)
+}

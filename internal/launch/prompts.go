@@ -1,40 +1,29 @@
 package launch
 
 import (
-	"os"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
-// commandName is the kander command as prompts show it; a project install names its entry through
-// process.AgentPath.
-func commandName(paths config.InstallPaths) string {
-	if paths.Mode == config.ModeProject {
-		return process.AgentPath(filepath.Join(paths.BinDir, "kander"))
-	}
-	return "kander"
-}
+const commandName = "kander"
 
-// rulesPath is the displayed path of one released rules file in the install scope.
 func rulesPath(paths config.InstallPaths, name string) string {
 	return process.AgentPath(filepath.Join(paths.RulesDir, name))
 }
 
-// render executes one prompt template below templates/prompt with data. The installed copy
-// wins over the embedded one; a missing installed copy is reported once on standard error. A
-// template that fails to parse or lacks a data key is an error the caller returns, never an
-// empty prompt.
 func render(paths config.InstallPaths, name string, data any) (string, error) {
-	return config.RenderRulesTemplate(paths, "templates/prompt/"+name, data, os.Stderr)
+	return config.RenderRulesTemplate(paths, "templates/prompt/"+name, data, command.NoticeWriter("rules_embedded_fallback"))
 }
 
-// fragments collects the rendered pieces of one prompt and keeps the first render error, so
-// a builder reads linearly and still fails as a whole.
 type fragments struct {
 	paths config.InstallPaths
 	err   error
@@ -53,19 +42,14 @@ func (f *fragments) render(name string, data any) string {
 }
 
 func promptAgents(paths config.InstallPaths) (string, error) {
-	if paths.Mode == config.ModeProject {
-		return process.AgentPath(filepath.Join(paths.ProjectRoot, "AGENTS.md")), nil
-	}
 	return render(paths, "agents-default.md", nil)
 }
 
-// SelfMoveInstruction produces the "move yourself back to working before handling this" requirement while the card sits in review;
-// other states return an empty string. notify/resume no longer move cards, the notified execution agent does it.
 func SelfMoveInstruction(paths config.InstallPaths, taskID, state string) (string, error) {
 	if state != "review" {
 		return "", nil
 	}
-	return render(paths, "self-move-review.md", map[string]string{"Command": commandName(paths), "TaskID": taskID})
+	return render(paths, "self-move-review.md", map[string]string{"Command": commandName, "TaskID": taskID})
 }
 
 func cardStateStatus(paths config.InstallPaths, taskID, state string) (string, error) {
@@ -76,10 +60,6 @@ func cardStateStatus(paths config.InstallPaths, taskID, state string) (string, e
 	return render(paths, "card-working.md", nil)
 }
 
-// resolvePromptLanguage returns the agent communication language for start/resume/takeover
-// prompts and notify direct delivery. Card LANGUAGE wins; when the field is absent it falls
-// back to agent_language from the process config scope (ConfigPath / KANDER_CONFIG), matching
-// kander new (a missing or invalid config is an error, not a derived default).
 func resolvePromptLanguage(cardText string, paths config.InstallPaths) (string, error) {
 	if lang := strings.TrimSpace(metadataFrom(cardText, board.FieldLanguage)); lang != "" {
 		return lang, nil
@@ -92,20 +72,15 @@ func resolvePromptLanguage(cardText string, paths config.InstallPaths) (string, 
 	return cfg.AgentLanguage, nil
 }
 
-// promptLanguageDirective renders the fixed language instruction embedded in launch prompts.
 func promptLanguageDirective(paths config.InstallPaths, language string) (string, error) {
 	return render(paths, "language.md", map[string]string{"Language": language})
 }
 
-// rulesAndLanguage joins the rule-loading instruction and the language directive: the preamble
-// of every prompt Kander hands to an agent, for fresh launches and notifications alike. The
-// rule-loading sentence names the bootstrap before the command contract so optional rules
-// cannot be loaded first.
 func rulesAndLanguage(paths config.InstallPaths, language string) (string, error) {
 	f := &fragments{paths: paths}
 	rules := f.render("rule-loading.md", map[string]string{
 		"AgentsRules": rulesPath(paths, "KANDER-AGENTS.md"),
-		"Command":     commandName(paths),
+		"Command":     commandName,
 		"KanbanRules": rulesPath(paths, "KANDER-KANBAN-RULES.md"),
 	})
 	directive := f.render("language.md", map[string]string{"Language": language})
@@ -115,116 +90,80 @@ func rulesAndLanguage(paths config.InstallPaths, language string) (string, error
 	return rules + " " + directive, nil
 }
 
-// RuleLoadingWithLanguage appends the card language directive after the rule-loading instruction.
-// Used by start/resume/takeover task files and by notify direct delivery.
-func RuleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string, error) {
-	return ruleLoadingWithLanguage(paths, cardText)
+func coreRulesAndLanguage(paths config.InstallPaths, language string) (string, error) {
+	f := &fragments{paths: paths}
+	rules := f.render("rule-loading-core.md", map[string]string{
+		"AgentsRules": rulesPath(paths, "KANDER-AGENTS.md"),
+		"Command":     commandName,
+		"CoreRules":   rulesPath(paths, "snippets/execute-core.md"),
+	})
+	directive := f.render("language.md", map[string]string{"Language": language})
+	if f.err != nil {
+		return "", f.err
+	}
+	return rules + " " + directive, nil
 }
 
-// ruleLoadingWithLanguage joins the preamble fragments: rule loading, language directive, the
-// reporting reminder while rules.reporting is enabled, the waiting reminder (always, since a stalled
-// wait has nothing to do with the optional modules), and the SIZE sentence.
-func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string, error) {
+type sizePromptData struct {
+	Field  string
+	Value  string
+	Report bool
+	Size   string
+}
+
+func cardPreamble(paths config.InstallPaths, cardText string, loadRules func(config.InstallPaths, string) (string, error)) (string, error) {
 	lang, err := resolvePromptLanguage(cardText, paths)
 	if err != nil {
 		return "", err
 	}
-	size := board.MetadataFrom(cardText, board.FieldSize)
-	if size == "" {
-		size = "large"
-	}
-	if size != "small" && size != "large" {
-		return "", launchError("board.size_invalid", "prompt")
-	}
-	preamble, err := rulesAndLanguage(paths, lang)
+	size, err := board.CardTextSize(cardText)
 	if err != nil {
 		return "", err
 	}
-	parts := []string{preamble}
-	if reportingEnabled() {
-		reporting, err := render(paths, "reporting.md", nil)
-		if err != nil {
-			return "", err
-		}
-		parts = append(parts, reporting)
+	sizeData := sizePromptData{Field: board.FieldSize, Value: size, Report: size == "large", Size: size}
+	if a, aErr := board.AssessmentOf(size, cardText); aErr == nil && a.Present && a.Scale != "" {
+		sizeData = sizePromptData{Field: board.FieldScale, Value: a.Scale, Report: a.Scale == "M" || a.Scale == "L", Size: size}
+	}
+	preamble, err := loadRules(paths, lang)
+	if err != nil {
+		return "", err
+	}
+	reporting, err := render(paths, "reporting.md", nil)
+	if err != nil {
+		return "", err
 	}
 	waiting, err := render(paths, "waiting.md", nil)
 	if err != nil {
 		return "", err
 	}
-	parts = append(parts, waiting)
-	sizeText, err := render(paths, "size.md", map[string]string{"Size": size})
+	sizeText, err := render(paths, "size.md", sizeData)
 	if err != nil {
 		return "", err
 	}
-	parts = append(parts, sizeText)
-	return strings.Join(parts, " "), nil
+	return strings.Join([]string{preamble, reporting, waiting, sizeText}, " "), nil
 }
 
-// reportingEnabled reports whether the completion-report reminder belongs in launch prompts.
-// An unreadable config leaves it out: a card with LANGUAGE must still launch without a config,
-// and the reporting rule itself is read through the config the agent loads first.
-func reportingEnabled() bool {
-	cfg, err := config.Load(false)
-	return err == nil && cfg.Rules[config.RuleReporting]
-}
-
-// promptHead renders the one-line head that opens a task file and the argv instruction.
 func promptHead(paths config.InstallPaths, kind, taskID, target string, count int) (string, error) {
 	return render(paths, "head.md", map[string]any{"Kind": kind, "TaskID": taskID, "Target": target, "Count": count})
 }
 
-// taskFileTrailer renders the delete-when-done note appended to every task file.
 func taskFileTrailer(paths config.InstallPaths) process.TaskFileTrailer {
 	return process.TaskFileTrailerFor(paths.RulesDir)
 }
 
-// taskFileInstruction builds the one-line file instruction handed to the agent CLI.
 func taskFileInstruction(paths config.InstallPaths, head, path string) (string, error) {
 	return process.TaskFileInstruction(paths.RulesDir, head, path)
 }
 
-// snippetRef names a phase snippet below the rules root and when the agent reads it.
 type snippetRef struct {
 	name string
 	when string
 }
 
 var (
-	executeSingleSnippet      = snippetRef{"snippets/execute-single.md", "before executing the card"}
-	executeGroupMemberSnippet = snippetRef{"snippets/execute-group-member.md", "for what a task group member does differently"}
-	orchestrateSessionSnippet = snippetRef{"snippets/orchestrate-sessions.md", "before orchestrating"}
-	orchestrateStartSnippet   = snippetRef{"snippets/orchestrate-start.md", "before starting a task group; later phase snippets are listed in KANDER-LOADING-RULES.md \"Phase Snippets\""}
-	fixRoundSnippet           = snippetRef{"snippets/fix-round.md", "before handling the findings"}
-	gitSyncSnippet            = snippetRef{"snippets/git-sync.md", "before rebasing the task branch"}
-	wrapUpSnippet             = snippetRef{"snippets/wrap-up.md", "before wrapping up"}
+	executeSingleSnippet = snippetRef{"snippets/execute-single.md", "before executing the card"}
 )
 
-// executionSnippets names the execution snippets for a card: the single-card snippet, plus the
-// group-member snippet when the card belongs to a task group.
-func executionSnippets(taskGroup string) []snippetRef {
-	refs := []snippetRef{executeSingleSnippet}
-	if taskGroup != "" {
-		refs = append(refs, executeGroupMemberSnippet)
-	}
-	return refs
-}
-
-// dispatchSnippets names the phase snippets a dispatch of kind brings to the executing agent.
-func dispatchSnippets(kind string) []snippetRef {
-	switch kind {
-	case "fix":
-		return []snippetRef{fixRoundSnippet}
-	case "sync":
-		return []snippetRef{gitSyncSnippet, executeGroupMemberSnippet}
-	case "wrap-up":
-		return []snippetRef{wrapUpSnippet}
-	}
-	return nil
-}
-
-// phaseSnippets renders the conditional read sentence that every rule entry repeats, followed
-// by the phase snippets Kander names for this prompt, each with its absolute path.
 func phaseSnippets(paths config.InstallPaths, refs ...snippetRef) string {
 	root := "<rules root>"
 	if paths.RulesDir != "" {
@@ -237,8 +176,6 @@ func phaseSnippets(paths config.InstallPaths, refs ...snippetRef) string {
 	return text
 }
 
-// headedTaskFileInstruction renders the head of kind and the one-line instruction in one call,
-// with the language requirement kept in the task file.
 func headedTaskFileInstruction(paths config.InstallPaths, kind, taskID, target string, count int, path string) (string, error) {
 	head, err := promptHead(paths, kind, taskID, target, count)
 	if err != nil {
@@ -251,14 +188,23 @@ func headedTaskFileInstruction(paths config.InstallPaths, kind, taskID, target s
 	return line, nil
 }
 
-func startAgentPrompt(taskID string, paths config.InstallPaths, taskGroup, cardText string) (string, error) {
-	if paths.Mode == config.ModeProject && paths.ProjectRoot == "" {
-		return "", launchError("config.project_install_paths_are_missing_the_main_worktree")
-	}
-	preamble, err := ruleLoadingWithLanguage(paths, cardText)
+func startAgentPrompt(taskID string, paths config.InstallPaths, cardText string) (string, error) {
+	preamble, err := cardPreamble(paths, cardText, coreRulesAndLanguage)
 	if err != nil {
 		return "", err
 	}
+	return renderStartPrompt(taskID, paths, preamble, "")
+}
+
+func sharedStartAgentPrompt(taskID string, paths config.InstallPaths, cardText string) (string, error) {
+	preamble, err := cardPreamble(paths, cardText, rulesAndLanguage)
+	if err != nil {
+		return "", err
+	}
+	return renderStartPrompt(taskID, paths, preamble, phaseSnippets(paths, executeSingleSnippet))
+}
+
+func renderStartPrompt(taskID string, paths config.InstallPaths, preamble, snippets string) (string, error) {
 	f := &fragments{paths: paths}
 	head := f.render("head.md", map[string]any{"Kind": "start", "TaskID": taskID, "Target": "", "Count": 0})
 	agents, err := promptAgents(paths)
@@ -271,31 +217,19 @@ func startAgentPrompt(taskID string, paths config.InstallPaths, taskGroup, cardT
 	return render(paths, "start.md", map[string]any{
 		"Head":          head,
 		"Preamble":      preamble,
-		"Command":       commandName(paths),
+		"Command":       commandName,
 		"TaskID":        taskID,
 		"Agents":        agents,
-		"Group":         taskGroup != "",
-		"PhaseSnippets": phaseSnippets(paths, executionSnippets(taskGroup)...),
+		"PhaseSnippets": snippets,
 	})
 }
 
-func resumeAgentPrompt(taskID, message string, paths config.InstallPaths, state, cardText string) (string, error) {
-	return resumePrompt(taskID, message, paths, state, cardText)
-}
-
 func promptStatus(paths config.InstallPaths, taskID, state, cardText string) (string, error) {
-	if board.MetadataFrom(cardText, "DISPATCH_ID") != "" {
-		return render(paths, "dispatch-bound.md", nil)
-	}
 	return cardStateStatus(paths, taskID, state)
 }
 
-// resumeData gathers the fields shared by the resume and takeover bodies.
 func resumeData(taskID, message string, paths config.InstallPaths, state, cardText, kind string) (map[string]any, error) {
-	if paths.Mode == config.ModeProject && paths.ProjectRoot == "" {
-		return nil, launchError("config.project_install_paths_are_missing_the_main_worktree")
-	}
-	preamble, err := ruleLoadingWithLanguage(paths, cardText)
+	preamble, err := cardPreamble(paths, cardText, coreRulesAndLanguage)
 	if err != nil {
 		return nil, err
 	}
@@ -311,25 +245,19 @@ func resumeData(taskID, message string, paths config.InstallPaths, state, cardTe
 	if err != nil {
 		return nil, err
 	}
-	// A card waiting in review/ gets its phase snippet from the dispatch that brings it back;
-	// a working card continues or restarts its execution and gets the execution snippet.
-	snippets := phaseSnippets(paths)
-	if state != "review" {
-		snippets = phaseSnippets(paths, executionSnippets(taskGroupFrom(cardText))...)
-	}
 	return map[string]any{
 		"Head":          head,
 		"Status":        status,
 		"Preamble":      preamble,
-		"Command":       commandName(paths),
+		"Command":       commandName,
 		"TaskID":        taskID,
 		"Message":       message,
 		"Agents":        agents,
-		"PhaseSnippets": snippets,
+		"PhaseSnippets": "",
 	}, nil
 }
 
-func resumePrompt(taskID, message string, paths config.InstallPaths, state, cardText string) (string, error) {
+func resumeAgentPrompt(taskID, message string, paths config.InstallPaths, state, cardText string) (string, error) {
 	data, err := resumeData(taskID, message, paths, state, cardText, "resume")
 	if err != nil {
 		return "", err
@@ -346,20 +274,20 @@ func takeoverAgentPrompt(taskID, message string, paths config.InstallPaths, prev
 	return render(paths, "takeover.md", data)
 }
 
-func readTaskMessage(message string, messageSet bool, messageFile string, command string) (string, error) {
+func readTaskMessage(message string, messageSet bool, messageFile string, name string) (string, error) {
 	if messageSet == (messageFile != "") {
 		return "", launchError(
-			"launch.requires_exactly_one_of_message_or_message_file", command,
+			"launch.requires_exactly_one_of_message_or_message_file", name,
 		)
 	}
 	text := message
 	if messageFile != "" {
-		if fs.IsReparsePoint(messageFile) {
+		data, err := command.ReadNoSymlinkInput(messageFile, command.MaxJSONInputBytes)
+		if errors.Is(err, command.ErrInputSymlink) {
 			return "", launchError(
 				"launch.message_file_must_not_be_a_symlink_reparse_point", messageFile,
 			)
 		}
-		data, err := os.ReadFile(messageFile)
 		if err != nil {
 			return "", launchError("launch.failed_to_read_message_file", err.Error())
 		}
@@ -367,7 +295,66 @@ func readTaskMessage(message string, messageSet bool, messageFile string, comman
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return "", launchError("launch.message_must_not_be_empty", command)
+		return "", launchError("launch.message_must_not_be_empty", name)
 	}
 	return text, nil
+}
+
+func localRepositoryPrompt(binding string) string {
+	if !api.IsLocalRemote(binding) {
+		return ""
+	}
+	return "\n\n" + config.Text("launch.local_repository_prompt") + "\n"
+}
+
+func refinementAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (string, error) {
+	if request.CardSnapshot == nil {
+		return "", issue.NewError(issue.ErrorInvalidQuery, "card", issue.Sanitize(request.CardID))
+	}
+	card := *request.CardSnapshot
+	if card.State != "backlog" {
+		return "", issue.NewError(issue.ErrorInvalidQuery, "card", issue.Sanitize(request.CardID))
+	}
+	language, err := resolvePromptLanguage(card.Document, paths)
+	if err != nil {
+		return "", err
+	}
+	preamble, err := rulesAndLanguage(paths, language)
+	if err != nil {
+		return "", err
+	}
+	return render(paths, "refine.md", map[string]any{
+		"Preamble": preamble, "CardID": request.CardID,
+		"IssueRules":   rulesPath(paths, "KANDER-ISSUE-RULES.md"),
+		"JSONPath":     process.AgentPath(request.JSONPath),
+		"MarkdownPath": process.AgentPath(request.MarkdownPath),
+		"Command":      commandName,
+	})
+}
+
+func resultAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (string, error) {
+	if request.CardSnapshot == nil {
+		return "", fmt.Errorf("card snapshot is required")
+	}
+	spec := request.CardSnapshot.Document
+	lang, err := resolvePromptLanguage(spec, paths)
+	if err != nil {
+		return "", err
+	}
+	preamble, err := rulesAndLanguage(paths, lang)
+	if err != nil {
+		return "", err
+	}
+	return render(paths, "result.md", map[string]any{
+		"Target":     triageTarget(request.Repository, request.Number),
+		"CardID":     request.CardID,
+		"Preamble":   preamble,
+		"JSONPath":   process.AgentPath(request.JSONPath),
+		"IssueRules": rulesPath(paths, "KANDER-ISSUE-RULES.md"),
+		"Command":    commandName,
+		"Number":     request.Number,
+		"Host":       request.Repository.Host,
+		"Owner":      request.Repository.Owner,
+		"Repo":       request.Repository.Name,
+	})
 }

@@ -1,13 +1,16 @@
 # dsh Kander View
 
+For v2 server bindings, the view resolves the Git main worktree (or a non-Git project's configuration directory) and calls the configured client. A local `kanban/` directory is not required. The subprocess removes inherited `KANBAN_DIR`, and `kander list --json --agent-status` retains its schema-1 snapshot with additional server project and claim fields. Only local executions can be probed directly. Remote status comes from the [worker observation](board-snapshot.md#claim-and-agent).
+
+
 The Kander view is the page half of the `kander-dsh` plugin: a global panel in dsh Web and dsh Desktop that shows a Kander board and the terminals of the agents the [dsh launcher](dsh-launcher.md) runs. Install the plugin as described there; the same installation serves the view.
 
 ## Using the View
 
 - Open it with **Kander** in the global panel list of the dsh sidebar. It shows the board of the selected workspace: the workspace of the session the main view shows.
 - A session header has a **Kander** button. It opens the view on the board of that session's workspace.
-- The board selector at the top lists every board once. A board is the `kanban/` of a Git main worktree; every workspace in that main worktree or in one of its worktrees shows the same board. Selecting another session's workspace returns the view to that workspace's board.
-- A workspace without a board shows that and the `kander init` command to create one in its main worktree.
+- The board selector at the top lists every board once. The selector groups Git workspaces by main worktree and other workspaces by the nearest directory containing `.kander-config.json`. The client resolves the server project from that directory. Selecting another session's workspace returns the view to that workspace's board.
+- A workspace without a board shows that and the `kander init` command to bind a project.
 - The tab bar starts with the board tab, which cannot be closed. Every agent terminal opens in a tab of its own; any number can be open at the same time.
 
 ### Board Tab
@@ -68,9 +71,9 @@ Set them in the profile's `cordis.patch.yml`, for example:
     kander: /home/me/.local/bin/kander
 ```
 
-Without `kander`, the view looks per board, in this order: `<main worktree>/.kander/bin/kander` (a project install), then `kander` on the `PATH` of the dsh host. When none is found, the view shows the places it searched and how to fix it.
+Without `kander`, the view uses `kander` on the `PATH` of the dsh host. A binary a retired project install left in `<main worktree>/.kander/bin/` is never used, and `.kander/config.json` no longer marks a project directory outside Git; only `.kander-config.json` does. When none is found, the view shows the places it searched and how to fix it.
 
-The `kander` processes inherit the dsh host's environment, including `DSH_HOME` and `KANDER_CONFIG`, except `KANBAN_DIR`: every call sets it to the selected board's `kanban/`, because `kander` reads `KANBAN_DIR` before it looks at its directory. Every `kander` and `git` call runs asynchronously: `kander start --launcher dsh` calls back into the same host's socket, so a synchronous call would deadlock the host.
+The `kander` processes inherit the dsh host's environment, including `DSH_HOME` and `KANDER_CONFIG`, except for `KANBAN_DIR`, which the plugin removes before each call. Every `kander` and `git` call runs asynchronously: `kander start --launcher dsh` calls back into the same host's socket, so a synchronous call would deadlock the host.
 
 ## HTTP Routes
 
@@ -79,7 +82,7 @@ The routes are registered through dsh's `connection.fetch.register` under `/api/
 | Route | Method | Answer |
 | --- | --- | --- |
 | `state` | GET | `{carrier, panes, focus}`: `KanderHost.carrierStatus()`, `listPanes()`, `lastFocus()` |
-| `boards?path=...` | GET | `{boards: [{path, project}]}`: the main worktree holding each workspace's board, or `null` |
+| `boards?path=...` | GET | `{boards: [{path, project}]}`: each workspace's main worktree or configuration directory, or `null` |
 | `board?project=...` | GET | `{kander, snapshot}`: the output of `kander list --json --agent-status` |
 | `start` | POST | body `{project, task}`; `{ok, code, stdout, stderr}` of `kander start --launcher dsh <task>`; 409 `not-carrier` on a non-carrier host |
 | `input` | POST | body `{pane, data, cols, rows}`; resizes the pane when the size changed, then writes `data` |

@@ -1,52 +1,41 @@
-// Package flow describes configured execution and review assignments without performing actions.
 package flow
 
-import "github.com/dualface/kander/internal/config"
+import "github.com/dualface/kander/v2/internal/config"
 
-// Review stage names, in the order the review rules run them.
 const (
-	StagePrimary  = "primary"  // PMQA
-	StageSecurity = "security" // Security, after stage one
+	StagePrimary  = "primary"
+	StageSecurity = "security"
+	StageCombined = "combined"
 )
 
-// Node is one process block. Role and Mode are empty for the execution node;
-// Mode is the review stage policy ("required" or "auto") for review roles.
+const CombinedRole = config.CombinedReviewRole
+
 type Node struct {
+	Tier   string
 	Role   string
 	Mode   string
 	Model  string
 	Effort string
 }
 
-// Stage is one review stage and its non-skipped roles, which run in parallel.
-// An empty Nodes slice means every role of the stage is skipped (N/A).
 type Stage struct {
 	Name  string
 	Nodes []Node
 }
 
-// Chart is the flowchart for one task scale (large or small).
 type Chart struct {
-	Scale          string
-	Execution      Node
-	ReviewDisabled bool
-	ConfirmPlan    bool
-	Integrate      bool
-	// Stages holds both review stages in order (primary, then security) when
-	// review is enabled, and is empty when review is off.
-	Stages []Stage
+	Scale      string
+	Executions []Node
+	Stages     []Stage
 }
 
-// BuildChart reads the options-session configuration for one task scale.
 func BuildChart(cfg *config.Config, scale string) Chart {
 	chart := Chart{
-		Scale:       scale,
-		Execution:   executionNode(cfg, scale),
-		ConfirmPlan: cfg.Rules[config.RuleTaskIntake],
-		Integrate:   cfg.Rules[config.RuleGit],
+		Scale:      scale,
+		Executions: executionNodes(cfg, scale),
 	}
-	if !cfg.Rules[config.RuleReview] {
-		chart.ReviewDisabled = true
+	if node, ok := combinedNode(cfg, scale); ok {
+		chart.Stages = []Stage{{Name: StageCombined, Nodes: []Node{node}}}
 		return chart
 	}
 	for _, stage := range []struct {
@@ -59,7 +48,10 @@ func BuildChart(cfg *config.Config, scale string) Chart {
 			if err != nil || mode == "skip" {
 				continue
 			}
-			node := reviewNode(cfg, scale, role)
+			node := Node{Role: role}
+			if mode != config.ReviewStageSelf {
+				node = reviewNode(cfg, scale, role)
+			}
 			node.Mode = mode
 			built.Nodes = append(built.Nodes, node)
 		}
@@ -68,7 +60,6 @@ func BuildChart(cfg *config.Config, scale string) Chart {
 	return chart
 }
 
-// BuildCharts returns large then small charts.
 func BuildCharts(cfg *config.Config) []Chart {
 	out := make([]Chart, 0, len(config.TaskScales))
 	for _, scale := range config.TaskScales {
@@ -77,22 +68,57 @@ func BuildCharts(cfg *config.Config) []Chart {
 	return out
 }
 
-func executionNode(cfg *config.Config, scale string) Node {
-	agent := cfg.KanbanAgents[scale]
-	entry := cfg.Models.Kanban[agent]
-	model := config.KanbanModelFor(entry, scale)
-	effort := ""
-	if config.AgentSupportsEffort(cfg, agent) {
-		effort = entry[scale+"_effort"]
+func executionTiersForScale(scale string) []string {
+	if scale == "small" {
+		return []string{"standard", "routine"}
 	}
-	return Node{Model: model, Effort: effort}
+	return config.ExecutionTierDisplayOrder
+}
+
+func executionNodes(cfg *config.Config, scale string) []Node {
+	tiers := executionTiersForScale(scale)
+	nodes := make([]Node, 0, len(tiers))
+	for _, tier := range tiers {
+		agent := cfg.KanbanAgents[tier]
+		entry := cfg.Models.Kanban[agent]
+		model := config.KanbanModelFor(entry, tier)
+		effort := ""
+		if config.AgentSupportsEffort(agent) {
+			effort = config.KanbanEffortFor(entry, tier)
+		}
+		nodes = append(nodes, Node{Tier: tier, Model: model, Effort: effort})
+	}
+	return nodes
 }
 
 func reviewNode(cfg *config.Config, scale, role string) Node {
 	agent := config.ReviewerFor(cfg, scale, role)
 	model, effort := config.ReviewModelFor(cfg, agent, role, scale)
-	if !config.AgentSupportsEffort(cfg, agent) {
+	if !config.ReviewModelSupportsEffort(cfg, agent) {
 		effort = ""
 	}
 	return Node{Role: role, Model: model, Effort: effort}
+}
+
+func combinedNode(cfg *config.Config, scale string) (Node, bool) {
+	if config.ReviewModeFor(cfg, scale) != config.ReviewModeCombined {
+		return Node{}, false
+	}
+	required := true
+	for _, role := range config.ReviewRoles {
+		mode, err := config.ReviewStageFor(cfg, scale, role)
+		if err != nil || mode == "skip" || mode == config.ReviewStageSelf {
+			return Node{}, false
+		}
+		required = required && mode == "required"
+	}
+	if cfg.CombinedReview[scale]["agent"] == "" && config.ReviewerFor(cfg, scale, "PMQA") != config.ReviewerFor(cfg, scale, "Security") {
+		return Node{}, false
+	}
+	node := reviewNode(cfg, scale, CombinedRole)
+	node.Mode = "auto"
+	if required {
+		node.Mode = "required"
+	}
+	return node, true
 }

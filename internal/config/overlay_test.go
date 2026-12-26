@@ -1,40 +1,14 @@
 package config
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
-
-func writeJSONFile(t *testing.T, path string, payload any) []byte {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
-func writeScopeFile(t *testing.T, path string) *Config {
-	t.Helper()
-	t.Setenv(EnvConfig, path)
-	cfg := DefaultConfig()
-	cfg.WelcomeComplete = true
-	if _, err := Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	return cfg
-}
 
 func TestDeepMergeObjectsScalarsAndArrays(t *testing.T) {
 	base := map[string]any{
@@ -43,481 +17,395 @@ func TestDeepMergeObjectsScalarsAndArrays(t *testing.T) {
 			"large": map[string]any{"PM": "auto", "QA": "auto"},
 			"small": map[string]any{"PM": "auto", "QA": "skip"},
 		},
-		"agents": map[string]any{
-			"helper": map[string]any{"args": []any{"old", "keep"}},
-		},
+		"agents": map[string]any{"helper": map[string]any{"args": []any{"old", "keep"}}},
 	}
 	overlay := map[string]any{
-		"kanban_agent": "claude",
-		"review_stages": map[string]any{
-			"large": map[string]any{"PM": "required"},
-		},
-		"agents": map[string]any{
-			"helper": map[string]any{"args": []any{"new"}},
-		},
+		"kanban_agent":  "claude",
+		"review_stages": map[string]any{"large": map[string]any{"PM": "required"}},
+		"agents":        map[string]any{"helper": map[string]any{"args": []any{"new"}}},
 	}
 	merged := deepMerge(base, overlay)
-	if merged["kanban_agent"] != "claude" {
-		t.Fatalf("scalar replace: %v", merged["kanban_agent"])
-	}
+	testassert.Eq(t, merged["kanban_agent"], any("claude"), "scalar replace")
 	stages := merged["review_stages"].(map[string]any)
-	large := stages["large"].(map[string]any)
-	small := stages["small"].(map[string]any)
-	if large["PM"] != "required" || large["QA"] != "auto" {
-		t.Fatalf("nested object merge: %#v", large)
-	}
-	if small["PM"] != "auto" || small["QA"] != "skip" {
-		t.Fatalf("untouched nested object: %#v", small)
-	}
+	large, small := stages["large"].(map[string]any), stages["small"].(map[string]any)
+	testassert.False(t, large["PM"] != "required" || large["QA"] != "auto", "nested object merge: %#v", large)
+	testassert.False(t, small["PM"] != "auto" || small["QA"] != "skip", "untouched nested object: %#v", small)
 	args := merged["agents"].(map[string]any)["helper"].(map[string]any)["args"].([]any)
-	if len(args) != 1 || args[0] != "new" {
-		t.Fatalf("array replace: %#v", args)
-	}
-	if base["kanban_agent"] != "codex" {
-		t.Fatal("deepMerge must not mutate the base map")
-	}
+	testassert.DeepEq(t, args, []any{"new"}, "array replace")
+	testassert.Eq(t, base["kanban_agent"], any("codex"), "deepMerge must not mutate the base map")
 	full := deepMerge(minimalPayload(nil), map[string]any{
-		"kanban_agent": "claude",
-		"review_stages": map[string]any{
-			"large": map[string]any{"PM": "required"},
-		},
+		"kanban_agent":  "claude",
+		"review_stages": map[string]any{"large": map[string]any{"PM": "required"}},
 	})
-	if _, err := Validate(full); err != nil {
-		t.Fatalf("merged payload must validate: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(Validate(full)), "merged payload must validate")
 }
 
 func TestOverlayPathGitAndNonGitLookup(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	overlay := filepath.Join(main, OverlayFilename)
-	writeJSONFile(t, overlay, map[string]any{"kanban_agent": "claude"})
-	scope := filepath.Join(root, "config.json")
-	writeScopeFile(t, scope)
+	r := setupRepoScope(t)
+	writeJSONFile(t, r.overlay, map[string]any{"kanban_agent": "claude"})
+	subdir := filepath.Join(r.main, "internal", "pkg")
+	testassert.NoErr(t, os.MkdirAll(subdir, 0o755))
+	worktree := filepath.Join(r.root, "task-wt")
+	runGit(t, r.main, "worktree", "add", "-q", worktree)
 
-	subdir := filepath.Join(main, "internal", "pkg")
-	if err := os.MkdirAll(subdir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	worktree := filepath.Join(root, "task-wt")
-	runGit(t, main, "worktree", "add", "-q", worktree)
-
-	for _, dir := range []string{main, subdir, worktree} {
+	for _, dir := range []string{r.main, subdir, worktree} {
 		t.Chdir(dir)
 		got, err := OverlayPath("")
-		if err != nil {
-			t.Fatalf("%s: %v", dir, err)
-		}
-		assertSameRealPath(t, got, overlay)
-		cfg, err := Load(true)
-		if err != nil {
-			t.Fatalf("%s load: %v", dir, err)
-		}
-		if cfg.KanbanAgent != "claude" {
-			t.Fatalf("%s merged agent=%s", dir, cfg.KanbanAgent)
-		}
-		scopeCfg, err := LoadScope(true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if scopeCfg.KanbanAgent != "codex" {
-			t.Fatalf("scope agent leaked overlay: %s", scopeCfg.KanbanAgent)
-		}
+		testassert.NoErr(t, err, "%s", dir)
+		assertSameRealPath(t, got, r.overlay)
+		testassert.Eq(t, mustLoad(t, true).KanbanAgent, "claude", "%s merged agent", dir)
+		testassert.Eq(t, mustLoadScope(t, true).KanbanAgent, "codex", "scope agent leaked overlay")
 	}
+	testassert.NoErr(t, os.Remove(r.overlay))
+	t.Chdir(r.main)
+	testassert.Eq(t, mustLoad(t, true).KanbanAgent, "codex", "after delete want scope agent")
 
-	if err := os.Remove(overlay); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(main)
-	cfg, err := Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.KanbanAgent != "codex" {
-		t.Fatalf("after delete want scope agent, got %s", cfg.KanbanAgent)
-	}
-
-	nongit := filepath.Join(root, "plain", "nested")
-	if err := os.MkdirAll(nongit, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plainOverlay := filepath.Join(root, "plain", OverlayFilename)
+	nongit := filepath.Join(r.root, "plain", "nested")
+	testassert.NoErr(t, os.MkdirAll(nongit, 0o755))
+	plainOverlay := filepath.Join(r.root, "plain", OverlayFilename)
 	writeJSONFile(t, plainOverlay, map[string]any{"kanban_agent": "grok"})
 	t.Chdir(nongit)
 	got, err := OverlayPath("")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	assertSameRealPath(t, got, plainOverlay)
-	cfg, err = Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.KanbanAgent != "grok" {
-		t.Fatalf("non-git walk agent=%s", cfg.KanbanAgent)
-	}
+	testassert.Eq(t, mustLoad(t, true).KanbanAgent, "grok", "non-git walk agent")
 }
 
-func TestLoadMergesReviewStagesAfterNormalizingFlatScope(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scope := filepath.Join(root, "config.json")
-	t.Setenv(EnvConfig, scope)
-	payload := minimalPayload(map[string]any{
-		"review_stages": map[string]any{"PM": "auto", "QA": "skip", "CSA": "auto", "Hacker": "auto"},
+func TestLoadMergesNormalizedFlatReviewStages(t *testing.T) {
+	t.Run("flat scope", func(t *testing.T) {
+		r := setupRepo(t)
+		writeJSONFile(t, r.scope, minimalPayload(map[string]any{
+			"review_stages": map[string]any{"PM": "auto", "QA": "skip", "CSA": "auto", "Hacker": "auto"},
+		}))
+		writeJSONFile(t, r.overlay, map[string]any{"review_stages": map[string]any{"large": map[string]any{"PM": "required"}}})
+		cfg := mustLoad(t, false)
+		testassert.Eq(t, cfg.ReviewStages["large"]["PMQA"], "required", "overlay large.PMQA")
+		testassert.Eq(t, cfg.ReviewStages["small"]["PMQA"], "auto", "small.PMQA should stay normalized scope value")
 	})
-	writeJSONFile(t, scope, payload)
-	writeJSONFile(t, filepath.Join(main, OverlayFilename), map[string]any{
-		"review_stages": map[string]any{"large": map[string]any{"PM": "required"}},
-	})
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ReviewStages["large"]["PMQA"] != "required" {
-		t.Fatalf("overlay large.PMQA=%s", cfg.ReviewStages["large"]["PMQA"])
-	}
-	if cfg.ReviewStages["small"]["PMQA"] != "auto" {
-		t.Fatalf("small.PMQA should stay the normalized scope value: %s", cfg.ReviewStages["small"]["PMQA"])
-	}
-}
-
-func TestLoadMergesReviewStagesAfterNormalizingFlatOverlay(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scope := filepath.Join(root, "config.json")
-	writeScopeFile(t, scope)
-	writeJSONFile(t, filepath.Join(main, OverlayFilename), map[string]any{
-		"review_stages": map[string]any{"PM": "required"},
-	})
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ReviewStages["large"]["PMQA"] != "required" || cfg.ReviewStages["small"]["PMQA"] != "required" {
-		t.Fatalf("flat overlay PM should apply to both scales: %+v", cfg.ReviewStages)
-	}
-	for _, scale := range []string{"large", "small"} {
-		if cfg.ReviewStages[scale]["Security"] != "auto" {
-			t.Fatalf("%s.Security should stay the scope default: %+v", scale, cfg.ReviewStages)
+	t.Run("flat overlay", func(t *testing.T) {
+		r := setupRepoScope(t)
+		writeJSONFile(t, r.overlay, map[string]any{"review_stages": map[string]any{"PM": "required"}})
+		cfg := mustLoad(t, false)
+		testassert.Eq(t, cfg.ReviewStages["large"]["PMQA"], "required")
+		testassert.Eq(t, cfg.ReviewStages["small"]["PMQA"], "required")
+		for _, scale := range TaskScales {
+			testassert.Eq(t, cfg.ReviewStages[scale]["Security"], "auto", "%s.Security", scale)
 		}
-	}
-	scopeCfg, err := LoadScope(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scopeCfg.ReviewStages["large"]["PMQA"] != "auto" || scopeCfg.ReviewStages["small"]["PMQA"] != "auto" {
-		t.Fatalf("flat overlay must not rewrite scope review_stages: %+v", scopeCfg.ReviewStages)
-	}
+		scopeCfg := mustLoadScope(t, false)
+		testassert.Eq(t, scopeCfg.ReviewStages["large"]["PMQA"], "auto")
+		testassert.Eq(t, scopeCfg.ReviewStages["small"]["PMQA"], "auto")
+	})
 }
 
 func TestOverlayRejectsForbiddenUnknownInvalidAndUnsafeFiles(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	writeScopeFile(t, filepath.Join(root, "config.json"))
-	overlay := filepath.Join(main, OverlayFilename)
-
-	writeJSONFile(t, overlay, map[string]any{"schema_version": 1, "kanban_agent": "claude"})
-	_, err := Load(true)
-	if err == nil || !strings.Contains(err.Error(), overlay) || !strings.Contains(err.Error(), "schema_version") {
-		t.Fatalf("forbidden key: %v", err)
+	r := setupRepoScope(t)
+	for _, tc := range []struct {
+		key     string
+		payload map[string]any
+	}{
+		{"schema_version", map[string]any{"schema_version": 1, "kanban_agent": "claude"}},
+		{"welcome_complete", map[string]any{"welcome_complete": true}},
+	} {
+		writeJSONFile(t, r.overlay, tc.payload)
+		err := testassert.ErrOf(Load(true))
+		testassert.ErrContains(t, err, r.overlay, "forbidden %s", tc.key)
+		testassert.ErrContains(t, err, tc.key, "forbidden %s", tc.key)
 	}
 
-	writeJSONFile(t, overlay, map[string]any{"welcome_complete": true})
-	_, err = Load(true)
-	if err == nil || !strings.Contains(err.Error(), overlay) || !strings.Contains(err.Error(), "welcome_complete") {
-		t.Fatalf("forbidden welcome: %v", err)
-	}
+	writeJSONFile(t, r.overlay, map[string]any{"retired_feature": true})
+	testassert.NoErr(t, testassert.ErrOf(Load(true)), "unknown overlay key must not fail the load")
 
-	writeJSONFile(t, overlay, map[string]any{"retired_feature": true})
-	if _, err = Load(true); err != nil {
-		t.Fatalf("an unknown overlay key must not fail the load: %v", err)
-	}
-
-	if err := os.WriteFile(overlay, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = Load(true)
-	if err == nil || !strings.Contains(err.Error(), overlay) {
-		t.Fatalf("invalid json: %v", err)
-	}
-
-	if err := os.Remove(overlay); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(overlay, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_, err = OverlayPath("")
-	if err == nil || !strings.Contains(err.Error(), overlay) {
-		t.Fatalf("directory overlay: %v", err)
-	}
-	if err := os.Remove(overlay); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteFile(t, r.overlay, "{")
+	testassert.ErrContains(t, testassert.ErrOf(Load(true)), r.overlay, "invalid json")
+	testassert.NoErr(t, os.Remove(r.overlay))
+	testassert.NoErr(t, os.Mkdir(r.overlay, 0o755))
+	testassert.ErrContains(t, testassert.ErrOf(OverlayPath("")), r.overlay, "directory overlay")
+	testassert.NoErr(t, os.Remove(r.overlay))
 
 	if runtime.GOOS == "windows" {
 		return
 	}
-	target := filepath.Join(main, "target.json")
+	target := filepath.Join(r.main, "target.json")
 	writeJSONFile(t, target, map[string]any{"kanban_agent": "claude"})
-	if err := os.Symlink(target, overlay); err != nil {
-		t.Fatal(err)
-	}
-	_, err = OverlayPath("")
-	if err == nil || !strings.Contains(err.Error(), overlay) {
-		t.Fatalf("symlink overlay: %v", err)
-	}
+	testassert.NoErr(t, os.Symlink(target, r.overlay))
+	testassert.ErrContains(t, testassert.ErrOf(OverlayPath("")), r.overlay, "symlink overlay")
 }
 
 func TestWritesDoNotCopyOverlayValuesIntoScope(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scope := filepath.Join(root, "config.json")
-	writeScopeFile(t, scope)
-	overlay := filepath.Join(main, OverlayFilename)
-	originalOverlay := writeJSONFile(t, overlay, map[string]any{"kanban_agent": "claude"})
+	r := setupRepoScope(t)
+	originalOverlay := string(writeJSONFile(t, r.overlay, map[string]any{"kanban_agent": "claude"}))
 
 	assertIsolated := func(t *testing.T) {
 		t.Helper()
-		data, err := os.ReadFile(overlay)
-		if err != nil || !bytes.Equal(data, originalOverlay) {
-			t.Fatalf("overlay bytes changed: %s", data)
-		}
-		scopeCfg, err := LoadScope(true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if scopeCfg.KanbanAgent == "claude" {
-			t.Fatal("overlay-only kanban_agent written back into the scope file")
-		}
-		merged, err := Load(true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if merged.KanbanAgent != "claude" {
-			t.Fatalf("runtime merge lost overlay: %s", merged.KanbanAgent)
-		}
+		testassert.Eq(t, testkit.ReadFile(t, r.overlay), originalOverlay, "overlay bytes changed")
+		testassert.NotEq(t, mustLoadScope(t, true).KanbanAgent, "claude", "overlay-only kanban_agent written back into scope")
+		testassert.Eq(t, mustLoad(t, true).KanbanAgent, "claude", "runtime merge lost overlay")
 	}
 
-	scopeCfg, err := LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	scopeCfg := mustLoadScope(t, true)
 	scopeCfg.Language = "ja"
-	if _, err := Save(scopeCfg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(Save(scopeCfg)))
 	assertIsolated(t)
-
-	if _, err := Update(func(cfg *Config) error {
+	testassert.NoErr(t, testassert.ErrOf(Update(func(cfg *Config) error {
 		cfg.Launcher = "foreground"
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})))
 	assertIsolated(t)
 
-	baseline, err := LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	baseline := mustLoadScope(t, true)
 	edited := Clone(baseline)
 	edited.TUI.Theme = "dark"
-	if _, err := SaveIfUnchanged(edited, baseline); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(SaveIfUnchanged(edited, baseline)))
 	assertIsolated(t)
 }
 
 func TestRepairLeavesOverlayBytesAndValuesOutOfScope(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scope := filepath.Join(root, "config.json")
-	t.Setenv(EnvConfig, scope)
-	original := []byte(`{
+	r := setupRepo(t)
+	testkit.WriteFile(t, r.scope, `{
 		"schema_version": 999, "welcome_complete": true, "kanban_agent": "codex",
 		"launcher": "foreground", "language": "en",
 		"reviewers": {"PM":"codex","QA":"bad","CSA":"codex","Hacker":"codex"}
 	}`)
-	if err := os.WriteFile(scope, original, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	overlay := filepath.Join(main, OverlayFilename)
-	originalOverlay := writeJSONFile(t, overlay, map[string]any{"kanban_agent": "claude", "language": "ja"})
+	originalOverlay := string(writeJSONFile(t, r.overlay, map[string]any{"kanban_agent": "claude", "language": "ja"}))
 
-	cfg, result, err := Repair(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Changed {
-		t.Fatal("expected a repaired scope file")
-	}
-	if cfg.KanbanAgent != "codex" || cfg.Language != "en" {
-		t.Fatalf("repair used overlay values: agent=%s language=%s", cfg.KanbanAgent, cfg.Language)
-	}
-	data, err := os.ReadFile(overlay)
-	if err != nil || !bytes.Equal(data, originalOverlay) {
-		t.Fatalf("repair changed overlay bytes: %s", data)
-	}
-	scopeCfg, err := LoadScope(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scopeCfg.KanbanAgent == "claude" || scopeCfg.Language == "ja" {
-		t.Fatalf("repaired scope contains overlay-only values: %+v", scopeCfg)
-	}
+	cfg, result := mustRepair(t)
+	testassert.True(t, result.Changed, "expected a repaired scope file")
+	testassert.Eq(t, cfg.KanbanAgent, "codex", "repair used overlay agent")
+	testassert.Eq(t, cfg.Language, "en", "repair used overlay language")
+	testassert.Eq(t, testkit.ReadFile(t, r.overlay), originalOverlay, "repair changed overlay bytes")
+	scopeCfg := mustLoadScope(t, false)
+	testassert.NotEq(t, scopeCfg.KanbanAgent, "claude", "repaired scope contains overlay agent")
+	testassert.NotEq(t, scopeCfg.Language, "ja", "repaired scope contains overlay language")
 }
 
 func TestConfiguredLanguageUsesOverlay(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	scope := filepath.Join(root, "config.json")
-	t.Setenv(EnvConfig, scope)
-	payload := minimalPayload(map[string]any{
-		"welcome_complete": true,
-		"language":         "en",
-	})
-	writeJSONFile(t, scope, payload)
-	if ConfiguredLanguage() != "en" {
-		t.Fatalf("scope language=%q", ConfiguredLanguage())
-	}
-	writeJSONFile(t, filepath.Join(main, OverlayFilename), map[string]any{"language": "ja"})
-	if ConfiguredLanguage() != "ja" {
-		t.Fatalf("overlay language=%q", ConfiguredLanguage())
-	}
-	if ConfiguredScopeLanguage() != "en" {
-		t.Fatalf("scope language accessor=%q", ConfiguredScopeLanguage())
-	}
-	scopeCfg, err := LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scopeCfg.Language != "en" {
-		t.Fatalf("overlay language written back to scope: %s", scopeCfg.Language)
-	}
-}
-
-func TestValidateOverlayMergeUsesRawRulesSemantics(t *testing.T) {
-	scope := DefaultConfig()
-	scope.WelcomeComplete = true
-	encoded, err := json.Marshal(scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := decodeJSON(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
-		t.Fatal("scope object")
-	}
-	delete(obj, "rules")
-	overlay := map[string]any{"rules": map[string]any{"git": false}}
-	if err := ValidateOverlayMerge(obj, overlay); err != nil {
-		t.Fatalf("raw merge: %v", err)
-	}
-	if _, err := ApplyOverlay(scope, overlay); err == nil {
-		t.Fatal("filled ApplyOverlay should reject task_groups without git")
-	}
+	r := setupRepo(t)
+	writeJSONFile(t, r.scope, minimalPayload(map[string]any{"welcome_complete": true, "language": "en"}))
+	testassert.Eq(t, ConfiguredLanguage(), "en", "scope language")
+	writeJSONFile(t, r.overlay, map[string]any{"language": "ja"})
+	testassert.Eq(t, ConfiguredLanguage(), "ja", "overlay language")
+	testassert.Eq(t, ConfiguredScopeLanguage(), "en", "scope language accessor")
+	testassert.Eq(t, mustLoadScope(t, true).Language, "en", "overlay language written back to scope")
 }
 
 func TestApplyOverlayMergesLanguageWithoutMutatingScope(t *testing.T) {
-	scope := DefaultConfig()
-	scope.WelcomeComplete = true
+	scope := completeDefaultConfig()
 	scope.Language = "en"
 	scope.KanbanAgent = "codex"
-	merged, err := ApplyOverlay(scope, map[string]any{"language": "ja", "kanban_agent": "claude"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if merged.Language != "ja" || merged.KanbanAgent != "claude" {
-		t.Fatalf("merged lang=%s agent=%s", merged.Language, merged.KanbanAgent)
-	}
-	if scope.Language != "en" || scope.KanbanAgent != "codex" {
-		t.Fatalf("scope mutated: lang=%s agent=%s", scope.Language, scope.KanbanAgent)
-	}
-	cloned, err := ApplyOverlay(scope, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cloned.Language != "en" || cloned == scope {
-		t.Fatal("nil overlay should clone the scope")
-	}
+	merged := mustApplyOverlay(t, scope, map[string]any{"language": "ja", "kanban_agent": "claude"})
+	testassert.Eq(t, merged.Language, "ja")
+	testassert.Eq(t, merged.KanbanAgent, "claude")
+	testassert.Eq(t, scope.Language, "en", "scope mutated")
+	testassert.Eq(t, scope.KanbanAgent, "codex", "scope mutated")
+	cloned := mustApplyOverlay(t, scope, nil)
+	testassert.Eq(t, cloned.Language, "en")
+	testassert.NotEq(t, cloned, scope, "nil overlay should clone the scope")
 }
 
 func TestFormatConfigLinesIncludesOverlayPath(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	writeScopeFile(t, filepath.Join(root, "config.json"))
-	overlay := filepath.Join(main, OverlayFilename)
-	writeJSONFile(t, overlay, map[string]any{"kanban_agent": "claude"})
+	r := setupRepoScope(t)
+	writeJSONFile(t, r.overlay, map[string]any{"kanban_agent": "claude"})
+	joined := mustFormatLines(t, mustLoad(t, true))
+	testassert.Contains(t, joined, Text("config.overlay_file")+": ")
+	testassert.Contains(t, joined, r.overlay)
+}
 
-	cfg, err := Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines, err := FormatConfigLines(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, Text("config.overlay_file")+": ") || !strings.Contains(joined, overlay) {
-		t.Fatalf("missing overlay path:\n%s", joined)
-	}
+// After KeepEmptyOverlay, reads leave an empty overlay and take no lock: a run that promised to
+// write nothing only reads the configuration.
+func TestKeepEmptyOverlayLeavesItInPlace(t *testing.T) {
+	r := setupRepoScope(t)
+	writeJSONFile(t, r.overlay, map[string]any{})
+	t.Cleanup(KeepEmptyOverlay())
+	before, err := os.ReadDir(r.root)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(Load(false)))
+	BindEffectiveLanguage()
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(r.overlay)), "the empty overlay was removed")
+	after, err := os.ReadDir(r.root)
+	testassert.NoErr(t, err)
+	testassert.Len(t, after, len(before), "a read left a file beside the scope config")
 }
 
 func TestLoadDeletesEmptyOverlay(t *testing.T) {
-	setupHome(t)
-	root := t.TempDir()
-	main := initGitRepo(t, filepath.Join(root, "repo"))
-	t.Chdir(main)
-	writeScopeFile(t, filepath.Join(root, "config.json"))
-	overlay := filepath.Join(main, OverlayFilename)
+	r := setupRepoScope(t)
+	writeJSONFile(t, r.overlay, map[string]any{})
+	testassert.NoErr(t, testassert.ErrOf(Load(false)))
+	assertNotExist(t, r.overlay, "empty overlay object must be deleted on load")
 
-	writeJSONFile(t, overlay, map[string]any{})
-	if _, err := Load(false); err != nil {
-		t.Fatal(err)
+	testkit.WriteFile(t, r.overlay, " \n")
+	testassert.NoErr(t, testassert.ErrOf(Load(false)))
+	assertNotExist(t, r.overlay, "whitespace-only overlay must be deleted on load")
+
+	writeJSONFile(t, r.overlay, map[string]any{"language": "ja"})
+	testassert.Eq(t, mustLoad(t, false).Language, "ja", "non-empty overlay override lost")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(r.overlay)), "non-empty overlay must be kept")
+}
+
+func TestOptionsTargetsAreScopeAndOverlay(t *testing.T) {
+	testassert.DeepEq(t, OptionsTargets(), []string{TargetScope, TargetOverlay})
+}
+
+func TestOverlayHasTreatsFalseEmptyAndEqualAsOverride(t *testing.T) {
+	overlay := map[string]any{
+		"tui":    map[string]any{"single": false, "theme": ""},
+		"rules":  map[string]any{"code": false},
+		"agents": map[string]any{"helper": map[string]any{"args": []any{}}},
 	}
-	if _, err := os.Stat(overlay); !os.IsNotExist(err) {
-		t.Fatal("empty overlay object must be deleted on load")
+	testassert.True(t, OverlayHas(overlay, "tui", "single"), "false must be an explicit override")
+	testassert.True(t, OverlayHas(overlay, "tui", "theme"), "empty string must be an explicit override")
+	testassert.True(t, OverlayHas(overlay, "rules", "code"), "false rule must be an explicit override")
+	testassert.True(t, OverlayHas(overlay, "agents", "helper", "args"), "empty array must be an explicit override")
+	testassert.False(t, OverlayHas(overlay, "language"), "missing key is inherit")
+	testassert.False(t, OverlayHas(overlay, "tui", "columns"), "missing nested key is inherit")
+}
+
+func TestOverlaySetAndDeletePruneEmptyParents(t *testing.T) {
+	overlay := map[string]any{"language": "ja"}
+	OverlaySet(overlay, "dark", "tui", "theme")
+	OverlaySet(overlay, 3, "tui", "columns")
+	testassert.True(t, OverlayHas(overlay, "tui", "theme"))
+	testassert.True(t, OverlayHas(overlay, "tui", "columns"))
+	OverlayDelete(overlay, "tui", "theme")
+	testassert.False(t, OverlayHas(overlay, "tui", "theme"))
+	testassert.True(t, OverlayHas(overlay, "tui", "columns"))
+	testassert.True(t, OverlayHas(overlay, "language"), "unrelated key was removed")
+	OverlayDelete(overlay, "tui", "columns")
+	testassert.False(t, OverlayHas(overlay, "tui"), "empty tui parent should be pruned")
+	testassert.True(t, OverlayHas(overlay, "language"), "language should remain")
+}
+
+func TestResolveOverlayLocationGitWorktreeAndNonGit(t *testing.T) {
+	r := setupRepo(t)
+	subdir := filepath.Join(r.main, "internal", "pkg")
+	testassert.NoErr(t, os.MkdirAll(subdir, 0o755))
+	worktree := filepath.Join(r.root, "task-wt")
+	runGit(t, r.main, "worktree", "add", "-q", worktree)
+
+	for _, dir := range []string{r.main, subdir, worktree} {
+		loc, err := ResolveOverlayLocation(dir)
+		testassert.NoErr(t, err, "%s", dir)
+		assertSameRealPath(t, loc.ProjectRoot, r.main)
+		assertSameRealPath(t, loc.Path, r.overlay)
+		testassert.False(t, loc.Exists, "%s: missing overlay should not exist yet", dir)
 	}
 
-	if err := os.WriteFile(overlay, []byte(" \n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(overlay); !os.IsNotExist(err) {
-		t.Fatal("whitespace-only overlay must be deleted on load")
-	}
+	writeJSONFile(t, r.overlay, map[string]any{"kanban_agent": "claude"})
+	loc, err := ResolveOverlayLocation(worktree)
+	testassert.NoErr(t, err)
+	testassert.True(t, loc.Exists, "existing overlay should be reported")
 
-	writeJSONFile(t, overlay, map[string]any{"language": "ja"})
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
+	plain := filepath.Join(r.root, "plain", "nested")
+	testassert.NoErr(t, os.MkdirAll(plain, 0o755))
+	loc, err = ResolveOverlayLocation(plain)
+	testassert.NoErr(t, err)
+	assertSameRealPath(t, loc.ProjectRoot, plain)
+	assertSameRealPath(t, loc.Path, filepath.Join(plain, OverlayFilename))
+	testassert.False(t, loc.Exists, "non-git create target must not claim the file exists")
+
+	existing := filepath.Join(r.root, "plain", OverlayFilename)
+	writeJSONFile(t, existing, map[string]any{"language": "ja"})
+	loc, err = ResolveOverlayLocation(plain)
+	testassert.NoErr(t, err)
+	assertSameRealPath(t, loc.Path, existing)
+	testassert.True(t, loc.Exists, "walk-up should reuse the existing overlay")
+}
+
+func TestSaveOverlayCreatesSparseFileAndDeletesWhenEmpty(t *testing.T) {
+	r := setupRepoScope(t)
+	assertNotExist(t, r.overlay, "overlay should not exist before first override")
+	saved, err := SaveOverlayIfUnchanged(r.overlay, map[string]any{}, map[string]any{})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, saved, r.overlay, "empty save path")
+	assertNotExist(t, r.overlay, "empty overlay must not create a file")
+
+	overlay := map[string]any{"language": "ja", "tui": map[string]any{"theme": "dark"}}
+	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, overlay, map[string]any{})))
+	assertNotExist(t, r.overlay+".lock", "overlay save left a lock sidecar in the project root")
+	raw := mustReadOverlay(t, r.overlay)
+	testassert.Eq(t, raw["language"], any("ja"))
+	testassert.NoKey(t, raw, "kanban_agent", "save copied an inherited key")
+	testassert.NoKey(t, raw, "schema_version", "save wrote forbidden key")
+	testassert.Nil(t, raw["welcome_complete"], "save wrote forbidden key")
+
+	scopeCfg := mustLoadScope(t, true)
+	testassert.NotEq(t, scopeCfg.Language, "ja", "overlay leaked into scope")
+	testassert.NotEq(t, scopeCfg.TUI.Theme, "dark", "overlay leaked into scope")
+	merged := mustLoad(t, true)
+	testassert.Eq(t, merged.Language, "ja")
+	testassert.Eq(t, merged.TUI.Theme, "dark")
+
+	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, map[string]any{}, overlay)))
+	assertNotExist(t, r.overlay, "restoring every key should delete the overlay file")
+}
+
+func TestSaveOverlayRejectsConflictAndInvalidMerge(t *testing.T) {
+	r := setupRepoScope(t)
+	testassert.Err(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, map[string]any{"welcome_complete": true}, map[string]any{})), "forbidden key must fail before write")
+	assertNotExist(t, r.overlay, "failed save created a file")
+
+	first := map[string]any{"language": "ja"}
+	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, first, map[string]any{})))
+	testassert.Err(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, map[string]any{"language": "en"}, map[string]any{})), "stale baseline should conflict")
+	onDisk := testkit.ReadJSON[map[string]any](t, r.overlay)
+	testassert.Eq(t, onDisk["language"], any("ja"), "conflict overwrote disk")
+}
+
+func TestSaveOverlayIgnoresKANDERConfigPath(t *testing.T) {
+	r := setupRepo(t)
+	scope := filepath.Join(r.root, "alt-config.json")
+	writeScopeFile(t, scope)
+	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, map[string]any{"launcher": "foreground"}, map[string]any{})))
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(scope)))
+	testassert.NotEq(t, mustLoadScope(t, true).Launcher, "foreground", "overlay save rewrote KANDER_CONFIG")
+	testassert.Eq(t, mustReadOverlay(t, r.overlay)["launcher"], any("foreground"))
+}
+
+func TestMergeScopeAndOverlayKeepsExplicitEqualOverride(t *testing.T) {
+	scope := completeDefaultConfig()
+	scope.Language = "en"
+	overlay := map[string]any{"language": "en"}
+	merged, err := MergeScopeAndOverlay(scope, overlay)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, merged.Language, "en")
+	testassert.True(t, OverlayHas(overlay, "language"), "explicit equal value must stay an override")
+}
+
+func TestSaveOverlayRejectsPartialTUIOnLegacyScope(t *testing.T) {
+	r := setupRepo(t)
+	raw := mustDocument(t, completeDefaultConfig())
+	delete(raw, "tui")
+	writeJSONFile(t, r.scope, raw)
+
+	testassert.Err(t, testassert.ErrOf(SaveOverlayIfUnchanged(r.overlay, map[string]any{"tui": map[string]any{"theme": "dark"}}, map[string]any{})), "partial tui overlay must fail against a scope that omits tui")
+	assertNotExist(t, r.overlay, "failed save created a file")
+	testassert.NoErr(t, testassert.ErrOf(LoadScope(true)), "legacy scope without tui should still load")
+}
+
+func TestOverlayHasCustomization(t *testing.T) {
+	cases := []struct {
+		name    string
+		overlay map[string]any
+		want    bool
+	}{
+		{"nil", nil, false},
+		{"empty", map[string]any{}, false},
+		{"project only", map[string]any{"project": map[string]any{"name": "x"}}, false},
+		{"server and project", map[string]any{"server": map[string]any{"url": "http://127.0.0.1:7878"}, "project": map[string]any{"name": "x"}}, false},
+		{"binding and retired rules", map[string]any{"project": map[string]any{"name": "x"}, "rules": map[string]any{"code": false}}, false},
+		{"binding and retired install_rules", map[string]any{"project": map[string]any{"name": "x"}, "install_rules": true}, false},
+		{"retired agent field only", map[string]any{"project": map[string]any{"name": "x"}, "agents": map[string]any{"helper": map[string]any{"install_rules": true}}}, false},
+		{"binding and empty agents", map[string]any{"project": map[string]any{"name": "x"}, "agents": map[string]any{}}, false},
+		{"kanban_agents", map[string]any{"project": map[string]any{"name": "x"}, "kanban_agents": map[string]any{"large": "codex"}}, true},
+		{"models", map[string]any{"project": map[string]any{"name": "x"}, "models": map[string]any{"kanban": map[string]any{}}}, true},
+		{"review_stages", map[string]any{"project": map[string]any{"name": "x"}, "review_stages": map[string]any{"large": map[string]any{"PMQA": "skip"}}}, true},
+		{"agent with real field", map[string]any{"agents": map[string]any{"helper": map[string]any{"path": "helper", "install_rules": true}}}, true},
+		{"customization without binding", map[string]any{"language": "ja"}, true},
 	}
-	if cfg.Language != "ja" {
-		t.Fatalf("non-empty overlay override lost: %s", cfg.Language)
-	}
-	if _, err := os.Stat(overlay); err != nil {
-		t.Fatal("non-empty overlay must be kept")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := CloneOverlay(tc.overlay)
+			testassert.Eq(t, OverlayHasCustomization(tc.overlay), tc.want)
+			testassert.True(t, overlayMapsEqual(before, CloneOverlay(tc.overlay)), "overlay modified: %#v", tc.overlay)
+		})
 	}
 }

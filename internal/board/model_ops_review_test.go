@@ -3,7 +3,6 @@ package board
 import (
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -12,7 +11,7 @@ import (
 const (
 	modelPlanID     = "model-plan"
 	modelStrayBatch = "model-stray"
-	modelMaxRuns    = 2 // a third full run adds no state a second run does not reach
+	modelMaxRuns    = 2
 )
 
 var modelFinding = ReviewFinding{ID: "PMQA-01", Tier: "medium", Text: "model finding", Evidence: "model.go:1"}
@@ -107,7 +106,6 @@ func (w *modelWorld) closeBatch(id string, facts modelBatchFacts) error {
 	return err
 }
 
-// chain returns the run IDs from head back to its root.
 func (b modelBatchFacts) chain(head modelRunFacts) map[string]bool {
 	chain := map[string]bool{}
 	for id := head.id; id != ""; {
@@ -135,13 +133,9 @@ func (w *modelWorld) dispose(m *modelMember, run modelRunFacts, batch, finding s
 		return err
 	}
 	d := ReviewDisposition{RecordID: w.nextID("record"), RunID: run.id, FindingID: finding, BatchID: batch, TaskID: m.id, Author: MetadataFrom(s.Text, FieldOwner), ReportHash: run.report, Original: modelFinding.Text, Status: "rejected", Basis: "model record"}
-	if a := authFrom(s.Text); a.DispatchID != "" {
-		d.Authorization = &a
-	}
 	return SubmitReviewDisposition(w.root, d, s.Revision)
 }
 
-// withdraw is the orchestrator's record for a finding of an excluded member.
 func (w *modelWorld) withdraw(m *modelMember, run modelRunFacts, batch, finding string) error {
 	s, err := w.snapshot(m)
 	if err != nil {
@@ -160,12 +154,8 @@ func (w *modelWorld) withdraw(m *modelMember, run modelRunFacts, batch, finding 
 	return SubmitReviewDisposition(w.root, d, s.Revision)
 }
 
-// open reports a batch that can still close: a batch with no member left neither
-// closes nor waits.
 func (b modelBatchFacts) open() bool { return !b.closed && len(b.live) > 0 }
 
-// quiet reports that no launcher is mid-start. A review needs a delivered
-// commit, so no review command races a starting executor.
 func (f *modelFacts) quiet() bool {
 	return !slices.ContainsFunc(f.world.members, func(m *modelMember) bool { return m.launcher != nil })
 }
@@ -187,16 +177,13 @@ func (r modelReviewFacts) firstClosed() (modelBatchFacts, bool) {
 	return r.batches[at], true
 }
 
-// oldStrayRun writes what v1.0.0 left: a run with one finding in a batch outside the
-// plan, on the range of b. No current path can write it, so the plan pointers step
-// aside for the run.
 func (w *modelWorld) oldStrayRun(b modelBatchFacts) (err error) {
 	for _, id := range b.live {
 		path := control(w.root, "groups", reviewControlGroup, "task-plans", id+".json")
-		if err = os.Rename(path, path+".moved"); err != nil {
+		if err = boardRenamePath(path, path+".moved"); err != nil {
 			return modelInfra(err)
 		}
-		defer func() { err = errors.Join(err, modelInfra(os.Rename(path+".moved", path))) }()
+		defer func() { err = errors.Join(err, modelInfra(boardRenamePath(path+".moved", path))) }()
 	}
 	in := b.input(w, "PMQA", "", "")
 	in.BatchID = modelStrayBatch
@@ -218,8 +205,6 @@ func (w *modelWorld) resolveStray(plan, cover string) error {
 	return ResolveReviewBatch(w.root, x, ReviewResolutionGit{CWD: "/repo", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})
 }
 
-// settleStray lets the completion tail resolve the batch an old binary left. The
-// tail needs it as its first step, and the exit search would pay one operation.
 func (w *modelWorld) settleStray() error {
 	if w.stray == "" {
 		return nil
@@ -234,7 +219,6 @@ func (w *modelWorld) settleStray() error {
 	return w.resolveStray(p.PlanID, p.Batches[0].BatchID)
 }
 
-// withdrawable names a finding an excluded member still owes.
 func (f *modelFacts) withdrawable(i int) (modelBatchFacts, modelRunFacts, string, bool) {
 	id := f.world.members[i].id
 	if !f.excluded[i] {
@@ -315,14 +299,19 @@ func modelReviewOps() []modelOp {
 		{name: "R.planChainedRequired", cli: "kander review plan: two batches named in advance, the second with PMQA required", shared: true, guard: allStarted,
 			apply: func(w *modelWorld, _ *modelMember, _ *modelFacts) error {
 				ids := w.memberIDs()
-				return w.createPlan(modelPlanID, ids, true,
-					modelPlanBatch("model-batch-1", "", ids, modelCommit(0), modelCommit(1), noReviewRequirements()),
-					modelPlanBatch("model-batch-2", "model-batch-1", ids, modelCommit(1), modelCommit(2), modelRequired()))
+				return w.createPlan(modelPlanID, ids, true, modelPlanBatch("model-batch-1", "", ids, modelCommit(0), modelCommit(1), noReviewRequirements()), modelPlanBatch("model-batch-2", "model-batch-1", ids, modelCommit(1), modelCommit(2), modelRequired()))
 			}},
 		{name: "R.planOpen", cli: "kander review plan: one unsealed batch", shared: true, guard: allStarted,
 			apply: func(w *modelWorld, _ *modelMember, _ *modelFacts) error {
 				ids := w.memberIDs()
 				return w.createPlan(modelPlanID, ids, false, modelPlanBatch("model-batch-1", "", ids, modelCommit(0), modelCommit(1), modelRequired()))
+			}},
+		{name: "R.planOpenPartial", cli: "kander review plan: one unsealed batch that names member A only", shared: true,
+
+			guard: func(f *modelFacts, i int) bool { return len(f.world.members) > 1 && allStarted(f, i) },
+			apply: func(w *modelWorld, _ *modelMember, _ *modelFacts) error {
+				ids := w.memberIDs()
+				return w.createPlan(modelPlanID, ids, false, modelPlanBatch("model-batch-1", "", ids[:1], modelCommit(0), modelCommit(1), noReviewRequirements()))
 			}},
 		run("R.run", "kander review <cwd> <base> <commit> PMQA: a full run that reports one finding", true),
 		run("R.runClean", "kander review <cwd> <base> <commit> PMQA: a full run with no findings", false),
@@ -459,8 +448,6 @@ func modelReviewOps() []modelOp {
 	}
 }
 
-// dropLast removes the last batch of the plan. A required batch leaves a debt on the
-// members still running, and marks every member it named for a later reset.
 func (w *modelWorld) dropLast(f *modelFacts) error {
 	last := f.review.batches[len(f.review.batches)-1]
 	p, err := ReadReviewPlan(w.root, last.plan)
@@ -488,8 +475,6 @@ func (r modelReviewFacts) batchOwed() bool {
 	return len(r.cycleOwed)+len(r.reviewOwed)+len(r.dropOwed) > 0
 }
 
-// appendCycleBatch gives the rebound cycles an N/A batch after the last batch. A
-// recovery or a dropped batch needs the review it owes, and N/A never discharges that.
 func (w *modelWorld) appendCycleBatch(review modelReviewFacts) error {
 	last := review.batches[len(review.batches)-1]
 	p, err := ReadReviewPlan(w.root, last.plan)
@@ -501,9 +486,31 @@ func (w *modelWorld) appendCycleBatch(review modelReviewFacts) error {
 		requirements = modelRequired()
 	}
 	ids := slices.Compact(slices.Sorted(slices.Values(slices.Concat(review.cycleOwed, review.reviewOwed, review.dropOwed))))
-	// A dropped ID stays used, so the drops of a path are part of the next ID.
+
 	batch := modelPlanBatch(fmt.Sprintf("model-cycle-%d-%d", len(review.batches), w.drops), last.id, ids, last.target, w.nextCommit(), requirements)
 	return ExtendReviewPlan(w.root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &batch, Author: "coordinator", Basis: "model cycle batch"})
+}
+
+func (w *modelWorld) appendAssignBatch(review modelReviewFacts) error {
+	last := review.batches[len(review.batches)-1]
+	p, err := ReadReviewPlan(w.root, last.plan)
+	if err != nil {
+		return modelInfra(err)
+	}
+	ids := slices.Sorted(slices.Values(review.unassigned))
+	batch := modelPlanBatch(fmt.Sprintf("model-assign-%d-%d", len(review.batches), w.drops), last.id, ids, last.target, w.nextCommit(), noReviewRequirements())
+	if err = ExtendReviewPlan(w.root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &batch, Author: "coordinator", Basis: "model assign batch"}); err != nil {
+		return err
+	}
+	review, err = w.readReview()
+	if err != nil {
+		return err
+	}
+	appended, ok := review.batch(batch.BatchID)
+	if !ok {
+		return modelInfra(errors.New("assign batch disappeared"))
+	}
+	return w.closeBatch(appended.id, appended)
 }
 
 func (w *modelWorld) rebind(m *modelMember) error {
@@ -526,18 +533,84 @@ func (w *modelWorld) sealPlan(id string) error {
 	return ExtendReviewPlan(w.root, ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: plan.Revision, Seal: true, Author: "coordinator", Basis: "model seal"})
 }
 
-// settleReview finishes the review evidence one card needs for completion: it
-// creates an N/A plan when none exists, rebinds a changed cycle, and closes each
-// open batch of the plan. An unassigned finding goes to this card; a finding
-// assigned to another card that has no record refuses the close.
+func (f *modelFacts) groupReadyToPlan(i int) bool {
+	if !f.world.group || f.review.planned() {
+		return true
+	}
+	group := MetadataFrom(f.cards[i].Text, FieldTaskGroup)
+	if group == "" {
+		return true
+	}
+	for j, s := range f.cards {
+		if MetadataFrom(s.Text, FieldTaskGroup) != group || modelTerminal(s.Entry.State) || f.excluded[j] {
+			continue
+		}
+		if s.Entry.State != "working" && s.Entry.State != "review" {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *modelWorld) unplannedPlanMembers(m *modelMember) ([]string, error) {
+	if !w.group {
+		return []string{m.id}, nil
+	}
+	var ids []string
+	err := WithTransaction(w.root, reviewLedgerScope(w.memberIDs(), true), func(tx *Transaction) error {
+		ms, e := tx.Snapshot(m.id)
+		if e != nil {
+			return e
+		}
+		group := MetadataFrom(ms.Text, FieldTaskGroup)
+		if group == "" {
+			ids = []string{m.id}
+			return nil
+		}
+		for _, member := range w.members {
+			s, e := tx.Snapshot(member.id)
+			if e != nil {
+				return e
+			}
+			if MetadataFrom(s.Text, FieldTaskGroup) != group || terminalCardState(s.Entry.State) {
+				continue
+			}
+			excluded, e := memberExcluded(tx, member.id)
+			if e != nil {
+				return e
+			}
+			if excluded {
+				continue
+			}
+			_, planned, e := readTaskPlan(tx, member.id)
+			if e != nil {
+				return e
+			}
+			if !planned {
+				ids = append(ids, member.id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, modelInfra(err)
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
 func (w *modelWorld) settleReview(m *modelMember) error {
 	p, err := ReviewTaskProgress(w.root, m.id)
 	if err != nil {
 		return err
 	}
 	if p.PlanID == "" {
+		ids, err := w.unplannedPlanMembers(m)
+		if err != nil {
+			return err
+		}
 		id := "model-na-" + strings.ToLower(m.label)
-		if err := w.createPlan(id, []string{m.id}, true, modelPlanBatch(id, "", []string{m.id}, modelCommit(0), modelCommit(1), noReviewRequirements())); err != nil {
+		if err := w.createPlan(id, ids, true, modelPlanBatch(id, "", ids, modelCommit(0), modelCommit(1), noReviewRequirements())); err != nil {
 			return err
 		}
 	} else if len(p.RebindCycles) > 0 {
@@ -554,9 +627,16 @@ func (w *modelWorld) settleReview(m *modelMember) error {
 		if !ok {
 			b, ok = review.firstOpen()
 		}
-		// A batch appends only after its predecessor closed.
+
 		if len(review.cycleOwed) > 0 || review.batchOwed() && !ok {
 			if err := w.appendCycleBatch(review); err != nil {
+				return err
+			}
+			continue
+		}
+
+		if len(review.unassigned) > 0 && !ok {
+			if err := w.appendAssignBatch(review); err != nil {
 				return err
 			}
 			continue
@@ -590,9 +670,6 @@ func (w *modelWorld) sealOpenPlans(review modelReviewFacts) error {
 	return nil
 }
 
-// settleBatch brings a batch to a closable state: every run assigned, every
-// assigned finding recorded by a card that can still record it, and a run of
-// each required role at the batch target.
 func (w *modelWorld) settleBatch(m *modelMember, id string) error {
 	refresh := func() (modelBatchFacts, error) {
 		review, err := w.readReview()

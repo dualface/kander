@@ -5,10 +5,10 @@ import (
 	"os"
 	"testing"
 
-	"github.com/dualface/kander/internal/launch"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/terminal"
-	"github.com/dualface/kander/internal/terminal/builtin"
+	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
 // exitResponseBackend makes the malformed response arrive after the exit prompt.
@@ -56,7 +56,8 @@ func TestHerdrStringResultStillRetainsContainer(t *testing.T) {
 		original := *command
 		original.Kind = kind
 		fake := &exitResponseBackend{Backend: backend, failure: &original}
-		_, err := cleanupAgentContainer(fake, terminal.Address{Container: "w1:t1", Pane: "w1:p1"}, "herdr:w1:t1:w1:p1", launch.AgentSession{Agent: "claude", Reference: "s1"}, 61)
+		exit := paneExit{backend: fake, target: terminal.Address{Container: "w1:t1", Pane: "w1:p1"}, agentAware: true}
+		err := exit.send(launch.AgentSession{Agent: "claude", Reference: "s1"}, "/exit", 61)
 		if err == nil || !fake.prompted || fake.closed {
 			t.Fatalf("kind=%v error=%v prompted=%v closed=%v", kind, err, fake.prompted, fake.closed)
 		}

@@ -1,0 +1,134 @@
+name: Release published
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          [[ "${TAG}" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]]
+
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name }}
+
+      - name: Resolve the released commit
+        id: release
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          event_commit="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          if [ "${commit}" != "${event_commit}" ]; then
+            echo "::error::Tag ${TAG} points at ${commit}, but the release event names ${event_commit}."
+            exit 1
+          fi
+          {
+            echo "tag=${TAG}"
+            echo "sha=${commit}"
+          } >> "${GITHUB_OUTPUT}"
+
+  homebrew:
+    needs: resolve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Sync Homebrew tap
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          ./scripts/release.sh --skip-tag --no-test "${TAG}"
+
+  msix:
+    needs: resolve
+    if: ${{ !contains(needs.resolve.outputs.tag, '-') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/msix.yml
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}
+
+  winget:
+    needs: resolve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Submit WinGet package
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          if [ -z "${WINGET_TOKEN}" ]; then
+            echo "::notice::WINGET_TOKEN is not set; no WinGet pull request is opened or updated for this release."
+            exit 0
+          fi
+          export GH_TOKEN="${WINGET_TOKEN}"
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          status=0
+          ./scripts/sync-winget.sh --skip-wait "${TAG}" || status=$?
+          if [ "${status}" -ne 0 ]; then
+            echo "::warning::Opening or updating the WinGet pull request failed (exit ${status}, see the log above). Fix the pull request that the log names, or check whether WINGET_TOKEN has expired or lacks the public_repo and workflow scopes, then run scripts/sync-winget.sh ${TAG} by hand."
+            exit 0
+          fi
+
+  notify-commercial:
+    needs: resolve
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      GH_TOKEN: ${{ secrets.KANDER_COMMERCIAL_DISPATCH_TOKEN }}
+      RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - name: Notify kander-commercial
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::notice::KANDER_COMMERCIAL_DISPATCH_TOKEN is not set; kander-commercial is not notified for this release."
+            exit 0
+          fi
+          if ! [[ "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::The release commit is not a 40-character lowercase hex SHA; kander-commercial is not notified for this release."
+            exit 0
+          fi
+          status=0
+          gh api --method POST repos/dualface/kander-commercial/dispatches \
+            -f event_type=kander-released \
+            -f "client_payload[sha]=${RELEASE_SHA}" || status=$?
+          if [ "${status}" -ne 0 ]; then
+            echo "::warning::Notifying kander-commercial failed (gh exit ${status}, see the error above). Check whether KANDER_COMMERCIAL_DISPATCH_TOKEN has expired or lacks Contents read/write on dualface/kander-commercial, then rerun its CI by hand (workflow_dispatch)."
+            exit 0
+          fi
+          echo "Notified kander-commercial: kander-released ${RELEASE_SHA}"

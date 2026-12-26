@@ -16,45 +16,22 @@ func (a *App) boardCardHit(x, y int) *mouseSel {
 		return nil
 	}
 	task := tasks[hit.Index]
-	lineInCard := hit.CardLine
-	if lineInCard < 0 {
-		lineInCard = 0
-	}
-	if lineInCard > 2 {
-		lineInCard = 2
-	}
-	contentWidth := panel.Width - panelChrome
-	if contentWidth < 1 {
-		contentWidth = 1
-	}
+	contentWidth := max(1, panel.Width-panelChrome)
 	displayCol := x - panel.X - 2
-	grouped := clusterInColumn(tasks, task.TaskGroup)
-	contentWidth = boardCardContentWidth(contentWidth, grouped)
-	if grouped {
-		displayCol -= groupCardInset
-	}
-	if displayCol < 0 {
-		displayCol = 0
-	}
 	lines := a.boardCardLines(task, contentWidth)
 	if len(lines) == 0 {
 		return nil
 	}
-	if lineInCard >= len(lines) {
-		lineInCard = len(lines) - 1
+	lineInCard := min(max(hit.CardLine, 0), len(lines)-1)
+	return &mouseSel{
+		Kind: "board", TaskID: task.TaskID, Line: lineInCard,
+		Col: displayColumnToCharIndex(lines[lineInCard], max(0, displayCol)), ContentWidth: contentWidth,
 	}
-	lineText := lines[lineInCard]
-	charCol := displayColumnToCharIndex(lineText, displayCol)
-	return &mouseSel{Kind: "board", TaskID: task.TaskID, Line: lineInCard, Col: charCol, ContentWidth: contentWidth}
 }
 
 func (a *App) detailHit(x, y int) *mouseSel {
-	if y < detailBodyTop {
-		return nil
-	}
 	_, w := a.size()
-	bodyHeight := a.detailBodyHeight()
-	if y >= detailBodyTop+bodyHeight {
+	if y < detailBodyTop || y >= detailBodyTop+a.detailBodyHeight() {
 		return nil
 	}
 	lineIndex := a.DetailScroll + (y - detailBodyTop)
@@ -62,51 +39,22 @@ func (a *App) detailHit(x, y int) *mouseSel {
 	if lineIndex < 0 || lineIndex >= len(lines) {
 		return nil
 	}
-	// The body sits inside the panel: 1 column for the left border, 1 for the padding.
-	displayCol := x - 2
-	if displayCol < 0 {
-		displayCol = 0
+	return &mouseSel{
+		Kind: "detail", Line: lineIndex,
+		Col: displayColumnToCharIndex(lines[lineIndex], min(max(x-2, 0), w-1)),
 	}
-	if displayCol > w-1 {
-		displayCol = w - 1
-	}
-	lineText := lines[lineIndex]
-	charCol := displayColumnToCharIndex(lineText, displayCol)
-	return &mouseSel{Kind: "detail", Line: lineIndex, Col: charCol}
 }
 
 func (a *App) extractBoardMouseSelection() string {
-	if a.MouseAnchor == nil || a.MouseCursor == nil {
+	if a.MouseAnchor == nil || a.MouseCursor == nil || a.MouseAnchor.Kind != "board" || a.MouseCursor.Kind != "board" || a.MouseAnchor.TaskID != a.MouseCursor.TaskID {
 		return ""
 	}
-	if a.MouseAnchor.Kind != "board" || a.MouseCursor.Kind != "board" {
+	idx := slices.IndexFunc(a.Model.Tasks, func(t Task) bool { return t.TaskID == a.MouseAnchor.TaskID })
+	if idx < 0 {
 		return ""
 	}
-	if a.MouseAnchor.TaskID != a.MouseCursor.TaskID {
-		return ""
-	}
-	var task *Task
-	for i := range a.Model.Tasks {
-		if a.Model.Tasks[i].TaskID == a.MouseAnchor.TaskID {
-			task = &a.Model.Tasks[i]
-			break
-		}
-	}
-	if task == nil {
-		return ""
-	}
-	lines := a.boardCardLines(*task, a.MouseAnchor.ContentWidth)
+	lines := a.boardCardLines(a.Model.Tasks[idx], a.MouseAnchor.ContentWidth)
 	return extractMouseCharSelection(lines, [2]int{a.MouseAnchor.Line, a.MouseAnchor.Col}, [2]int{a.MouseCursor.Line, a.MouseCursor.Col})
-}
-
-func (a *App) extractDetailMouseSelection() string {
-	if a.MouseAnchor == nil || a.MouseCursor == nil {
-		return ""
-	}
-	if a.MouseAnchor.Kind != "detail" || a.MouseCursor.Kind != "detail" {
-		return ""
-	}
-	return extractMouseCharSelection(a.detailLines(), [2]int{a.MouseAnchor.Line, a.MouseAnchor.Col}, [2]int{a.MouseCursor.Line, a.MouseCursor.Col})
 }
 
 func (a *App) finishMouseSelection() {
@@ -117,11 +65,11 @@ func (a *App) finishMouseSelection() {
 		a.resetMouseSelection()
 		return
 	}
-	var text string
+	text := ""
 	if a.MouseAnchor.Kind == "board" {
 		text = a.extractBoardMouseSelection()
-	} else {
-		text = a.extractDetailMouseSelection()
+	} else if a.MouseAnchor.Kind == "detail" && a.MouseCursor.Kind == "detail" {
+		text = extractMouseCharSelection(a.detailLines(), [2]int{a.MouseAnchor.Line, a.MouseAnchor.Col}, [2]int{a.MouseCursor.Line, a.MouseCursor.Col})
 	}
 	a.resetMouseSelection()
 	if text != "" {
@@ -129,32 +77,13 @@ func (a *App) finishMouseSelection() {
 	}
 }
 
-func (a *App) handleSearchMouse(x, y, bstate int) {
-	if mouseButton1Released(bstate) && bstate&mouseBtn1Clicked == 0 {
-		if y != headerRow {
-			a.Searching = false
-			a.ShowCursor = false
-		}
-		return
-	}
-	if !mouseLeftClicked(bstate) {
-		return
-	}
-	if y != headerRow {
-		a.Searching = false
-		a.ShowCursor = false
-	}
+func mouseTriggeredOutside(bstate, y, keepRow int) bool {
+	return ((mouseButton1Released(bstate) && bstate&mouseBtn1Clicked == 0) || mouseLeftClicked(bstate)) && y != keepRow
 }
 
 func (a *App) handleDetailMouse(x, y, bstate int) {
 	if a.DetailSearching {
-		if mouseButton1Released(bstate) && bstate&mouseBtn1Clicked == 0 {
-			if y != detailRuleRow {
-				a.applyDetailSearch()
-			}
-			return
-		}
-		if mouseLeftClicked(bstate) && y != detailRuleRow {
+		if mouseTriggeredOutside(bstate, y, detailRuleRow) {
 			a.applyDetailSearch()
 		}
 		return
@@ -181,9 +110,7 @@ func (a *App) handleDetailMouse(x, y, bstate int) {
 	if mouseLeftPressed(bstate) {
 		a.resetDetailSelection()
 		if hit := a.detailHit(x, y); hit != nil {
-			a.MouseSelecting = true
-			a.MouseAnchor = hit
-			a.MouseCursor = hit
+			a.MouseSelecting, a.MouseAnchor, a.MouseCursor = true, hit, hit
 		}
 		return
 	}
@@ -198,8 +125,7 @@ func (a *App) handleBoardClick(x, y, bstate int) {
 		return
 	}
 	if y == headerRow {
-		a.Searching = true
-		a.ShowCursor = true
+		a.Searching, a.ShowCursor = true, true
 		return
 	}
 	if state := a.hitColumnStrip(x, y); state != "" {
@@ -223,48 +149,36 @@ func (a *App) handleBoardClick(x, y, bstate int) {
 		if mouseLeftDoubleClicked(bstate) {
 			a.openDetail()
 		}
-	case "header":
-		a.Model.FocusGroupHeader(hit.State, hit.Group)
-		if !mouseLeftDoubleClicked(bstate) {
-			a.Model.ToggleCollapsed(hit.Group)
-		}
+
 	}
 }
 
 func (a *App) handleBoardMouse(x, y, bstate int) {
 	if mouseButton1Released(bstate) {
-		if a.MouseSelecting {
-			if a.mouseSelectionMoved() {
-				a.finishMouseSelection()
-				if bstate&mouseBtn1Clicked == 0 {
-					a.SuppressClick = true
-				}
-			} else {
-				a.resetMouseSelection()
-				if bstate&mouseBtn1Clicked == 0 {
-					a.handleBoardClick(x, y, bstate)
-				}
+		if a.MouseSelecting && a.mouseSelectionMoved() {
+			a.finishMouseSelection()
+			if bstate&mouseBtn1Clicked == 0 {
+				a.SuppressClick = true
 			}
-		} else if bstate&mouseBtn1Clicked == 0 {
-			a.handleBoardClick(x, y, bstate)
+		} else {
+			a.resetMouseSelection()
+			if bstate&mouseBtn1Clicked == 0 {
+				a.handleBoardClick(x, y, bstate)
+			}
 		}
 		return
 	}
 	if a.MouseSelecting && (mouseButton1Dragging(bstate) || mouseLeftPressed(bstate)) {
-		hit := a.boardCardHit(x, y)
-		if hit != nil && a.MouseAnchor != nil && hit.TaskID == a.MouseAnchor.TaskID {
+		if hit := a.boardCardHit(x, y); hit != nil && a.MouseAnchor != nil && hit.TaskID == a.MouseAnchor.TaskID {
 			a.MouseCursor = hit
 		}
 		return
 	}
 	if mouseLeftPressed(bstate) {
-		if a.hitColumnStrip(x, y) != "" {
-			return
-		}
-		if hit := a.boardCardHit(x, y); hit != nil {
-			a.MouseSelecting = true
-			a.MouseAnchor = hit
-			a.MouseCursor = hit
+		if a.hitColumnStrip(x, y) == "" {
+			if hit := a.boardCardHit(x, y); hit != nil {
+				a.MouseSelecting, a.MouseAnchor, a.MouseCursor = true, hit, hit
+			}
 		}
 		return
 	}
@@ -318,13 +232,12 @@ func (a *App) hitBoard(x, y int) *boardHit {
 	if len(layout) == 0 {
 		return nil
 	}
-	visualColumns := layout[len(layout)-1].VisualColumn + 1
+	singleNav := a.Model.Single || layout[len(layout)-1].VisualColumn == 0
 	for _, panel := range layout {
 		if x < panel.X || x >= panel.X+panel.Width || y < panel.Y || y >= panel.Y+panel.Height {
 			continue
 		}
 		localX := x - panel.X
-		singleNav := a.Model.Single || visualColumns == 1
 		if y == panel.Y && !panel.SkipTop && singleNav && len(a.Model.States()) > 1 {
 			if localX <= 2 {
 				return &boardHit{Kind: "nav", Delta: -1}
@@ -337,97 +250,62 @@ func (a *App) hitBoard(x, y int) *boardHit {
 		if !panel.SkipTop {
 			bodyStart++
 		}
-		if y < bodyStart || y >= bodyStart+panel.BodyHeight || panel.BodyHeight <= 0 {
-			return &boardHit{Kind: "column", State: panel.State}
+		if y >= bodyStart && y < bodyStart+panel.BodyHeight && panel.BodyHeight > 0 {
+			tasks, scroll := columnWindow(a.Model, panel.State, panel.BodyHeight)
+			row := scroll + y - bodyStart
+			if index, line, ok := cardRowAt(tasks, row); ok {
+				return &boardHit{Kind: "task", State: panel.State, Index: index, CardLine: line}
+			}
 		}
-		lines, scroll := columnWindow(a.Model, panel.State, panel.BodyHeight)
-		if len(lines) == 0 {
-			return &boardHit{Kind: "column", State: panel.State}
-		}
-		local := y - bodyStart
-		index := scroll + local
-		if local < 0 || index < 0 || index >= len(lines) {
-			return &boardHit{Kind: "column", State: panel.State}
-		}
-		line := lines[index]
-		switch line.kind {
-		case "header":
-			return &boardHit{Kind: "header", State: panel.State, Group: line.group}
-		case "card":
-			return &boardHit{Kind: "task", State: panel.State, Index: line.task, CardLine: line.cardLine}
-		default:
-			return &boardHit{Kind: "column", State: panel.State}
-		}
+		return &boardHit{Kind: "column", State: panel.State}
 	}
 	return nil
 }
 
 func layoutPanelForState(layout []boardLayout, state string) *boardLayout {
-	index := slices.IndexFunc(layout, func(panel boardLayout) bool {
-		return panel.State == state
-	})
-	if index < 0 {
-		return nil
+	if idx := slices.IndexFunc(layout, func(p boardLayout) bool { return p.State == state }); idx >= 0 {
+		return &layout[idx]
 	}
-	return &layout[index]
+	return nil
 }
 
 func (a *App) HandleMouse(x, y, bstate int) {
-	if a.UpdateDialog != nil {
-		a.UpdateDialog.scroll(mouseWheelDelta(bstate))
-		return
-	}
-	if a.StartConfirmation != nil {
+	switch {
+	case a.ImportPrompt != nil:
+		a.handleImportPromptMouse(x, y, bstate)
+	case a.StartConfirmation != nil:
 		a.handleStartMouse(x, y, bstate)
-		return
-	}
-	if a.BoardInit != nil {
-		a.handleBoardInitMouse(x, y, bstate)
-		return
-	}
-	if a.Help {
+	case a.WhatsNew != nil:
+		a.handleWhatsNewMouse(x, y, bstate)
+	case a.UpgradeDialog != nil:
+		a.handleUpgradeDialogMouse(x, y, bstate)
+	case a.Help:
 		if delta := mouseWheelDelta(bstate); delta != 0 {
 			a.helpView.SetYOffset(a.helpView.YOffset + delta*mouseScrollStep)
 		} else if a.popupClick(x, y, bstate) && !a.helpBox.contains(x, y) {
 			a.Help = false
 		}
-		return
-	}
-	if a.shouldShowWelcome() {
+	case a.Overview != nil:
+		a.handleOverviewMouse(x, y, bstate)
+	case a.shouldShowWelcome():
 		if mouseLeftClicked(bstate) {
 			a.dismissWelcome()
 		}
-		return
-	}
-	if a.Options != nil {
+	case a.Options != nil:
 		a.Options.HandleMouse(x, y, bstate)
-		return
-	}
-	if a.Takeover != nil {
+	case a.Takeover != nil:
 		a.handleTakeoverMouse(x, y, bstate)
-		return
-	}
-	if a.Issues != nil {
+	case a.Issues != nil:
 		a.handleIssuesMouse(x, y, bstate)
-		return
-	}
-	if a.Detail != nil {
+	case a.Detail != nil:
 		a.handleDetailMouse(x, y, bstate)
-		return
+	case a.Searching:
+		if mouseTriggeredOutside(bstate, y, headerRow) {
+			a.Searching, a.ShowCursor = false, false
+		}
+	case a.handleStatusMouse(x, y, bstate):
+	default:
+		a.handleBoardMouse(x, y, bstate)
 	}
-	if a.Searching {
-		a.handleSearchMouse(x, y, bstate)
-		return
-	}
-	if a.handleStatusMouse(x, y, bstate) {
-		return
-	}
-	a.handleBoardMouse(x, y, bstate)
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
+	a.maybeOpenWhatsNew()
 }

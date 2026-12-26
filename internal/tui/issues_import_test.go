@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,15 +13,14 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
-
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/issue"
-	"github.com/dualface/kander/internal/launch"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// importTestIndex builds the board mapping the TUI shows beside the issue list.
 func importTestIndex(repository issue.Repository, number int, taskID string, updatedAt, fetchedAt time.Time) issue.Index {
 	key, err := repository.IssueSourceKey(number)
 	if err != nil {
@@ -38,7 +38,6 @@ type importCall struct {
 	options    issue.ImportOptions
 }
 
-// issuesImportApp wires the overlay to a fake importer and a fixed index loader.
 func issuesImportApp(t *testing.T, fake *fakeIssues, tasks []Task, index issue.Index, importer func(context.Context, issue.Repository, int, issue.ImportOptions) (issue.ImportResult, error)) (*App, *[]importCall) {
 	t.Helper()
 	app := newApp(true, 30, tuiPageContext(), func() (BoardPayload, error) {
@@ -81,26 +80,13 @@ func TestIssuesImportSwitchesHintsToBound(t *testing.T) {
 		return importTestIndex(fake.repository, 42, "task-42",
 			time.Date(2026, 9, 11, 2, 3, 0, 0, time.UTC), time.Date(2026, 9, 11, 3, 0, 0, 0, time.UTC)), nil
 	}
-	app.HandleKey("g")
-	runPendingWork(t, app)
-	if got := app.issuesActionHint(); got != config.Text("tui.issues_hint") {
-		t.Fatalf("before import hint=%q", got)
-	}
-	app.HandleKey("i")
-	runPendingWork(t, app)
-	if got := app.issuesActionHint(); got != config.Text("tui.issues_hint_backlog") {
-		t.Fatalf("after import hint=%q", got)
-	}
-	keys := map[string]string{}
-	for _, entry := range app.issuesHelpEntries() {
-		keys[entry.Keys] = entry.Desc
-	}
-	if keys["g"] != config.Text("tui.jump_to_local_card") {
-		t.Fatalf("help entries after import: %+v", keys)
-	}
-	if _, ok := keys["i"]; ok {
-		t.Fatalf("import key still advertised after binding: %+v", keys)
-	}
+	sendKeys(t, app, "g")
+	testassert.Eq(t, app.issuesActionHint(), config.Text("tui.issues_hint"), "before import hint")
+	sendKeys(t, app, "i")
+	testassert.Eq(t, app.issuesActionHint(), config.Text("tui.issues_hint_backlog"), "after import hint")
+	keys := issuesHelpMap(app)
+	testassert.Eq(t, keys["g"], config.Text("tui.jump_to_local_card"), "help entries after import: %+v", keys)
+	testassert.NoKey(t, keys, "i", "import key still advertised after binding: %+v", keys)
 }
 
 func TestIssuesImportJumpsToTheBoundCard(t *testing.T) {
@@ -117,43 +103,22 @@ func TestIssuesImportJumpsToTheBoundCard(t *testing.T) {
 		t.Fatal("a bound issue must not be imported again")
 		return issue.ImportResult{}, nil
 	})
-	app.HandleKey("g")
-	runPendingWork(t, app)
-	view := ansi.Strip(app.View())
-	if !strings.Contains(view, "task-1") {
-		t.Fatalf("list does not mark the imported card:\n%s", view)
-	}
-	if !strings.Contains(view, config.Text("tui.issues_hint_bound")) && !strings.Contains(view, "g jump to card") {
-		t.Fatalf("bound hint missing:\n%s", view)
-	}
-	if strings.Contains(view, " i import ") || strings.Contains(view, "i import  I") {
-		t.Fatalf("unbound import keys still shown for a bound issue:\n%s", view)
-	}
+	sendKeys(t, app, "g")
+	view := appView(app)
+	testassert.Contains(t, view, "task-1", "list does not mark the imported card")
+	testassert.False(t, !strings.Contains(view, config.Text("tui.issues_hint_bound")) && !strings.Contains(view, "g jump to card"), "bound hint missing:\n%s", view)
+	testassert.False(t, strings.Contains(view, " i import ") || strings.Contains(view, "i import  I"), "unbound import keys still shown for a bound issue:\n%s", view)
 	for _, key := range []string{"i", "I", "s"} {
 		app.HandleKey(key)
-		if app.Issues == nil {
-			t.Fatalf("%s closed the overlay on a bound issue", key)
-		}
-		if app.Takeover != nil {
-			t.Fatalf("%s opened takeover on a bound issue", key)
-		}
-		if len(*calls) != 0 {
-			t.Fatalf("%s imported: %+v", key, *calls)
-		}
+		testassert.NotNil(t, app.Issues, "%s closed the overlay on a bound issue", key)
+		testassert.Nil(t, app.Takeover, "%s opened takeover on a bound issue", key)
+		testassert.Len(t, *calls, 0, "%s imported", key)
 	}
 	app.HandleKey("g")
-	if app.Issues != nil {
-		t.Fatal("jump did not close the overlay")
-	}
-	if app.Model.CurrentState() != "working" {
-		t.Fatalf("focus is on %s", app.Model.CurrentState())
-	}
-	if selected := app.Model.SelectedTask(); selected == nil || selected.TaskID != "task-1" {
-		t.Fatalf("selection %+v", selected)
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("jump imported the issue: %+v", *calls)
-	}
+	testassert.Nil(t, app.Issues, "jump did not close the overlay")
+	testassert.Eq(t, app.Model.CurrentState(), "working", "focus state")
+	testassert.False(t, app.Model.SelectedTask() == nil || app.Model.SelectedTask().TaskID != "task-1", "selection %+v", app.Model.SelectedTask())
+	testassert.Len(t, *calls, 0, "jump imported the issue")
 }
 
 func TestIssuesImportJumpsIntoTheArchivedColumn(t *testing.T) {
@@ -166,18 +131,12 @@ func TestIssuesImportJumpsIntoTheArchivedColumn(t *testing.T) {
 	index := importTestIndex(fake.repository, 42, "task-9",
 		time.Date(2026, 9, 11, 2, 3, 0, 0, time.UTC), time.Date(2026, 9, 11, 3, 0, 0, 0, time.UTC))
 	app, _ := issuesImportApp(t, fake, tasks, index, nil)
+	sendKeys(t, app, "g")
 	app.HandleKey("g")
-	runPendingWork(t, app)
-	app.HandleKey("g")
-	if app.Issues != nil {
-		t.Fatal("jump did not close the overlay")
-	}
-	if !app.Model.ShowArchived || app.Model.CurrentState() != "archived" {
-		t.Fatalf("archived column not opened: show=%v state=%s", app.Model.ShowArchived, app.Model.CurrentState())
-	}
-	if selected := app.Model.SelectedTask(); selected == nil || selected.TaskID != "task-9" {
-		t.Fatalf("selection %+v", selected)
-	}
+	testassert.Nil(t, app.Issues, "jump did not close the overlay")
+	testassert.True(t, app.Model.ShowArchived, "archived column not opened")
+	testassert.Eq(t, app.Model.CurrentState(), "archived", "archived state")
+	testassert.False(t, app.Model.SelectedTask() == nil || app.Model.SelectedTask().TaskID != "task-9", "selection %+v", app.Model.SelectedTask())
 }
 
 func TestIssuesImportReportsMissingCard(t *testing.T) {
@@ -186,19 +145,15 @@ func TestIssuesImportReportsMissingCard(t *testing.T) {
 	index := importTestIndex(fake.repository, 42, "task-gone",
 		time.Date(2026, 9, 11, 2, 3, 0, 0, time.UTC), time.Date(2026, 9, 11, 3, 0, 0, 0, time.UTC))
 	app, _ := issuesImportApp(t, fake, []Task{{TaskID: "task-1", Title: "Task", State: "working"}}, index, nil)
+	sendKeys(t, app, "g")
 	app.HandleKey("g")
-	runPendingWork(t, app)
-	app.HandleKey("g")
-	if app.Issues == nil || !strings.Contains(app.Issues.notice, "task-gone") {
-		t.Fatalf("notice %q", app.Issues.notice)
-	}
+	testassert.False(t, app.Issues == nil || !strings.Contains(app.Issues.notice, "task-gone"), "notice %q", app.Issues.notice)
 }
 
 func TestIssuesImportCreatesTheCardThroughPendingWork(t *testing.T) {
 	fake := newFakeIssues()
 	fake.listResult = defaultPage(issuesListLimit)
-	index := issue.Index{}
-	app, calls := issuesImportApp(t, fake, []Task{{TaskID: "task-1", Title: "Task", State: "working"}}, index,
+	app, calls := issuesImportApp(t, fake, []Task{{TaskID: "task-1", Title: "Task", State: "working"}}, issue.Index{},
 		func(_ context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error) {
 			return issue.ImportResult{
 				TaskID: "20260911-gh-dualface-kander-42-task", State: "backlog", Existing: false,
@@ -206,29 +161,16 @@ func TestIssuesImportCreatesTheCardThroughPendingWork(t *testing.T) {
 				SourceURL: "https://github.com/dualface/kander/issues/42",
 			}, nil
 		})
-	app.HandleKey("g")
-	runPendingWork(t, app)
+	sendKeys(t, app, "g")
 	app.HandleKey("i")
-	if len(*calls) != 0 {
-		t.Fatal("import ran on the UI thread")
-	}
-	if app.Issues == nil || !app.Issues.importing {
-		t.Fatalf("importing flag %+v", app.Issues)
-	}
+	testassert.Len(t, *calls, 0, "import ran on the UI thread")
+	testassert.False(t, app.Issues == nil || !app.Issues.importing, "importing flag %+v", app.Issues)
 	runPendingWork(t, app)
-	if len(*calls) != 1 {
-		t.Fatalf("calls %+v", *calls)
-	}
+	testassert.Len(t, *calls, 1, "calls")
 	call := (*calls)[0]
-	if call.number != 42 || call.repository.Owner != "dualface" || !call.options.Comments {
-		t.Fatalf("call %+v", call)
-	}
-	if app.Issues.importing {
-		t.Fatal("importing flag was not cleared")
-	}
-	if !strings.Contains(app.Issues.notice, "20260911-gh-dualface-kander-42-task") {
-		t.Fatalf("notice %q", app.Issues.notice)
-	}
+	testassert.False(t, call.number != 42 || call.repository.Owner != "dualface" || !call.options.Comments, "call %+v", call)
+	testassert.False(t, app.Issues.importing, "importing flag was not cleared")
+	testassert.Contains(t, app.Issues.notice, "20260911-gh-dualface-kander-42-task", "notice")
 }
 
 func TestIssuesImportWithCommentsAndFailure(t *testing.T) {
@@ -237,33 +179,20 @@ func TestIssuesImportWithCommentsAndFailure(t *testing.T) {
 	app, calls := issuesImportApp(t, fake, []Task{{TaskID: "task-1", Title: "Task", State: "working"}}, issue.Index{},
 		func(_ context.Context, _ issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error) {
 			if number == 42 {
-				if !options.Comments {
-					t.Fatal("I must request comments")
-				}
+				testassert.True(t, options.Comments, "I must request comments")
 				return issue.ImportResult{TaskID: "task-42", State: "backlog", CommentsLoaded: true}, nil
 			}
 			return issue.ImportResult{}, errors.New("gh: rate limited\x1b[2J")
 		})
-	app.HandleKey("g")
-	runPendingWork(t, app)
-	app.HandleKey("I")
-	runPendingWork(t, app)
-	if len(*calls) != 1 || !(*calls)[0].options.Comments {
-		t.Fatalf("calls %+v", *calls)
-	}
+	sendKeys(t, app, "g", "I")
+	testassert.Len(t, *calls, 1, "calls")
+	testassert.True(t, (*calls)[0].options.Comments, "comments")
 	app.HandleKey("down")
-	app.HandleKey("i")
-	runPendingWork(t, app)
+	sendKeys(t, app, "i")
 	notice := app.Issues.notice
-	if notice == "" || strings.ContainsAny(notice, "\x1b") || !strings.Contains(notice, config.Text("tui.issues_import_failed")) {
-		t.Fatalf("notice %q", notice)
-	}
-	if app.Issues.importing {
-		t.Fatal("failed import left the importing flag set")
-	}
-	if !strings.Contains(ansi.Strip(app.View()), config.Text("tui.issues_import_failed")) {
-		t.Fatal("the notice is not rendered")
-	}
+	testassert.False(t, notice == "" || strings.ContainsAny(notice, "\x1b") || !strings.Contains(notice, config.Text("tui.issues_import_failed")), "notice %q", notice)
+	testassert.False(t, app.Issues.importing, "failed import left the importing flag set")
+	testassert.Contains(t, appView(app), config.Text("tui.issues_import_failed"), "the notice is not rendered")
 }
 
 func TestIssuesImportStaleResultIsDropped(t *testing.T) {
@@ -273,30 +202,18 @@ func TestIssuesImportStaleResultIsDropped(t *testing.T) {
 		func(_ context.Context, _ issue.Repository, _ int, _ issue.ImportOptions) (issue.ImportResult, error) {
 			return issue.ImportResult{TaskID: "task-42", State: "backlog"}, nil
 		})
-	app.HandleKey("g")
-	runPendingWork(t, app)
+	sendKeys(t, app, "g")
 	app.HandleKey("i")
 	stale := app.pendingWork
-	if stale == nil {
-		t.Fatal("no import queued")
-	}
-	// Select another issue before the result lands.
+	testassert.NotNil(t, stale, "no import queued")
+
 	app.HandleKey("down")
 	pending := app.Issues.notice
-	payload := stale()
-	app.applyWork(payload)
-	if len(*calls) != 1 {
-		t.Fatalf("calls %+v", *calls)
-	}
-	if app.Issues.notice != pending {
-		t.Fatalf("stale result changed the notice: %q", app.Issues.notice)
-	}
-	if strings.Contains(app.Issues.notice, "task-42") {
-		t.Fatalf("stale result reported another issue: %q", app.Issues.notice)
-	}
-	if app.Issues.importing {
-		t.Fatal("stale result left the importing flag set")
-	}
+	app.applyWork(stale())
+	testassert.Len(t, *calls, 1, "calls")
+	testassert.Eq(t, app.Issues.notice, pending, "stale result changed the notice")
+	testassert.NotContains(t, app.Issues.notice, "task-42", "stale result reported another issue")
+	testassert.False(t, app.Issues.importing, "stale result left the importing flag set")
 }
 
 func TestIssuesImportResultFencesOlderBoardRead(t *testing.T) {
@@ -331,18 +248,12 @@ func TestIssuesImportResultFencesOlderBoardRead(t *testing.T) {
 
 			app.requestBoardRefresh(false)
 			oldCmd := app.takeBoardRead()
-			if oldCmd == nil {
-				t.Fatal("old board read was not queued")
-			}
+			testassert.NotNil(t, oldCmd, "old board read was not queued")
 			message := oldCmd()
 			oldMessage, ok := message.(workMsg)
-			if !ok {
-				t.Fatalf("old board read returned %T", message)
-			}
+			testassert.True(t, ok, "old board read returned %T", message)
 			oldResult, ok := oldMessage.payload.(boardReadResult)
-			if !ok {
-				t.Fatalf("old board read payload %T", oldMessage.payload)
-			}
+			testassert.True(t, ok, "old board read payload %T", oldMessage.payload)
 
 			current = BoardPayload{Tasks: []Task{
 				{TaskID: "task-old", Title: "Old", State: "todo"},
@@ -354,18 +265,12 @@ func TestIssuesImportResultFencesOlderBoardRead(t *testing.T) {
 				seq:    1,
 				result: issue.ImportResult{TaskID: "task-imported", State: "backlog"},
 			})
-			if !app.boardReadQueued || app.boardInFlightSeq != 0 {
-				t.Fatalf("import result did not replace old read: queued=%v in-flight=%d", app.boardReadQueued, app.boardInFlightSeq)
-			}
+			testassert.False(t, !app.boardReadQueued || app.boardInFlightSeq != 0, "import result did not replace old read: queued=%v in-flight=%d", app.boardReadQueued, app.boardInFlightSeq)
 
 			app.applyBoardRead(oldResult)
-			if !app.LastRefresh.Equal(before) {
-				t.Fatalf("old result advanced refresh time: got %s want %s", app.LastRefresh, before)
-			}
+			testassert.True(t, app.LastRefresh.Equal(before), "old result advanced refresh time: got %s want %s", app.LastRefresh, before)
 			finishQueuedWork(t, app)
-			if len(app.Model.Tasks) != 2 || app.Model.Tasks[1].TaskID != "task-imported" {
-				t.Fatalf("fresh board did not include import: %+v", app.Model.Tasks)
-			}
+			testassert.False(t, len(app.Model.Tasks) != 2 || app.Model.Tasks[1].TaskID != "task-imported", "fresh board did not include import: %+v", app.Model.Tasks)
 		})
 	}
 }
@@ -376,32 +281,23 @@ func TestIssuesImportUpdateMarker(t *testing.T) {
 	index := importTestIndex(fake.repository, 42, "task-1",
 		time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC), time.Date(2026, 9, 10, 1, 0, 0, 0, time.UTC))
 	app, _ := issuesImportApp(t, fake, []Task{{TaskID: "task-1", Title: "Task", State: "working"}}, index, nil)
-	app.HandleKey("g")
-	runPendingWork(t, app)
-	view := ansi.Strip(app.View())
-	if !strings.Contains(view, config.Text("tui.issues_imported", "task-1", config.Text("tui.backlog"))) || !strings.Contains(view, config.Text("tui.issues_import_update")) {
-		t.Fatalf("update marker missing:\n%s", view)
-	}
-	// Without a newer remote revision the marker stays quiet.
+	sendKeys(t, app, "g")
+	view := appView(app)
+	testassert.False(t, !strings.Contains(view, config.Text("tui.issues_imported", "task-1", config.Text("tui.backlog"))) || !strings.Contains(view, config.Text("tui.issues_import_update")), "update marker missing:\n%s", view)
+
 	fresh := newFakeIssues()
 	fresh.listResult = defaultPage(issuesListLimit)
 	freshIndex := importTestIndex(fresh.repository, 42, "task-1",
 		time.Date(2026, 9, 12, 0, 0, 0, 0, time.UTC), time.Date(2026, 9, 11, 3, 0, 0, 0, time.UTC))
 	freshApp, _ := issuesImportApp(t, fresh, []Task{{TaskID: "task-1", Title: "Task", State: "working"}}, freshIndex, nil)
-	freshApp.HandleKey("g")
-	runPendingWork(t, freshApp)
-	freshView := ansi.Strip(freshApp.View())
-	if strings.Contains(freshView, config.Text("tui.issues_import_update")) {
-		t.Fatalf("fresh card reported an update:\n%s", freshView)
-	}
-	// A fallback binding has no snapshot timestamp until an index scan succeeds.
+	sendKeys(t, freshApp, "g")
+	testassert.NotContains(t, appView(freshApp), config.Text("tui.issues_import_update"), "fresh card reported an update")
+
 	for key, local := range freshApp.Issues.index {
 		local.IssueUpdatedAt = time.Time{}
 		freshApp.Issues.index[key] = local
 	}
-	if strings.Contains(ansi.Strip(freshApp.View()), config.Text("tui.issues_import_update")) {
-		t.Fatal("unknown snapshot claimed a remote update")
-	}
+	testassert.NotContains(t, appView(freshApp), config.Text("tui.issues_import_update"), "unknown snapshot claimed a remote update")
 }
 
 func TestIssuesImportWritesNothingToTheTerminal(t *testing.T) {
@@ -411,17 +307,12 @@ func TestIssuesImportWritesNothingToTheTerminal(t *testing.T) {
 		func(_ context.Context, _ issue.Repository, _ int, _ issue.ImportOptions) (issue.ImportResult, error) {
 			return issue.ImportResult{TaskID: "task-42", State: "backlog"}, nil
 		})
-	app.HandleKey("g")
-	runPendingWork(t, app)
+	sendKeys(t, app, "g")
 	app.HandleKey("i")
 	cmd := app.takePending()
-	if cmd == nil {
-		t.Fatal("no import queued")
-	}
+	testassert.NotNil(t, cmd, "no import queued")
 	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	oldStdout, oldStderr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = writer, writer
 	message := cmd()
@@ -429,53 +320,32 @@ func TestIssuesImportWritesNothingToTheTerminal(t *testing.T) {
 	writer.Close()
 	written, err := io.ReadAll(reader)
 	reader.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(written) != 0 {
-		t.Fatalf("background import wrote to the terminal: %q", written)
-	}
+	testassert.NoErr(t, err)
+	testassert.Len(t, written, 0, "background import wrote to the terminal")
 	work, ok := message.(workMsg)
-	if !ok {
-		t.Fatalf("unexpected message %T", message)
-	}
+	testassert.True(t, ok, "unexpected message %T", message)
 	app.applyWork(work.payload)
-	if app.Issues == nil || app.Issues.notice == "" {
-		t.Fatal("result was not applied")
-	}
+	testassert.False(t, app.Issues == nil || app.Issues.notice == "", "result was not applied")
 }
 
 func TestIssuesImportWithoutImporterReportsFailure(t *testing.T) {
 	fake := newFakeIssues()
 	fake.listResult = defaultPage(issuesListLimit)
 	app, _ := issuesImportApp(t, fake, []Task{{TaskID: "task-1", Title: "Task", State: "working"}}, issue.Index{}, nil)
-	app.HandleKey("g")
-	runPendingWork(t, app)
+	sendKeys(t, app, "g")
 	app.HandleKey("i")
-	if app.Issues == nil || !strings.Contains(app.Issues.notice, config.Text("tui.issues_import_failed")) {
-		t.Fatalf("notice %q", app.Issues.notice)
-	}
+	testassert.False(t, app.Issues == nil || !strings.Contains(app.Issues.notice, config.Text("tui.issues_import_failed")), "notice %q", app.Issues.notice)
 }
 
-// tuiImportBoard creates an isolated board and configuration for the one test
-// that drives the real import service instead of a fake.
 func tuiImportBoard(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for _, state := range board.States {
-		if err := os.Mkdir(filepath.Join(root, state), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0o755))
 	}
 	t.Setenv(board.EnvBoardDir, root)
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Language = "cn"
-	cfg.AgentLanguage = "zh-CN"
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(config.Save(welcomeConfig(func(c *config.Config) { c.Language, c.AgentLanguage = "cn", "zh-CN" }))))
 	return root
 }
 
@@ -494,69 +364,64 @@ func TestIssuesImportSharesTheCLIService(t *testing.T) {
 		return BoardPayload{Tasks: []Task{{TaskID: "task-1", Title: "Task", State: "working"}}}, nil
 	}, func(string) (Task, error) { return Task{}, errors.New("no detail") }, "dark", 1, nil, nil)
 	app.Width, app.Height = 120, 30
+	store, err := boardtest.StoreForRoot(root)
+	testassert.NoErr(t, err)
+	defer store.Close()
+	importViaStore := func(ctx context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error) {
+		index, err := issue.LoadIndexStore(ctx, store)
+		if err != nil {
+			return issue.ImportResult{}, err
+		}
+		key, err := repository.IssueSourceKey(number)
+		if err != nil {
+			return issue.ImportResult{}, err
+		}
+		if local, ok := index[key]; ok {
+			return issue.ImportResult{TaskID: local.TaskID, State: local.State, Path: local.Path, Existing: true}, nil
+		}
+		snap, err := fake.GetIssue(ctx, repository, number, options.Comments)
+		if err != nil {
+			return issue.ImportResult{}, err
+		}
+		record, err := issue.BuildImportSnapshot(snap)
+		if err != nil {
+			return issue.ImportResult{}, err
+		}
+		return issue.PublishImportStore(ctx, store, record, options)
+	}
 	app.IssueProvider = func() issue.IssueProvider { return fake }
-	app.ImportIndex = func() (issue.Index, error) { return issue.LoadIndex(root) }
+	app.ImportIndex = func() (issue.Index, error) { return issue.LoadIndexStore(t.Context(), store) }
 	app.ImportIssue = func(ctx context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error) {
 		if strings.TrimSpace(options.Language) == "" {
 			options.Language = configuredAgentLanguage()
 		}
-		return issue.Import(ctx, fake, root, repository, number, options)
+		return importViaStore(ctx, repository, number, options)
 	}
 	app.refreshBoard()
 
-	app.HandleKey("g")
-	runPendingWork(t, app)
-	app.HandleKey("i")
-	runPendingWork(t, app)
-	if app.Issues == nil || app.Issues.notice == "" {
-		t.Fatal("the import result was not reported")
-	}
-	index, err := issue.LoadIndex(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sendKeys(t, app, "g", "i")
+	testassert.False(t, app.Issues == nil || app.Issues.notice == "", "the import result was not reported")
+	index, err := issue.LoadIndexStore(t.Context(), store)
+	testassert.NoErr(t, err)
 	key, err := fake.repository.IssueSourceKey(42)
-	if err != nil {
-		t.Fatal(err)
-	}
-	local, ok := index[key]
-	if !ok {
-		t.Fatalf("index after the TUI import: %+v", index)
-	}
-	// The CLI entry point resolves to the same card without a second fetch.
+	testassert.NoErr(t, err)
+	local := testassert.HasKey(t, index, key, "index after the TUI import: %+v", index)
 	before := fake.getCalls
-	result, err := issue.Import(context.Background(), fake, root, fake.repository, 42, issue.ImportOptions{Language: "zh-CN"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Existing || result.TaskID != local.TaskID {
-		t.Fatalf("CLI import %+v vs TUI card %+v", result, local)
-	}
-	if fake.getCalls != before {
-		t.Fatal("the repeated import fetched the issue again")
-	}
-	data, err := os.ReadFile(filepath.Join(root, "backlog", local.TaskID, "spec.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	result, err := importViaStore(t.Context(), fake.repository, 42, issue.ImportOptions{Language: "zh-CN"})
+	testassert.NoErr(t, err)
+	testassert.False(t, !result.Existing || result.TaskID != local.TaskID, "CLI import %+v vs TUI card %+v", result, local)
+	testassert.Eq(t, fake.getCalls, before, "the repeated import fetched the issue again")
+	data, err := boardtest.ReadDocument(root, local.TaskID, "spec.md")
+	testassert.NoErr(t, err)
 	for _, want := range []string{"- SIZE: small", "## ACCEPTANCE_CRITERIA", "source/github-issue.md"} {
-		if !strings.Contains(string(data), want) {
-			t.Fatalf("card missing %q:\n%s", want, data)
-		}
+		testassert.Contains(t, data, want, "card missing %q", want)
 	}
-	if _, err := os.Stat(filepath.Join(root, "backlog", local.TaskID, "source", "github-issue.json")); err != nil {
-		t.Fatal(err)
-	}
+	_, err = boardtest.ReadDocument(root, local.TaskID, issue.SourceFileName)
+	testassert.NoErr(t, err)
 }
 
-// Bound markers keep an emphasized style after plain-text clip/pad, without
-// changing row width or unbound label styling. Legacy selected rows use the
-// selection surface plus underline rather than an Accent chip.
 func TestIssuesBoundMarkerHighlightKeepsGeometry(t *testing.T) {
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(previous)
-
+	useTrueColor(t)
 	marker := config.Text("tui.issues_imported", "task-1", config.Text("tui.backlog"))
 	labels := "bug, ui"
 	const width = 56
@@ -565,72 +430,259 @@ func TestIssuesBoundMarkerHighlightKeepsGeometry(t *testing.T) {
 		for _, selected := range []bool{false, true} {
 			style := issuesBoundMarkerStyle(p, selected)
 			line := paintIssuesBoundLabelsLine(labels, marker, selected, width, p)
-			if got := ansi.StringWidth(line); got != width {
-				t.Fatalf("%s selected=%v width=%d want %d", theme, selected, got, width)
-			}
+			testassert.Eq(t, ansi.StringWidth(line), width, "%s selected=%v width", theme, selected)
 			plain := ansi.Strip(line)
-			if !strings.Contains(plain, "bug") || !strings.Contains(plain, "task-1") {
-				t.Fatalf("%s plain=%q", theme, plain)
-			}
-			if !strings.Contains(line, style.Render(marker)) {
-				t.Fatalf("%s missing marker-styled fragment", theme)
-			}
+			testassert.False(t, !strings.Contains(plain, "bug") || !strings.Contains(plain, "task-1"), "%s plain=%q", theme, plain)
+			testassert.Contains(t, line, style.Render(marker), "%s missing marker-styled fragment", theme)
 			base := styleFor("popup-dim", p)
 			if selected {
 				base = styleFor("popup-sel", p)
 			}
 			uniform := base.Render(padLine(clipText(labels+"  "+marker, width), width))
-			if line == uniform {
-				t.Fatalf("%s bound line must not use a single base style", theme)
-			}
+			testassert.NotEq(t, line, uniform, "%s bound line must not use a single base style", theme)
 			if selected {
 				if p.SelectionBg != "" {
-					if style.GetBackground() != p.SelectionBg {
-						t.Fatalf("%s selected marker lost SelectionBg", theme)
-					}
-				} else if style.GetBackground() != base.GetBackground() || !style.GetUnderline() {
-					t.Fatalf("%s selected legacy marker must keep popup-sel surface with underline", theme)
+					testassert.Eq[lipgloss.TerminalColor](t, style.GetBackground(), p.SelectionBg, "%s selected marker lost SelectionBg", theme)
+				} else {
+					testassert.False(t, style.GetBackground() != base.GetBackground() || !style.GetUnderline(), "%s selected legacy marker must keep popup-sel surface with underline", theme)
 				}
 			}
 		}
 	}
 	p := themePalette("dark")
 	narrow := paintIssuesBoundLabelsLine(strings.Repeat("label-", 8), marker, false, 28, p)
-	if got := ansi.StringWidth(narrow); got != 28 {
-		t.Fatalf("truncated width=%d", got)
-	}
-	if !strings.Contains(ansi.Strip(narrow), "...") {
-		t.Fatalf("expected ellipsis: %q", ansi.Strip(narrow))
-	}
+	testassert.Eq(t, ansi.StringWidth(narrow), 28, "truncated width")
+	testassert.Contains(t, ansi.Strip(narrow), "...", "expected ellipsis")
 	withTab := paintIssuesBoundLabelsLine("bug\tui", marker, false, 64, p)
-	if !strings.Contains(withTab, issuesBoundMarkerStyle(p, false).Render(marker)) {
-		t.Fatalf("tab in labels shifted the marker span: %q", ansi.Strip(withTab))
-	}
+	testassert.Contains(t, withTab, issuesBoundMarkerStyle(p, false).Render(marker), "tab in labels shifted the marker span")
 
 	fake := newFakeIssues()
 	fake.listResult = defaultPage(issuesListLimit)
 	index := importTestIndex(fake.repository, 42, "task-1",
 		time.Date(2026, 9, 11, 2, 3, 0, 0, time.UTC), time.Date(2026, 9, 11, 3, 0, 0, 0, time.UTC))
 	app, _ := issuesImportApp(t, fake, []Task{{TaskID: "task-1", Title: "Task", State: "backlog"}}, index, nil)
-	app.HandleKey("g")
-	runPendingWork(t, app)
+	sendKeys(t, app, "g")
 	item := app.Issues.items[0]
 	p = themePalette(app.Theme)
 	bound := app.issuesItemPaneLines(item, true, 40, p)
-	if len(bound) != issuesItemLines {
-		t.Fatalf("bound lines=%d", len(bound))
-	}
+	testassert.Len(t, bound, issuesItemLines, "bound lines")
 	for i, line := range bound {
-		if got := ansi.StringWidth(line); got != 40 {
-			t.Fatalf("bound line %d width=%d", i, got)
-		}
+		testassert.Eq(t, ansi.StringWidth(line), 40, "bound line %d width", i)
 	}
 	app.Issues.index = issue.Index{}
 	unbound := app.issuesItemPaneLines(item, false, 40, p)
-	if len(unbound) != issuesItemLines {
-		t.Fatalf("unbound lines=%d", len(unbound))
+	testassert.Len(t, unbound, issuesItemLines, "unbound lines")
+	testassert.NotContains(t, ansi.Strip(unbound[2]), "task-1", "unbound labels still show card marker")
+}
+
+func TestIssuesImportRefinementLaunchAndRetry(t *testing.T) {
+	for _, key := range []string{"i", "I"} {
+		t.Run(key, func(t *testing.T) {
+			fake := newFakeIssues()
+			fake.listResult = defaultPage(issuesListLimit)
+			imports, starts := 0, 0
+			app, _ := issuesImportApp(t, fake, nil, nil, func(_ context.Context, _ issue.Repository, _ int, o issue.ImportOptions) (issue.ImportResult, error) {
+				imports++
+				testassert.True(t, o.Comments, "comments omitted")
+				return issue.ImportResult{TaskID: "task-42", State: "backlog"}, nil
+			})
+			app.RefineIssue = func(_ context.Context, r issue.Repository, n int, o issue.TriageOptions) (issue.TriageOutcome, error) {
+				starts++
+				testassert.False(t, imports != 1 || r != fake.repository || n != 42 || o.CardID != "task-42" || o.Agent != "claude" || o.Launcher != "tmux", "wrong order/target: %d %+v %d %+v", imports, r, n, o)
+				if starts == 1 {
+					return issue.TriageOutcome{}, errors.New("launcher offline")
+				}
+				return issue.TriageOutcome{Agent: "claude", Address: "tmux:ready"}, nil
+			}
+			sendKeys(t, app, "g")
+			pressKeys(app, key, key)
+			testassert.False(t, imports != 0 || starts != 0, "work ran on UI thread")
+			runPendingWork(t, app)
+			testassert.False(t, imports != 1 || starts != 1 || !strings.Contains(app.Issues.notice, "launcher offline"), "import=%d launch=%d notice=%q", imports, starts, app.Issues.notice)
+			card, bound := app.issuesSelectedBound()
+			testassert.False(t, !bound || card.TaskID != "task-42", "binding lost after failure")
+			pressKeys(app, "s", "s")
+			runPendingWork(t, app)
+			testassert.False(t, imports != 1 || starts != 2 || !strings.Contains(app.Issues.notice, "tmux:ready"), "retry import=%d launch=%d notice=%q", imports, starts, app.Issues.notice)
+		})
 	}
-	if strings.Contains(ansi.Strip(unbound[2]), "task-1") {
-		t.Fatalf("unbound labels still show card marker: %q", ansi.Strip(unbound[2]))
+}
+
+func TestIssuesImportFailureAndExistingNeverLaunch(t *testing.T) {
+	for _, failed := range []bool{true, false} {
+		fake := newFakeIssues()
+		fake.listResult = defaultPage(issuesListLimit)
+		app, _ := issuesImportApp(t, fake, nil, nil, func(context.Context, issue.Repository, int, issue.ImportOptions) (issue.ImportResult, error) {
+			if failed {
+				return issue.ImportResult{}, errors.New("fetch failed")
+			}
+			return issue.ImportResult{TaskID: "existing", State: "backlog", Existing: true}, nil
+		})
+		app.RefineIssue = func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+			t.Fatal("unexpected launch")
+			return issue.TriageOutcome{}, nil
+		}
+		sendKeys(t, app, "g", "i")
+		testassert.False(t, app.issuesImporting, "busy flag stuck")
+	}
+}
+
+func TestIssuesImportRejectsForegroundAfterKeepingCard(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	app, _ := issuesImportApp(t, fake, nil, nil, func(context.Context, issue.Repository, int, issue.ImportOptions) (issue.ImportResult, error) {
+		return issue.ImportResult{TaskID: "saved", State: "backlog"}, nil
+	})
+	app.PrepareTriage = func() (launch.TriagePreview, error) { return launch.TriagePreview{Launcher: "foreground"}, nil }
+	app.RefineIssue = func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		t.Fatal("foreground launched")
+		return issue.TriageOutcome{}, nil
+	}
+	sendKeys(t, app, "g", "i")
+	testassert.Contains(t, app.Issues.notice, "foreground", app.Issues.notice)
+	testassert.True(t, testassert.OkOf(app.issuesSelectedBound()), "saved card hidden")
+}
+
+func TestIssuesImportCloseReopenKeepsOperationAndFencesReceipt(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	imports, starts := 0, 0
+	app, _ := issuesImportApp(t, fake, nil, nil, func(context.Context, issue.Repository, int, issue.ImportOptions) (issue.ImportResult, error) {
+		imports++
+		return issue.ImportResult{TaskID: "saved", State: "backlog"}, nil
+	})
+	app.RefineIssue = func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		starts++
+		return issue.TriageOutcome{Agent: "claude", Address: "tmux:original"}, nil
+	}
+	sendKeys(t, app, "g")
+	app.HandleKey("i")
+	work := app.pendingWork
+	app.pendingWork = nil
+	app.HandleKey("q")
+	sendKeys(t, app, "g")
+	pressKeys(app, "i", "s")
+	testassert.False(t, app.pendingWork != nil || app.Takeover != nil, "reopened overlay duplicated operation")
+	app.applyWork(work())
+	testassert.False(t, imports != 1 || starts != 1 || app.issuesImporting, "import=%d launch=%d busy=%v", imports, starts, app.issuesImporting)
+	testassert.False(t, app.Issues.notice != "" || !strings.Contains(app.CopyNotice, "tmux:original"), "receipt on wrong overlay: %q / %q", app.Issues.notice, app.CopyNotice)
+}
+
+func TestIssuesRefinementFailureRemainsVisibleAfterNavigation(t *testing.T) {
+	for _, navigation := range []string{"down", "q", "reopen"} {
+		t.Run(navigation, func(t *testing.T) {
+			fake := newFakeIssues()
+			fake.listResult = defaultPage(issuesListLimit)
+			app, _ := issuesImportApp(t, fake, nil, nil, func(context.Context, issue.Repository, int, issue.ImportOptions) (issue.ImportResult, error) {
+				return issue.ImportResult{TaskID: "saved", State: "backlog"}, nil
+			})
+			starts := 0
+			app.RefineIssue = func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+				starts++
+				return issue.TriageOutcome{}, errors.New("offline")
+			}
+			sendKeys(t, app, "g")
+			app.HandleKey("i")
+			work := app.pendingWork
+			app.pendingWork = nil
+			if navigation == "reopen" {
+				app.HandleKey("q")
+				sendKeys(t, app, "g")
+			} else {
+				app.HandleKey(navigation)
+			}
+			notice := ""
+			if app.Issues != nil {
+				notice = app.Issues.notice
+			}
+			app.applyWork(work())
+			testassert.False(t, !strings.Contains(app.CopyNotice, "offline") || !strings.Contains(app.CopyNotice, "saved"), "failure receipt lost: %q", app.CopyNotice)
+			testassert.False(t, app.Issues != nil && app.Issues.notice != notice, "old result changed another selection/overlay notice")
+			switch navigation {
+			case "down":
+				testassert.Contains(t, app.CopyNotice, "#42", "receipt does not identify the failed issue before retry")
+				testassert.Contains(t, app.CopyNotice, "Select", "receipt does not identify the failed issue before retry")
+			case "q":
+				testassert.Contains(t, app.CopyNotice, "g", "board receipt lacks reopen instructions")
+				testassert.Contains(t, app.CopyNotice, "s", "board receipt lacks reopen instructions")
+			case "reopen":
+				card, ok := app.issuesSelectedBound()
+				testassert.False(t, !ok || card.TaskID != "saved", "reopened overlay lost saved binding")
+				app.HandleKey("s")
+				testassert.Nil(t, app.Takeover, "retry opened unbound takeover")
+				runPendingWork(t, app)
+				testassert.Eq(t, starts, 2, "retry launches")
+			}
+		})
+	}
+}
+
+func TestIssuesRefinementBindingSurvivesOlderListAndIndex(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	app, _ := issuesImportApp(t, fake, nil, nil, func(context.Context, issue.Repository, int, issue.ImportOptions) (issue.ImportResult, error) {
+		return issue.ImportResult{TaskID: "saved", State: "backlog"}, nil
+	})
+	sendKeys(t, app, "g")
+	app.HandleKey("i")
+	importWork := app.pendingWork
+	app.pendingWork = nil
+	pressKeys(app, "q", "g")
+	listWork := app.pendingWork
+	app.pendingWork = nil
+	oldList := listWork()
+	oldIndex := issuesIndexResult{seq: app.issuesIndexSeq, index: issue.Index{}}
+	app.applyWork(importWork())
+	app.applyWork(oldList)
+	app.applyIssuesIndex(oldIndex)
+	card, ok := app.issuesSelectedBound()
+	testassert.False(t, !ok || card.TaskID != "saved", "old scan erased committed binding")
+	testassert.False(t, app.Issues.importing, "reopened busy hint did not settle")
+}
+
+func TestIssuesRefinementKeepsCompleteIndexAcrossReopen(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		for _, listFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("failed=%v/list-first=%v", failed, listFirst), func(t *testing.T) {
+				fake := newFakeIssues()
+				fake.listResult = defaultPage(issuesListLimit)
+				updated := time.Date(2026, 10, 15, 1, 0, 0, 0, time.UTC)
+				savedKey, _ := fake.repository.IssueSourceKey(42)
+				otherKey, _ := fake.repository.IssueSourceKey(43)
+				lateKey, _ := fake.repository.IssueSourceKey(44)
+				other := issue.LocalCard{TaskID: "other", State: "backlog", IssueUpdatedAt: updated, FetchedAt: updated}
+				saved := issue.LocalCard{TaskID: "saved", State: "backlog", IssueUpdatedAt: updated, FetchedAt: updated}
+				index := issue.Index{otherKey: other}
+				app, _ := issuesImportApp(t, fake, nil, nil, func(context.Context, issue.Repository, int, issue.ImportOptions) (issue.ImportResult, error) {
+					if failed {
+						return issue.ImportResult{}, errors.New("fetch failed")
+					}
+					index = issue.Index{otherKey: other, savedKey: saved}
+					return issue.ImportResult{TaskID: "saved", State: "backlog"}, nil
+				})
+				app.ImportIndex = func() (issue.Index, error) { return index, nil }
+				sendKeys(t, app, "g")
+				app.HandleKey("i")
+				work := app.pendingWork
+				app.pendingWork = nil
+				pressKeys(app, "q", "g")
+				listWork := app.pendingWork
+				app.pendingWork = nil
+				oldList := listWork().(issuesListResult)
+				oldList.index = issue.Index{otherKey: other, lateKey: {TaskID: "late", State: "backlog", IssueUpdatedAt: updated}}
+				if listFirst {
+					app.applyWork(oldList)
+				}
+				app.applyWork(work())
+				if !listFirst {
+					app.applyWork(oldList)
+				}
+				testassert.Eq(t, app.Issues.index[otherKey], other, "unrelated binding lost")
+				if !failed {
+					testassert.Eq(t, app.Issues.index[savedKey], saved, "new binding lost metadata")
+				}
+				testassert.False(t, !listFirst && app.Issues.index[lateKey].TaskID != "late", "later scan lost additional binding")
+			})
+		}
 	}
 }

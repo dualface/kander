@@ -2,516 +2,517 @@ package launch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/liveness"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// paneMarker reads the session marker the fake tmux holds for the pane.
-func paneMarker(t *testing.T, root string) (string, bool) {
+func useEffectiveConfig(t *testing.T, cfg *config.Config, err error) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, "tmux.log.pane-session"))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", false
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.TrimSpace(string(data)), true
+	previous := loadEffective
+	loadEffective = func() (*config.Config, error) { return cfg, err }
+	t.Cleanup(func() { loadEffective = previous })
 }
 
-// markerWrites counts the pane option writes the fake tmux received.
-func markerWrites(t *testing.T, root string) int {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, "tmux.log.order"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	return strings.Count(string(data), "set-option\n")
-}
-
-// forbidSessionScan fails the test when adoption looks for a session.
-func forbidSessionScan(t *testing.T) {
-	t.Helper()
-	previous := findAdoptSessionsFn
-	t.Cleanup(func() { findAdoptSessionsFn = previous })
-	findAdoptSessionsFn = func(sessionAdopter, string, time.Time, string) ([]string, error) {
-		t.Error("adoption scanned for a session")
-		return nil, errors.New("unexpected session scan")
-	}
-}
-
-// unmarkedStart starts agent on tmux and fails the marker write after the
-// executor wrote progress, so the launch ends unresolved with an unmarked pane.
-// during runs while the attempt is still pending and the pane exists.
-func unmarkedStart(t *testing.T, root, agent, task string, during func()) *UnresolvedError {
-	t.Helper()
-	t.Setenv("KANBAN_TMUX_PANE_SETOPT_FAIL", "1")
-	previous := readStandingFn
-	readStandingFn = func(string, board.Entry) (board.ExecutionStanding, error) {
-		if during != nil {
-			during()
-		}
-		return board.ExecutionStanding{Evidence: true}, nil
-	}
-	_, _, err := capture(t, func() error { return commandStart(root, agent, "tmux", task) })
-	readStandingFn = previous
-	t.Setenv("KANBAN_TMUX_PANE_SETOPT_FAIL", "")
-	unresolved := requireUnresolved(t, err)
-	if !unresolved.Unmarked {
-		t.Fatalf("unresolved=%+v", unresolved)
-	}
-	if _, ok := paneMarker(t, root); ok {
-		t.Fatal("the failed launch left a marker")
-	}
-	return unresolved
-}
-
-// rolloutPath is the rollout the fake tmux writes for a Codex launch of task.
-func rolloutPath(task string) string {
-	return filepath.Join(codexSessionsRoot(), time.Now().UTC().Format("2006/01/02"), "rollout-"+task+".jsonl")
-}
-
-// writeRollout writes a Codex rollout of task with the given session, launch
-// directory and creation time.
-func writeRollout(t *testing.T, task, id, cwd string, created time.Time) {
-	t.Helper()
-	dir := filepath.Join(codexSessionsRoot(), created.UTC().Format("2006/01/02"))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	prompt := codexPromptPrefixes(task)[0] + " full instructions are in the task file."
-	text := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":%q,"timestamp":%q}}
-{"type":"event_msg","payload":{"type":"user_message","message":%q}}
-`, id, cwd, created.UTC().Format("2006-01-02T15:04:05.000Z"), prompt)
-	if err := os.WriteFile(filepath.Join(dir, "rollout-"+id+".jsonl"), []byte(text), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// requireAdoptRefused checks that a refused adoption wrote no marker and changed
-// neither the card nor its start attempt.
-func requireAdoptRefused(t *testing.T, root, task string, before board.Snapshot, record board.ExecutionRecord) {
-	t.Helper()
-	if marker, ok := paneMarker(t, root); ok {
-		t.Fatalf("a refused adoption wrote marker %q", marker)
-	}
-	after := readSnapshot(t, root, task)
-	if after.Text != before.Text || after.Revision != before.Revision {
-		t.Fatal("a refused adoption changed the card")
-	}
-	if current := requireRecord(t, root, task, board.ExecutionUnresolved); current != record {
-		t.Fatalf("record=%+v, want %+v", current, record)
-	}
-}
-
-// requireStopFirst checks a refusal that keeps the hint of v1.1.1.
-func requireStopFirst(t *testing.T, task, window string, err error) {
-	t.Helper()
-	requireTakeoverOnly(t, task, err, config.Text("launch.unmarked_executor_stop_first", window))
-}
-
-// adoptMarked runs an adoption that must write want as the marker and leave the
-// card byte for byte unchanged.
-func adoptMarked(t *testing.T, root, task, want string) {
-	t.Helper()
-	before := readSnapshot(t, root, task)
-	out, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-	if err != nil || !strings.Contains(out, "adopted: "+task) || !strings.Contains(out, "session-marker-written: "+task) {
-		t.Fatalf("out=%q err=%v", out, err)
-	}
-	if marker, _ := paneMarker(t, root); marker != want {
-		t.Fatalf("marker=%q, want %q", marker, want)
-	}
-	requireRecord(t, root, task, board.ExecutionRunning)
-	if after := readSnapshot(t, root, task); after.Text != before.Text || after.Revision != before.Revision {
-		t.Fatal("adoption changed the card")
-	}
-}
-
-func TestAdoptMarksAKnownSession(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-known")
-	forbidSessionScan(t)
-	unmarkedStart(t, root, "claude", task, nil)
-	session := parseTaskSession(readSnapshot(t, root, task).Text)
-	if session == nil || session.Reference == "" {
-		t.Fatalf("session=%+v", session)
-	}
-	adoptMarked(t, root, task, session.Reference)
-}
-
-func TestAdoptMarksTheOnlyCodexSessionOfTheAttempt(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-codex")
-	unmarkedStart(t, root, "codex", task, nil)
-	if got := board.MetadataFrom(readSnapshot(t, root, task).Text, board.FieldSession); got != "codex" {
-		t.Fatalf("SESSION=%q", got)
-	}
-	adoptMarked(t, root, task, "fake-codex-session")
-}
-
-// A rollout of the same task that is older than the attempt belongs to an
-// earlier launch and is never a candidate.
-func TestAdoptIgnoresCodexSessionsBeforeTheAttempt(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-codex-old")
-	unresolved := unmarkedStart(t, root, "codex", task, nil)
-	record := requireRecord(t, root, task, board.ExecutionUnresolved)
-	floor, err := board.ExecutionStartFloor(root, record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeRollout(t, task, "earlier-codex-session", filepath.Dir(root), floor.Add(-time.Second))
-	current, err := os.ReadFile(rolloutPath(task))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Remove(rolloutPath(task)); err != nil {
-		t.Fatal(err)
-	}
-	before := readSnapshot(t, root, task)
-	_, _, err = capture(t, func() error { return commandAdopt(root, task, "user") })
-	requireStopFirst(t, task, unresolved.Window, err)
-	if !strings.Contains(err.Error(), config.Text("launch.adopt_session_unproven", task, "0", config.Text("launch.unmarked_executor_stop_first", unresolved.Window))) {
-		t.Fatalf("err=%v", err)
-	}
-	requireAdoptRefused(t, root, task, before, record)
-	if err = os.WriteFile(rolloutPath(task), current, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	adoptMarked(t, root, task, "fake-codex-session")
-}
-
-func TestAdoptRefusesTwoCodexSessions(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-codex-two")
-	unresolved := unmarkedStart(t, root, "codex", task, nil)
-	writeRollout(t, task, "second-codex-session", filepath.Dir(root), time.Now())
-	record := requireRecord(t, root, task, board.ExecutionUnresolved)
-	before := readSnapshot(t, root, task)
-	_, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-	requireStopFirst(t, task, unresolved.Window, err)
-	if !strings.Contains(err.Error(), config.Text("launch.adopt_session_unproven", task, "2", config.Text("launch.unmarked_executor_stop_first", unresolved.Window))) {
-		t.Fatalf("err=%v", err)
-	}
-	requireAdoptRefused(t, root, task, before, record)
-}
-
-func TestAdoptRefusesAFailedCodexScan(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-codex-scan")
-	unresolved := unmarkedStart(t, root, "codex", task, nil)
-	previous := findAdoptSessionsFn
-	t.Cleanup(func() { findAdoptSessionsFn = previous })
-	findAdoptSessionsFn = func(sessionAdopter, string, time.Time, string) ([]string, error) {
-		return nil, errors.New("rollout directory unreadable")
-	}
-	record := requireRecord(t, root, task, board.ExecutionUnresolved)
-	before := readSnapshot(t, root, task)
-	_, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-	requireStopFirst(t, task, unresolved.Window, err)
-	if !strings.Contains(err.Error(), "rollout directory unreadable") {
-		t.Fatalf("err=%v", err)
-	}
-	requireAdoptRefused(t, root, task, before, record)
-}
-
-func TestAdoptRefusesCodexSessionsOfAnotherTaskOrDirectory(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-codex-none")
-	other, _ := makeTodo(t, root, "adopt-codex-other")
-	unresolved := unmarkedStart(t, root, "codex", task, nil)
-	record := requireRecord(t, root, task, board.ExecutionUnresolved)
-	if err := os.Remove(rolloutPath(task)); err != nil {
-		t.Fatal(err)
-	}
-	for i, plant := range []func(){
-		func() {},
-		func() { writeRollout(t, other, "other-task-session", filepath.Dir(root), time.Now()) },
-		func() { writeRollout(t, task, "other-directory-session", t.TempDir(), time.Now()) },
+func TestMarkerRepairableByProviderCapability(t *testing.T) {
+	useEffectiveConfig(t, config.DefaultConfig(), nil)
+	for _, test := range []struct {
+		session string
+		want    bool
+	}{
+		{"codex", true},
+		{"claude", false},
+		{"devin", false},
+		{"droid", false},
+		{"agy", false},
+		{"cursor", false},
+		{"opencode", false},
+		{"claude 7b2c2e93-6f7e-4e5b-8c50-1f1f4f2a9d11", true},
+		{"ghost", false},
+		{"", false},
+		{"codex bad id", false},
 	} {
-		plant()
-		before := readSnapshot(t, root, task)
-		_, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-		requireStopFirst(t, task, unresolved.Window, err)
-		if !strings.Contains(err.Error(), config.Text("launch.adopt_session_unproven", task, "0", config.Text("launch.unmarked_executor_stop_first", unresolved.Window))) {
-			t.Fatalf("case %d: err=%v", i, err)
-		}
-		requireAdoptRefused(t, root, task, before, record)
+		testassert.CheckEq(t, markerRepairable(test.session), test.want, "markerRepairable(")
 	}
 }
 
-// Agents whose sessions cannot be tied to one launch keep the refusal of
-// v1.1.1, and adoption runs no discovery for them.
-func TestAdoptRefusesAgentsWithoutProvableSessions(t *testing.T) {
-	skipOnWindows(t)
-	for _, agent := range []string{"droid", "devin", "agy"} {
-		t.Run(agent, func(t *testing.T) {
-			root, _, _ := setupBoard(t)
-			task, _ := makeTodo(t, root, "adopt-"+agent)
-			forbidSessionScan(t)
-			previous := enumerateSessionsFn
-			t.Cleanup(func() { enumerateSessionsFn = previous })
-			enumerateSessionsFn = func(context.Context, *config.SessionDiscovery, *process.AgentProgram, string, string) ([]string, error) {
-				t.Error("adoption enumerated sessions")
-				return nil, errors.New("unexpected enumeration")
-			}
-			window := "tmux:$42:@1:%1"
-			s := readSnapshot(t, root, task)
-			if _, err := board.BeginTaskStart(s.Entry, root, board.TaskStartInput{Owner: agent, Session: agent, Window: window}); err != nil {
-				t.Fatal(err)
-			}
-			definition, err := config.LoadAgent(agent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("KANBAN_TMUX_CURRENT_COMMAND", definition.ProcessName)
-			record := requireRecord(t, root, task, board.ExecutionPending)
-			before := readSnapshot(t, root, task)
-			_, _, err = capture(t, func() error { return commandAdopt(root, task, "user") })
-			requireStopFirst(t, task, window, err)
-			if !strings.Contains(err.Error(), config.Text("launch.adopt_unmarked_pane", task, config.Text("launch.unmarked_executor_stop_first", window))) {
-				t.Fatalf("err=%v", err)
-			}
-			if _, ok := paneMarker(t, root); ok || markerWrites(t, root) != 0 {
-				t.Fatal("adoption wrote a marker")
-			}
-			if after := readSnapshot(t, root, task); after.Text != before.Text || requireRecord(t, root, task, board.ExecutionPending) != record {
-				t.Fatal("a refused adoption changed the card or the attempt")
-			}
-		})
-	}
+func TestSessionProviderLookupRefusesUnknownAgent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	testassert.NoErr(t, testassert.ErrOf(sessionProviderOf(cfg, "codex")), "usable agent")
+	_, err := sessionProviderOf(cfg, "missing-agent")
+	want := config.UnavailableAgentError("missing-agent").Error()
+	testassert.False(t, err == nil || err.Error() != want, "err=%v, want %q", err, want)
 }
 
-func TestAdoptRefusesAPaneThatRunsAnotherCommand(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-other-command")
-	unmarkedStart(t, root, "claude", task, nil)
-	t.Setenv("KANBAN_TMUX_CURRENT_COMMAND", "bash")
-	record := requireRecord(t, root, task, board.ExecutionUnresolved)
-	before := readSnapshot(t, root, task)
-	_, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-	if err == nil || !strings.Contains(err.Error(), liveness.Stopped) {
-		t.Fatalf("err=%v", err)
+func TestRequireSessionAllocatorByProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	for _, agent := range []string{"claude", "devin", "codex"} {
+		provider, err := sessionProviderOf(cfg, agent)
+		testassert.NoErr(t, err)
+		def := config.AgentFor(agent)
+		testassert.CheckNoErr(t, requireSessionAllocator(provider, sessionLaunch{Definition: &def.Session}), "%s", agent)
 	}
-	requireAdoptRefused(t, root, task, before, record)
+	cursorProvider, err := sessionProviderOf(cfg, "cursor")
+	testassert.NoErr(t, err)
+	cursorDef := config.AgentFor("cursor")
+	testassert.CheckNoErr(t, requireSessionAllocator(cursorProvider, sessionLaunch{AgentName: "cursor", AgentDef: cursorDef, Program: &process.AgentProgram{Path: "/bin/cursor-agent"}, Definition: &cursorDef.Session}), "cursor with resolved program")
+	missing := filepath.Join(t.TempDir(), "allocator")
+	definition := &config.AgentSessionDefinition{
+		Mode: "allocated",
+		Allocate: &config.SessionAllocate{
+			Command: []string{missing},
+			Output:  &process.OutputSpec{Source: process.SourceStdout, Parse: process.ParseRaw},
+		},
+	}
+	provider, err := sessionProviderFor(nil, "custom", definition)
+	testassert.NoErr(t, err)
+	err = requireSessionAllocator(provider, sessionLaunch{Definition: definition})
+	want := launchError("launch.agent_is_not_in_path", missing).Error()
+	testassert.False(t, err == nil || err.Error() != want, "err=%v, want %q", err, want)
 }
 
-// A takeover between the probe and the marker write ends the attempt, so the
-// marker is not written.
-func TestAdoptRefusesATakeoverBeforeTheMarker(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-takeover-race")
-	unmarkedStart(t, root, "claude", task, nil)
-	previous := adoptLivenessFn
-	t.Cleanup(func() { adoptLivenessFn = previous })
-	adoptLivenessFn = func(s board.Snapshot) liveness.Report {
-		report := previous(s)
-		adoptLivenessFn = previous
-		takeoverFixture(t, root, task)
-		return report
-	}
-	_, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-	if err == nil || err.Error() != launchError("launch.adopt_changed_before_marker", task).Error() {
-		t.Fatalf("err=%v", err)
-	}
-	if _, ok := paneMarker(t, root); ok {
-		t.Fatal("adoption marked the pane of a taken over attempt")
-	}
-	requireRecord(t, root, task, board.ExecutionPending)
+type receiptCheckingBackend struct {
+	*renameTestBackend
+	receipt string
+	sent    []string
 }
 
-func TestAdoptRefusesAFailedMarkerWrite(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-marker-fails")
-	unresolved := unmarkedStart(t, root, "claude", task, nil)
-	t.Setenv("KANBAN_TMUX_PANE_SETOPT_FAIL", "1")
-	record := requireRecord(t, root, task, board.ExecutionUnresolved)
-	before := readSnapshot(t, root, task)
-	_, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-	if err == nil || !strings.Contains(err.Error(), "fake pane setopt failure") || !strings.Contains(err.Error(), config.Text("launch.unmarked_executor_stop_first", unresolved.Window)) {
-		t.Fatalf("err=%v", err)
+func (b *receiptCheckingBackend) RunCommand(conn terminal.Conn, pane, cwd, command string, posix bool) error {
+	data, err := os.ReadFile(b.receipt)
+	if err != nil {
+		return err
 	}
-	requireAdoptRefused(t, root, task, before, record)
+	var action remote.LocalAction
+	if err := json.Unmarshal(data, &action); err != nil {
+		return err
+	}
+	b.sent = append(b.sent, action.AgentCommand)
+	return b.renameTestBackend.RunCommand(conn, pane, cwd, command, posix)
 }
 
-// A marker written before a failed ledger write leaves the attempt unfinished:
-// resume and notify still refuse, and adoption runs again.
-func TestAdoptRetriesAfterTheLedgerWriteFails(t *testing.T) {
-	skipOnWindows(t)
-	root, _, _ := setupBoard(t)
-	task, _ := makeTodo(t, root, "adopt-ledger-fails")
-	unmarkedStart(t, root, "claude", task, nil)
-	session := parseTaskSession(readSnapshot(t, root, task).Text)
-	previous := adoptExecutionFn
-	t.Cleanup(func() { adoptExecutionFn = previous })
-	adoptExecutionFn = func(string, board.Snapshot, string) (board.ExecutionResult, error) {
-		return board.ExecutionResult{}, errors.New("ledger write failed")
-	}
-	if _, _, err := capture(t, func() error { return commandAdopt(root, task, "user") }); err == nil || err.Error() != "ledger write failed" {
-		t.Fatalf("err=%v", err)
-	}
-	if marker, _ := paneMarker(t, root); marker != session.Reference {
-		t.Fatalf("marker=%q", marker)
-	}
-	requireRecord(t, root, task, board.ExecutionUnresolved)
-	unfinished := launchError("board.dispatch_start_unfinished", task, board.ExecutionUnresolved).Error()
-	if err := RequireResumable(root, readSnapshot(t, root, task).Entry); err == nil || err.Error() != unfinished {
-		t.Fatalf("resume and notify: err=%v", err)
-	}
-	if _, _, err := capture(t, func() error { return commandResume(root, nil, "", task, "go", "", true, 61) }); err == nil || err.Error() != unfinished {
-		t.Fatalf("resume: err=%v", err)
-	}
-	// An unresolved attempt follows the probe in coordinator recover, which now
-	// reads the marked pane alive, refuses the reset and names adoption.
-	window := board.MetadataFrom(readSnapshot(t, root, task).Text, board.FieldWindow)
-	alive := launchError("launch.recover_executor_alive", task, liveness.Alive, config.Text("liveness.agent_is_reachable"), window).Error()
-	recoverRefused := launchError("launch.recover_start_unresolved_adopt", alive, task).Error()
-	if _, err := RecoverCoordinator(context.Background(), root, board.CoordinatorRecover{Member: task}); err == nil || err.Error() != recoverRefused {
-		t.Fatalf("recover: err=%v", err)
-	}
-	requireRecord(t, root, task, board.ExecutionUnresolved)
-	adoptExecutionFn = previous
-	forbidSessionScan(t)
-	writes := markerWrites(t, root)
-	out, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-	if err != nil || !strings.Contains(out, "adopted: "+task) {
-		t.Fatalf("out=%q err=%v", out, err)
-	}
-	if markerWrites(t, root) != writes {
-		t.Fatal("the retry wrote the marker again")
-	}
-	requireRecord(t, root, task, board.ExecutionRunning)
-}
-
-// Every recovery hint lists adoption for an unmarked pane that adoption can
-// mark, and keeps the hint of v1.1.1 for every other agent. No hint runs session
-// discovery or writes a marker.
-func TestUnmarkedHintsFollowStaticRepairability(t *testing.T) {
-	skipOnWindows(t)
+func TestLaunchAgentRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
+	resetLang(t)
 	for _, tc := range []struct {
-		agent string
-		adopt bool
-	}{{"claude", true}, {"codex", true}, {"devin", false}} {
-		t.Run(tc.agent, func(t *testing.T) {
-			root, _, _ := setupBoard(t)
-			task, _ := makeTodo(t, root, "hints-"+tc.agent)
-			forbidSessionScan(t)
-			if tc.agent == "devin" {
-				stubDiscovery(t, func(call int) []string {
-					if call == 1 {
-						return []string{"existing"}
-					}
-					return []string{"existing", "devin-new"}
-				})
+		name    string
+		mode    string
+		saveErr error
+	}{
+		{name: "argv", mode: "argv"},
+		{name: "pane", mode: "pane"},
+		{name: "save-failure", mode: "argv", saveErr: errors.New("disk full")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			session := &remote.Session{Info: api.Project{ID: "hook-project"}, ServerURL: "http://hook.invalid", Home: t.TempDir()}
+			journal, _, err := session.BeginActionGated("task-launch", tc.name, true, nil)
+			testassert.NoErr(t, err)
+			defer journal.Close()
+			journal.Value.Phase, journal.Value.AgentCommand = "launching", remote.AgentCommandPending
+			testassert.NoErr(t, journal.Save())
+			b := &receiptCheckingBackend{receipt: journal.Path, renameTestBackend: &renameTestBackend{
+				name: "receipt-" + terminal.ProjectKey(dir), screens: []string{"ready"}, programStatus: true, agentIdentity: true,
+				facts: terminal.PaneFacts{Agent: "sample", AgentApp: "sample", AgentStatus: "idle"},
+			}}
+			terminal.Register(b)
+			plan := LaunchPlan{
+				Launcher: b.Name(), agent: "sample", programStatusApp: "sample",
+				PromptDelivery: config.PromptDelivery{Mode: tc.mode, Ready: &config.PromptReady{Match: "ready", TimeoutMS: 500}},
+				warning:        func(string) {},
 			}
-			check := func(err error) {
-				t.Helper()
-				if tc.adopt {
-					if err == nil || !strings.Contains(err.Error(), "resume "+task+" --adopt") {
-						t.Fatalf("err=%v", err)
-					}
-					return
+
+			plan.beforeAgentCommand = func() error {
+				if tc.saveErr != nil {
+					return tc.saveErr
 				}
-				window := board.MetadataFrom(readSnapshot(t, root, task).Text, board.FieldWindow)
-				requireTakeoverOnly(t, task, err, config.Text("launch.unmarked_pane_cannot_adopt", window))
+				journal.Value.AgentCommand = remote.AgentCommandSent
+				return journal.Save()
 			}
-			hints := func() {
-				writes := markerWrites(t, root)
-				s := readSnapshot(t, root, task)
-				check(RequireResumable(root, s.Entry))
-				_, err := RepairMissingSession(context.Background(), root, s, "")
-				check(err)
-				if markerWrites(t, root) != writes {
-					t.Fatal("a hint wrote a marker")
-				}
+			argv := attachPrompt(&plan, []string{"agent"}, "task instruction")
+			_, err = launchAgent(plan, filepath.Join(dir, "context"), "task", process.ProcessInvocation{Argv: argv}, func(LaunchOutcome) error { return nil }, nil, nil, true)
+			if tc.saveErr != nil {
+				var failure *LaunchFailure
+				testassert.False(t, !errors.As(err, &failure) || !errors.Is(failure.Err, tc.saveErr) || failure.DeliveryUnknown, "launch error = %v", err)
+				testassert.False(t, len(b.sent) != 0 || b.command != "", "the agent command was sent after a failed save: %q", b.command)
+				return
 			}
-			unresolved := unmarkedStart(t, root, tc.agent, task, func() {
-				requireRecord(t, root, task, board.ExecutionPending)
-				hints()
-				_, err := RecoverCoordinator(context.Background(), root, board.CoordinatorRecover{Member: task})
-				check(err)
-			})
-			if unresolved.Repairable != tc.adopt || unresolved.adoptBlocked() == tc.adopt {
-				t.Fatalf("unresolved=%+v", unresolved)
-			}
-			steps := unresolved.NextSteps()
-			if got := strings.Contains(steps[0], "resume "+task+" --adopt --decision <reference>"); got != tc.adopt {
-				t.Fatalf("steps=%q", steps)
-			}
-			hints()
-			// An unresolved attempt reaches the probe refusal of coordinator recover.
-			writes := markerWrites(t, root)
-			_, err := RecoverCoordinator(context.Background(), root, board.CoordinatorRecover{Member: task})
-			if err == nil || strings.Contains(err.Error(), "resume "+task+" --adopt --decision") != tc.adopt {
-				t.Fatalf("recover: err=%v", err)
-			}
-			if markerWrites(t, root) != writes {
-				t.Fatal("coordinator recover wrote a marker")
-			}
-			requireRecord(t, root, task, board.ExecutionUnresolved)
+			testassert.NoErr(t, err)
+			testassert.False(t, len(b.sent) != 1 || b.sent[0] != remote.AgentCommandSent, "receipt when the agent command was sent: %q", b.sent)
 		})
 	}
 }
 
-// A marked tmux pane and a herdr pane are adopted as before: no marker is
-// written and no session is looked up.
-func TestAdoptOfProvablePanesIsUnchanged(t *testing.T) {
+type receiptReadingLauncher struct {
+	capsBackend
+	home string
+	seen *[]string
+}
+
+func (b receiptReadingLauncher) RunCommand(conn terminal.Conn, pane, cwd, command string, posix bool) error {
+	paths, err := filepath.Glob(filepath.Join(b.home, "projects", "*", "launch-actions", "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var action remote.LocalAction
+		if err := json.Unmarshal(data, &action); err != nil {
+			return err
+		}
+		if action.Kind == "task-launch" {
+			*b.seen = append(*b.seen, action.AgentCommand)
+		}
+	}
+	return b.capsBackend.RunCommand(conn, pane, cwd, command, posix)
+}
+
+func TestRemoteStartRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 	skipOnWindows(t)
-	for _, launcher := range []string{"tmux", "herdr"} {
-		t.Run(launcher, func(t *testing.T) {
-			root, _, bin := setupBoard(t)
-			task, _ := makeTodo(t, root, "adopt-provable-"+launcher)
-			if launcher == "herdr" {
-				installHerdr(t, root, bin)
+	t.Setenv(remote.EnvExecutionID, "")
+	_, session, card, _, _ := remoteLifecycleFixture(t, "receipt-agent-command")
+	tmux, ok := terminal.Lookup("tmux")
+	testassert.True(t, ok, "tmux backend is not registered")
+	var seen []string
+
+	launcher := "receipt-reading-" + terminal.ProjectKey(t.TempDir())
+	terminal.Register(receiptReadingLauncher{capsBackend: capsBackend{Backend: tmux, name: launcher, caps: tmux.Capabilities()}, home: session.Home, seen: &seen})
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", launcher, card.TaskID)))
+	testassert.False(t, len(seen) != 1 || seen[0] != remote.AgentCommandSent, "receipts when the agent command was sent: %q", seen)
+}
+
+func TestRemoteStartSendsNothingWhenTheSentMarkCannotBeFlushed(t *testing.T) {
+	skipOnWindows(t)
+	t.Setenv(remote.EnvExecutionID, "")
+	_, session, card, _, _ := remoteLifecycleFixture(t, "receipt-flush-failure")
+	tmux, ok := terminal.Lookup("tmux")
+	testassert.True(t, ok, "tmux backend is not registered")
+	var seen []string
+	launcher := "receipt-flush-" + terminal.ProjectKey(t.TempDir())
+	terminal.Register(receiptReadingLauncher{capsBackend: capsBackend{Backend: tmux, name: launcher, caps: tmux.Capabilities()}, home: session.Home, seen: &seen})
+	flushErr := errors.New("flush refused by the test")
+	var flushed []string
+	t.Cleanup(remote.UseActionSyncForTest(func(root, path string) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var receipt remote.LocalAction
+		if err := json.Unmarshal(data, &receipt); err != nil {
+			return err
+		}
+		marker := receipt.Phase + "/" + receipt.AgentCommand
+		if len(receipt.Result) != 0 {
+			var op launchAbandonment
+			if err := json.Unmarshal(receipt.Result, &op); err != nil {
+				return err
 			}
-			forbidSessionScan(t)
-			previous := confirmStartFn
-			t.Cleanup(func() { confirmStartFn = previous })
-			confirmStartFn = func(string, board.Entry) error {
-				executorWrite(t, root, task)
-				return errors.New("confirm failed")
+			marker += "/" + op.Update.Action
+		}
+		flushed = append(flushed, marker)
+		if receipt.AgentCommand == remote.AgentCommandSent {
+			return flushErr
+		}
+		return nil
+	}))
+	testassert.Err(t, testassert.ErrOf(StartRemote("claude", launcher, card.TaskID)), "the start succeeded although the sent mark was not flushed")
+	testassert.True(t, slices.Equal(flushed, []string{"claim-pending/pending", "launching/pending", "launching/sent", "launching/sent/rollback"}), "unexpected launch flushes: %v", flushed)
+	testassert.Eq(t, len(seen), 0, "the agent command was sent after a failed flush")
+	current, err := session.Project.Show(t.Context(), card.TaskID)
+	testassert.False(t, err != nil || current.Claim == nil || !api.ClaimStands(current.Claim.Status), "rollback sent before the intent flush: %v %v", current.Claim, err)
+}
+
+const (
+	agyLaunchedConversation = "agy-conversation-of-this-launch"
+	agyOtherConversation    = "agy-conversation-of-another-launch"
+)
+
+type agyConversationWriter struct {
+	sessionDiscoverer
+	t       *testing.T
+	root    string
+	command func() string
+	scans   *int
+}
+
+func (w agyConversationWriter) Scan(l sessionLaunch, previous map[string]struct{}) (sessionScan, error) {
+	*w.scans++
+	request := launchedAgyRequest(w.t, w.command())
+	writeAgyTranscript(w.t, w.root, agyOtherConversation, agyTranscriptLine(request+" and more"))
+	writeAgyTranscript(w.t, w.root, agyLaunchedConversation, agyTranscriptLine(request))
+	return w.sessionDiscoverer.Scan(l, previous)
+}
+
+func launchedAgyRequest(t *testing.T, command string) string {
+	t.Helper()
+	const flag = " --prompt-interactive '"
+	i := strings.LastIndex(command, flag)
+	testassert.False(t, i < 0 || !strings.HasSuffix(command, "'\n"), "the launch command does not end with a quoted --prompt-interactive value: %q", command)
+	request := strings.ReplaceAll(command[i+len(flag):len(command)-2], `'"'"'`, "'")
+	testassert.False(t, !strings.Contains(request, "task file at ") || !strings.HasSuffix(request, "follow it exactly."), "request=%q is not the full launch instruction", request)
+	return request
+}
+
+func fakeAgyConversations(t *testing.T, command func() string) *int {
+	t.Helper()
+	const mode = "hook:agy-transcript"
+	wrapped, ok := sessionProviders[mode].(sessionDiscoverer)
+	testassert.True(t, ok, "%s is not a discovering provider", mode)
+	frozenDiscoveryClock(t)
+	scans := new(int)
+	sessionProviders[mode] = agyConversationWriter{sessionDiscoverer: wrapped, t: t, root: agyBrainDir(t), command: command, scans: scans}
+	t.Cleanup(func() { sessionProviders[mode] = wrapped })
+	return scans
+}
+
+func TestLaunchedAgyRequestDecodesQuotedSingleQuotes(t *testing.T) {
+	command := "cd -- /work && exec env X=1 /bin/agy --effort medium --prompt-interactive " +
+		`'Execute Kanban task t; full instructions are in the UTF-8 task file at /tmp/it'"'"'s/task.md; read the complete file first and follow it exactly.'` + "\n"
+	want := "Execute Kanban task t; full instructions are in the UTF-8 task file at /tmp/it's/task.md; read the complete file first and follow it exactly."
+	testassert.Eq(t, launchedAgyRequest(t, command), want, "request")
+}
+
+func requireOneAgyScan(t *testing.T, scans *int) {
+	t.Helper()
+	testassert.Eq(t, *scans, 1, "discovery scans")
+}
+
+func TestRemoteStartRecordsTheAgyConversationOfTheLaunchInstruction(t *testing.T) {
+	skipOnWindows(t)
+	_, session, task, _, fakeRoot := remoteLifecycleFixture(t, "remote-agy-conversation")
+	scans := fakeAgyConversations(t, func() string { return lastCommand(t, fakeRoot) })
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("agy", "tmux", task.TaskID)))
+	requireOneAgyScan(t, scans)
+	record, err := session.Project.ExecutionRecord(t.Context(), task.TaskID)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, record.Session, "agy "+agyLaunchedConversation, "session")
+}
+
+func TestBuiltinAgentArgumentsMatchPreChangeOutput(t *testing.T) {
+	cfg := config.DefaultConfig()
+	models := cfg.Models.Kanban
+	const sid = "session-id"
+	for _, agent := range []string{"codex", "claude", "grok", "cursor", "pi", "devin", "opencode", "kimi", "droid", "agy"} {
+		for _, tier := range config.ExecutionTiers {
+			for _, resume := range []bool{false, true} {
+				for _, hasSession := range []bool{true, false} {
+					model := models[agent]
+					modelID := config.KanbanModelFor(model, tier)
+					effort := config.KanbanEffortFor(model, tier)
+					ref := ""
+					if hasSession {
+						ref = sid
+					}
+					var want []string
+					switch agent {
+					case "codex":
+						var options []string
+						if modelID != "" {
+							options = append(options, "--model", modelID)
+						}
+						options = append(options, "--config", `model_reasoning_effort="`+effort+`"`, "--dangerously-bypass-approvals-and-sandbox")
+						if resume {
+							want = append(append([]string{"resume"}, options...), ref)
+						} else {
+							want = options
+						}
+					case "claude":
+						flag := "--session-id"
+						if resume {
+							flag = "--resume"
+						}
+						if modelID != "" {
+							want = append(want, "--model", modelID)
+						}
+						want = append(want, "--effort", effort, "--dangerously-skip-permissions", flag, ref)
+					case "grok":
+						flag := "--session-id"
+						if resume {
+							flag = "--resume"
+						}
+						if modelID != "" {
+							want = append(want, "--model", modelID)
+						}
+						want = append(want, "--effort", effort, "--permission-mode", "bypassPermissions", flag, ref)
+					case "cursor":
+						if modelID != "" {
+							want = append(want, "--model", modelID)
+						}
+						want = append(want, "--trust", "--force", "--resume", ref)
+					case "pi":
+
+						flag := "--session-id"
+						if resume {
+							flag = "--session"
+						}
+						want = append(want, "--approve")
+						if ref != "" {
+							want = append(want, flag, ref)
+						}
+						if modelID != "" {
+							want = append(want, "--model", modelID)
+						}
+						want = append(want, "--thinking", effort)
+					case "devin":
+						if modelID != "" {
+							want = append(want, "--model", modelID)
+						}
+						want = append(want, "--permission-mode", "dangerous", "--respect-workspace-trust", "false")
+						if resume && ref != "" {
+							want = append(want, "--resume", ref)
+						}
+						want = append(want, "--")
+					case "opencode":
+						if modelID != "" {
+							want = append(want, "--model", modelID)
+						}
+						if resume && ref != "" {
+							want = append(want, "--session", ref)
+						}
+						want = append(want, "--auto", "--prompt")
+					case "kimi":
+						want = append(want, "--auto")
+						if modelID != "" {
+							want = append(want, "--model", modelID)
+						}
+						if resume && ref != "" {
+							want = append(want, "--session", ref)
+						}
+					case "droid":
+						want = append(want, "--auto", "high")
+						if resume && ref != "" {
+							want = append(want, "--resume", ref)
+						}
+					case "agy":
+						if resume && ref != "" {
+							want = append(want, "--conversation", ref)
+						}
+						if modelID != "" {
+							want = append(want, "--model", modelID)
+						}
+						want = append(want, "--effort", effort, "--dangerously-skip-permissions", "--prompt-interactive")
+					}
+					name := agent + "/" + tier
+					if resume {
+						name += "/resume"
+					} else {
+						name += "/start"
+					}
+					if hasSession {
+						name += "/session"
+					} else {
+						name += "/nosession"
+					}
+					t.Run(name, func(t *testing.T) {
+						got, err := agentArguments(agent, model, tier, AgentSession{Agent: agent, Reference: ref}, resume, cfg)
+						if resume && !hasSession && resumableAgent(t, cfg, agent) {
+							testassert.
+								False(t, err == nil || got != nil, "args=%q err=%v, want an error and no arguments", got, err)
+							return
+						}
+						testassert.NoErr(t, err)
+						testassert.DeepEq(t, got, want)
+					})
+				}
 			}
-			_, _, err := capture(t, func() error { return commandStart(root, "claude", launcher, task) })
-			unresolved := requireUnresolved(t, err)
-			if unresolved.Unmarked || unresolved.Repairable {
-				t.Fatalf("unresolved=%+v", unresolved)
-			}
-			if steps := unresolved.NextSteps(); !strings.Contains(steps[0], "resume "+task+" --adopt --decision <reference>") {
-				t.Fatalf("steps=%q", steps)
-			}
-			writes := markerWrites(t, root)
-			before := readSnapshot(t, root, task)
-			out, _, err := capture(t, func() error { return commandAdopt(root, task, "user") })
-			if err != nil || !strings.Contains(out, "adopted: "+task) || strings.Contains(out, "session-marker-written") {
-				t.Fatalf("out=%q err=%v", out, err)
-			}
-			if markerWrites(t, root) != writes {
-				t.Fatal("adoption wrote a marker")
-			}
-			if after := readSnapshot(t, root, task); after.Text != before.Text {
-				t.Fatal("adoption changed the card")
-			}
-			requireRecord(t, root, task, board.ExecutionRunning)
-		})
+		}
 	}
 }
+
+func TestBuiltinStartWithRenameDisabledKeepsPromptOnArgv(t *testing.T) {
+	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
+	root, _, bin := setupBoard(t)
+	herdrLog := installHerdr(t, root, bin)
+	var captured []string
+
+	var onLaunch func(args []string)
+	previous := newShellInvocation
+	newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
+		captured = append([]string{}, args...)
+		if onLaunch != nil {
+			onLaunch(captured)
+		}
+		return previous(p, args, env)
+	}
+	t.Cleanup(func() { newShellInvocation = previous })
+	for _, launcher := range []string{"tmux", "herdr"} {
+		for _, agent := range config.ExecutionAgents {
+			definition := config.AgentFor(agent)
+			if definition.PromptDelivery != nil && definition.PromptDelivery.Mode == "pane" {
+				continue
+			}
+			t.Run(launcher+"/"+agent, func(t *testing.T) {
+				session := definition.Session
+				discovered := session.Mode == "discovered"
+				if discovered {
+					previousList := enumerateSessionsFn
+					calls := 0
+					enumerateSessionsFn = func(context.Context, *config.SessionDiscovery, *process.AgentProgram, string, string) ([]string, error) {
+						calls++
+						if calls == 1 {
+							return nil, nil
+						}
+						return []string{agent + "-session"}, nil
+					}
+					defer func() { enumerateSessionsFn = previousList }()
+				}
+				captured = nil
+				agyConversation := ""
+				if definition.Session.Mode == "hook:agy-transcript" {
+
+					agyConversation = "agy-" + launcher
+					onLaunch = func(args []string) {
+						writeAgyTranscript(t, agyBrainDir(t), agyConversation, agyTranscriptLine(args[len(args)-1]))
+					}
+					defer func() { onLaunch = nil }()
+				}
+				id, _ := makeTodo(t, root, "argv-"+launcher+"-"+agent)
+				_, _, err := capture(t, func() error { return commandStart(root, agent, launcher, id) })
+				testassert.NoErr(t, err)
+				testassert.False(t, len(captured) == 0 || !strings.Contains(captured[len(captured)-1], "UTF-8"), "prompt not last argv element: %q", captured)
+				testassert.False(t, agent == "agy" && (len(captured) < 2 || captured[len(captured)-2] != "--prompt-interactive"), "the instruction must follow --prompt-interactive: %q", captured)
+				testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "tmux.log.send-keys"))), "argv path sent keys")
+				testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(herdrLog+".prompt"))), "argv path used agent prompt")
+				if discovered {
+					snapshot, err := boardtest.ReadSnapshot(root, id)
+					testassert.NoErr(t, err)
+					testassert.Contains(t, snapshot.Text, "- SESSION: "+agent+" "+agent+"-session\n", "card session was not persisted")
+				}
+				if agyConversation != "" {
+					snapshot, err := boardtest.ReadSnapshot(root, id)
+					testassert.NoErr(t, err)
+					testassert.Contains(t, snapshot.Text, "- SESSION: agy "+agyConversation+"\n", "the discovered conversation was not written to the card")
+				}
+			})
+		}
+	}
+}
+
+func TestPiStartUsesAGeneratedUUIDSession(t *testing.T) {
+	cfg := config.DefaultConfig()
+	session, err := newAgentSession("pi", nil, cfg)
+	testassert.NoErr(t, err)
+	testassert.False(t, session.Agent != "pi" || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(session.Reference), "pi session %+v is not a generated UUID", session)
+	got, err := agentArguments("pi", cfg.Models.Kanban["pi"], "standard", session, false, cfg)
+	testassert.NoErr(t, err)
+	testassert.DeepEq(t, got[:3], []string{"--approve", "--session-id", session.Reference}, "start argv")
+}
+
+func RunStartRemote(args []string) int  { return commandtest.Run(NewStartCommand(), args...) }
+func RunResumeRemote(args []string) int { return commandtest.Run(NewResumeCommand(), args...) }

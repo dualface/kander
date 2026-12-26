@@ -3,11 +3,8 @@ package tui
 import "unicode"
 
 func isPrintableKey(key string) bool {
-	if key == "" || len([]rune(key)) != 1 {
-		return false
-	}
-	r := []rune(key)[0]
-	return unicode.IsPrint(r)
+	runes := []rune(key)
+	return len(runes) == 1 && unicode.IsPrint(runes[0])
 }
 
 func (a *App) detailSelectionActive() bool {
@@ -15,12 +12,8 @@ func (a *App) detailSelectionActive() bool {
 }
 
 func (a *App) resetDetailPending() {
-	a.DetailPendingG = false
-	a.DetailCount = 0
-	a.DetailCountOn = false
-	a.DetailOp = ""
-	a.DetailFindWait = ""
-	a.DetailObjWait = ""
+	a.DetailPendingG, a.DetailCount, a.DetailCountOn = false, 0, false
+	a.DetailOp, a.DetailFindWait, a.DetailObjWait = "", "", ""
 }
 
 func (a *App) detailHasPending() bool {
@@ -41,8 +34,7 @@ func (a *App) setDetailCursor(coords [2]int) {
 }
 
 func (a *App) yankCharRange(start, end [2]int) {
-	text := extractCharSelection(a.detailLines(), start, end)
-	if text != "" {
+	if text := extractCharSelection(a.detailLines(), start, end); text != "" {
 		a.copyText(text)
 	}
 }
@@ -52,24 +44,18 @@ func (a *App) yankLineRange(startLine, endLine int) {
 	if len(lines) == 0 {
 		return
 	}
-	if startLine < 0 {
-		startLine = 0
-	}
-	if endLine > len(lines)-1 {
-		endLine = len(lines) - 1
-	}
+	startLine = min(max(startLine, 0), len(lines)-1)
+	endLine = min(max(endLine, 0), len(lines)-1)
 	if startLine > endLine {
 		startLine, endLine = endLine, startLine
 	}
-	text := extractLineSelection(lines, [2]int{startLine, 0}, [2]int{endLine, 0})
-	if text != "" {
+	if text := extractLineSelection(lines, [2]int{startLine, 0}, [2]int{endLine, 0}); text != "" {
 		a.copyText(text)
 	}
 }
 
 func (a *App) applyDetailMotion(dest detailPos, inclusive bool) {
-	lines := a.detailLines()
-	origin := posFrom(a.DetailCursor)
+	lines, origin := a.detailLines(), posFrom(a.DetailCursor)
 	dest = clampDetailPos(lines, dest)
 	from, to := origin, dest
 	if compareDetailPos(dest, origin) < 0 {
@@ -83,15 +69,13 @@ func (a *App) applyDetailMotion(dest detailPos, inclusive bool) {
 		a.resetDetailPending()
 		return
 	}
-	if a.detailSelectionActive() {
-		if inclusive && compareDetailPos(dest, origin) < 0 {
+	if a.detailSelectionActive() && inclusive {
+		if compareDetailPos(dest, origin) < 0 {
 			end := to.coords()
 			a.DetailAnchor = &end
 			a.setDetailCursor(dest.coords())
-		} else if inclusive {
-			a.setDetailCursor(to.coords())
 		} else {
-			a.setDetailCursor(dest.coords())
+			a.setDetailCursor(to.coords())
 		}
 	} else {
 		a.setDetailCursor(dest.coords())
@@ -100,8 +84,8 @@ func (a *App) applyDetailMotion(dest detailPos, inclusive bool) {
 }
 
 func (a *App) applyDetailRange(start, end detailPos) {
-	start = clampDetailPos(a.detailLines(), start)
-	end = clampDetailPos(a.detailLines(), end)
+	lines := a.detailLines()
+	start, end = clampDetailPos(lines, start), clampDetailPos(lines, end)
 	if a.DetailOp == "y" && !a.detailSelectionActive() {
 		a.yankCharRange(start.coords(), end.coords())
 		a.resetDetailPending()
@@ -118,16 +102,17 @@ func (a *App) applyDetailRange(start, end detailPos) {
 	a.resetDetailPending()
 }
 
-func (a *App) repeatDetailPos(count int, step func(detailPos) detailPos) detailPos {
-	p := posFrom(a.DetailCursor)
-	for i := 0; i < count; i++ {
-		next := step(p)
+func (a *App) repeatDetailMotion(step func([]string, detailPos) detailPos, inclusive bool) {
+	lines, p := a.detailLines(), posFrom(a.DetailCursor)
+	for range a.detailRepeat() {
+		next := step(lines, p)
 		if compareDetailPos(next, p) == 0 {
-			return next
+			p = next
+			break
 		}
 		p = next
 	}
-	return p
+	a.applyDetailMotion(p, inclusive)
 }
 
 func (a *App) detailToggleSelect(mode string) {
@@ -138,19 +123,13 @@ func (a *App) detailToggleSelect(mode string) {
 	a.DetailSelectMode = mode
 	a.resetMouseSelection()
 	line, col := a.DetailCursor[0], a.DetailCursor[1]
-	lines := a.detailLines()
 	if mode == "line" {
+		lines := a.detailLines()
 		if len(lines) == 0 {
-			a.DetailAnchor = &[2]int{0, 0}
-			a.DetailCursor = [2]int{0, 0}
+			a.DetailAnchor, a.DetailCursor = &[2]int{0, 0}, [2]int{0, 0}
 			return
 		}
-		if line > len(lines)-1 {
-			line = len(lines) - 1
-		}
-		if line < 0 {
-			line = 0
-		}
+		line = min(max(line, 0), len(lines)-1)
 		a.DetailAnchor = &[2]int{line, 0}
 		a.DetailCursor = [2]int{line, runeCount(lines[line])}
 		return
@@ -159,11 +138,10 @@ func (a *App) detailToggleSelect(mode string) {
 }
 
 func (a *App) detailYank() {
-	if a.DetailSelectMode == "" || a.DetailAnchor == nil {
+	if !a.detailSelectionActive() {
 		return
 	}
-	lines := a.detailLines()
-	var text string
+	lines, text := a.detailLines(), ""
 	if a.DetailSelectMode == "line" {
 		text = extractLineSelection(lines, *a.DetailAnchor, a.DetailCursor)
 	} else {
@@ -180,29 +158,12 @@ func (a *App) detailMoveCursor(deltaLine, deltaCol int) {
 	if len(lines) == 0 {
 		return
 	}
-	line, col := a.DetailCursor[0], a.DetailCursor[1]
-	line += deltaLine
-	if line < 0 {
-		line = 0
-	}
-	if line > len(lines)-1 {
-		line = len(lines) - 1
-	}
-	lineText := lines[line]
+	line := min(max(a.DetailCursor[0]+deltaLine, 0), len(lines)-1)
+	col, n := a.DetailCursor[1], runeCount(lines[line])
 	if deltaCol != 0 {
-		col += deltaCol
-		n := runeCount(lineText)
-		if col < 0 {
-			col = 0
-		}
-		if col > n {
-			col = n
-		}
+		col = min(max(col+deltaCol, 0), n)
 	} else if deltaLine != 0 {
-		n := runeCount(lineText)
-		if col > n {
-			col = n
-		}
+		col = min(col, n)
 	}
 	a.DetailCursor = [2]int{line, col}
 	a.ensureDetailCursorVisible(lines)
@@ -213,13 +174,9 @@ func (a *App) handleDetailSearchKey(key string) {
 	case "enter":
 		a.applyDetailSearch()
 	case "esc":
-		a.DetailQuery = ""
-		a.DetailMatchIndex = 0
-		a.DetailSearching = false
-		a.ShowCursor = false
+		a.DetailQuery, a.DetailMatchIndex, a.DetailSearching, a.ShowCursor = "", 0, false, false
 	case "backspace":
-		if a.DetailQuery != "" {
-			runes := []rune(a.DetailQuery)
+		if runes := []rune(a.DetailQuery); len(runes) > 0 {
 			a.DetailQuery = string(runes[:len(runes)-1])
 		}
 	default:
@@ -229,78 +186,37 @@ func (a *App) handleDetailSearchKey(key string) {
 	}
 }
 
-func (a *App) handleDetailFindChar(key string) {
-	cmd := a.DetailFindWait
-	a.DetailFindWait = ""
-	if key == "esc" || len([]rune(key)) != 1 {
-		a.resetDetailPending()
-		return
-	}
-	ch := []rune(key)[0]
-	a.runDetailFind(cmd, ch, a.detailRepeat(), true)
-}
-
 func (a *App) runDetailFind(cmd string, ch rune, count int, remember bool) {
-	forward := cmd == "f" || cmd == "t"
-	till := cmd == "t" || cmd == "T"
-	dest, ok := findChar(a.detailLines(), posFrom(a.DetailCursor), ch, forward, till, count)
+	dest, ok := findChar(a.detailLines(), posFrom(a.DetailCursor), ch, cmd == "f" || cmd == "t", cmd == "t" || cmd == "T", count)
 	if !ok {
 		a.resetDetailPending()
 		return
 	}
 	if remember {
-		a.DetailLastFind = cmd
-		a.DetailLastChar = ch
+		a.DetailLastFind, a.DetailLastChar = cmd, ch
 	}
 	a.applyDetailMotion(dest, inclusiveMotion(cmd))
 }
 
 func (a *App) handleDetailObject(key string) {
-	inner := a.DetailObjWait == "i"
+	around := a.DetailObjWait != "i"
 	a.DetailObjWait = ""
-	lines := a.detailLines()
-	p := posFrom(a.DetailCursor)
-	count := a.detailRepeat()
+	lines, p, count := a.detailLines(), posFrom(a.DetailCursor), a.detailRepeat()
 	switch key {
-	case "w":
-		start, end, ok := wordRange(lines, p, false, !inner, count)
-		if !ok {
-			a.resetDetailPending()
+	case "w", "W":
+		if start, end, ok := wordRange(lines, p, key == "W", around, count); ok {
+			a.applyDetailRange(start, end)
 			return
 		}
-		a.applyDetailRange(start, end)
-	case "W":
-		start, end, ok := wordRange(lines, p, true, !inner, count)
-		if !ok {
-			a.resetDetailPending()
-			return
-		}
-		a.applyDetailRange(start, end)
 	case "`", `"`, "'":
-		quote := []rune(key)[0]
-		if p.line < 0 || p.line >= len(lines) {
-			a.resetDetailPending()
-			return
+		if p.line >= 0 && p.line < len(lines) {
+			if sc, ec, ok := quoteRange(lines[p.line], p.col, []rune(key)[0], around, count); ok {
+				a.applyDetailRange(detailPos{p.line, sc}, detailPos{p.line, ec})
+				return
+			}
 		}
-		startCol, endCol, ok := quoteRange(lines[p.line], p.col, quote, !inner, count)
-		if !ok {
-			a.resetDetailPending()
-			return
-		}
-		a.applyDetailRange(detailPos{line: p.line, col: startCol}, detailPos{line: p.line, col: endCol})
-	default:
-		a.resetDetailPending()
 	}
-}
-
-func (a *App) swapDetailVisualEnds() {
-	if !a.detailSelectionActive() {
-		return
-	}
-	anchor := *a.DetailAnchor
-	cursor := a.DetailCursor
-	a.DetailAnchor = &cursor
-	a.setDetailCursor(anchor)
+	a.resetDetailPending()
 }
 
 func (a *App) handleDetailKey(key string) {
@@ -309,7 +225,13 @@ func (a *App) handleDetailKey(key string) {
 		return
 	}
 	if a.DetailFindWait != "" {
-		a.handleDetailFindChar(key)
+		cmd := a.DetailFindWait
+		a.DetailFindWait = ""
+		if runes := []rune(key); key != "esc" && len(runes) == 1 {
+			a.runDetailFind(cmd, runes[0], a.detailRepeat(), true)
+			return
+		}
+		a.resetDetailPending()
 		return
 	}
 	if a.DetailObjWait != "" {
@@ -319,13 +241,9 @@ func (a *App) handleDetailKey(key string) {
 	if key == "esc" || key == "backspace" {
 		if a.detailHasPending() {
 			a.resetDetailPending()
-			return
-		}
-		if a.detailSelectionActive() {
+		} else if a.detailSelectionActive() {
 			a.resetDetailSelection()
-			return
-		}
-		if key == "esc" || key == "backspace" || key == "q" || key == "Q" {
+		} else {
 			a.closeDetail()
 		}
 		return
@@ -341,64 +259,34 @@ func (a *App) handleDetailKey(key string) {
 	if a.appendDetailCount(key) {
 		return
 	}
+	moveDelta := func(dl, dc int) {
+		n := a.detailRepeat()
+		a.resetDetailPending()
+		for range n {
+			a.detailMoveCursor(dl, dc)
+		}
+	}
 	switch key {
 	case "up", "k", "K":
-		n := a.detailRepeat()
-		a.resetDetailPending()
-		for i := 0; i < n; i++ {
-			a.detailMoveCursor(-1, 0)
-		}
+		moveDelta(-1, 0)
 		return
 	case "down", "j", "J":
-		n := a.detailRepeat()
-		a.resetDetailPending()
-		for i := 0; i < n; i++ {
-			a.detailMoveCursor(1, 0)
-		}
+		moveDelta(1, 0)
 		return
 	case "left", "h", "H":
-		n := a.detailRepeat()
-		a.resetDetailPending()
-		for i := 0; i < n; i++ {
-			a.detailMoveCursor(0, -1)
-		}
+		moveDelta(0, -1)
 		return
 	case "right", "l", "L":
-		n := a.detailRepeat()
-		a.resetDetailPending()
-		for i := 0; i < n; i++ {
-			a.detailMoveCursor(0, 1)
-		}
+		moveDelta(0, 1)
 		return
-	case "w":
-		a.applyDetailMotion(a.repeatDetailPos(a.detailRepeat(), func(p detailPos) detailPos {
-			return wordForward(a.detailLines(), p, false)
-		}), false)
+	case "w", "W":
+		a.repeatDetailMotion(func(l []string, p detailPos) detailPos { return wordForward(l, p, key == "W") }, false)
 		return
-	case "W":
-		a.applyDetailMotion(a.repeatDetailPos(a.detailRepeat(), func(p detailPos) detailPos {
-			return wordForward(a.detailLines(), p, true)
-		}), false)
+	case "b", "B":
+		a.repeatDetailMotion(func(l []string, p detailPos) detailPos { return wordBack(l, p, key == "B") }, false)
 		return
-	case "b":
-		a.applyDetailMotion(a.repeatDetailPos(a.detailRepeat(), func(p detailPos) detailPos {
-			return wordBack(a.detailLines(), p, false)
-		}), false)
-		return
-	case "B":
-		a.applyDetailMotion(a.repeatDetailPos(a.detailRepeat(), func(p detailPos) detailPos {
-			return wordBack(a.detailLines(), p, true)
-		}), false)
-		return
-	case "e":
-		a.applyDetailMotion(a.repeatDetailPos(a.detailRepeat(), func(p detailPos) detailPos {
-			return wordEnd(a.detailLines(), p, false)
-		}), true)
-		return
-	case "E":
-		a.applyDetailMotion(a.repeatDetailPos(a.detailRepeat(), func(p detailPos) detailPos {
-			return wordEnd(a.detailLines(), p, true)
-		}), true)
+	case "e", "E":
+		a.repeatDetailMotion(func(l []string, p detailPos) detailPos { return wordEnd(l, p, key == "E") }, true)
 		return
 	case "0":
 		a.applyDetailMotion(lineBegin(posFrom(a.DetailCursor)), false)
@@ -407,23 +295,16 @@ func (a *App) handleDetailKey(key string) {
 		a.applyDetailMotion(lineFirstNonBlank(a.detailLines(), posFrom(a.DetailCursor)), false)
 		return
 	case "$":
+		lines := a.detailLines()
 		p := posFrom(a.DetailCursor)
-		for i := 1; i < a.detailRepeat(); i++ {
-			if p.line < len(a.detailLines())-1 {
-				p.line++
-			}
-		}
-		a.applyDetailMotion(lineEnd(a.detailLines(), p), true)
+		p.line = min(p.line+max(0, a.detailRepeat()-1), max(0, len(lines)-1))
+		a.applyDetailMotion(lineEnd(lines, p), true)
 		return
 	case "}":
-		a.applyDetailMotion(a.repeatDetailPos(a.detailRepeat(), func(p detailPos) detailPos {
-			return paraForward(a.detailLines(), p)
-		}), false)
+		a.repeatDetailMotion(paraForward, false)
 		return
 	case "{":
-		a.applyDetailMotion(a.repeatDetailPos(a.detailRepeat(), func(p detailPos) detailPos {
-			return paraBack(a.detailLines(), p)
-		}), false)
+		a.repeatDetailMotion(paraBack, false)
 		return
 	case "%":
 		if dest, ok := matchBracket(a.detailLines(), posFrom(a.DetailCursor)); ok {
@@ -435,16 +316,13 @@ func (a *App) handleDetailKey(key string) {
 	case "f", "F", "t", "T":
 		a.DetailFindWait = key
 		return
-	case ";":
+	case ";", ",":
 		if a.DetailLastFind != "" && a.DetailLastChar != 0 {
-			a.runDetailFind(a.DetailLastFind, a.DetailLastChar, a.detailRepeat(), false)
-		} else {
-			a.resetDetailPending()
-		}
-		return
-	case ",":
-		if a.DetailLastFind != "" && a.DetailLastChar != 0 {
-			a.runDetailFind(flipFindCmd(a.DetailLastFind), a.DetailLastChar, a.detailRepeat(), false)
+			cmd := a.DetailLastFind
+			if key == "," {
+				cmd = flipFindCmd(cmd)
+			}
+			a.runDetailFind(cmd, a.DetailLastChar, a.detailRepeat(), false)
 		} else {
 			a.resetDetailPending()
 		}
@@ -456,7 +334,9 @@ func (a *App) handleDetailKey(key string) {
 		}
 	case "o":
 		if a.detailSelectionActive() {
-			a.swapDetailVisualEnds()
+			anchor, cursor := *a.DetailAnchor, a.DetailCursor
+			a.DetailAnchor = &cursor
+			a.setDetailCursor(anchor)
 			a.resetDetailPending()
 			return
 		}
@@ -469,134 +349,91 @@ func (a *App) handleDetailKey(key string) {
 		if a.detailSelectionActive() {
 			a.detailYank()
 			a.resetDetailPending()
-			return
-		}
-		if a.DetailOp == "y" {
-			line := a.DetailCursor[0]
-			a.yankLineRange(line, line+a.detailRepeat()-1)
+		} else if a.DetailOp == "y" {
+			a.yankLineRange(a.DetailCursor[0], a.DetailCursor[0]+a.detailRepeat()-1)
 			a.resetDetailPending()
-			return
+		} else {
+			a.DetailOp = "y"
 		}
-		a.DetailOp = "y"
 		return
-	}
-	if a.detailSelectionActive() {
-		switch key {
-		case "v":
-			a.detailToggleSelect("char")
-			a.resetDetailPending()
-			return
-		case "V":
-			a.detailToggleSelect("line")
-			a.resetDetailPending()
-			return
-		case "q", "Q":
+	case "v", "V":
+		mode := "char"
+		if key == "V" {
+			mode = "line"
+		}
+		a.resetDetailPending()
+		a.detailToggleSelect(mode)
+		return
+	case "q", "Q":
+		if a.detailSelectionActive() {
 			a.resetDetailSelection()
 			a.resetDetailPending()
-			return
+		} else {
+			a.closeDetail()
 		}
+		return
 	}
 	pageHeight := a.detailBodyHeight()
-	half := pageHeight / 2
-	if half < 1 {
-		half = 1
-	}
+	half := max(1, pageHeight/2)
 	switch key {
-	case "q", "Q":
-		a.closeDetail()
 	case "pgup", "ctrl-b":
 		a.scrollDetailBy(-pageHeight)
-		a.resetDetailPending()
 	case "pgdn", "ctrl-f":
 		a.scrollDetailBy(pageHeight)
-		a.resetDetailPending()
 	case "ctrl-u":
 		a.scrollDetailBy(-half)
-		a.resetDetailPending()
 	case "ctrl-d":
 		a.scrollDetailBy(half)
-		a.resetDetailPending()
 	case "g":
 		a.DetailPendingG = true
+		return
 	case "G", "end":
 		if a.DetailCountOn {
 			a.gotoDetailLine(a.detailRepeat(), key == "G")
 		} else {
 			lines := a.detailLines()
 			if len(lines) > 0 {
-				last := len(lines) - 1
-				a.DetailCursor = [2]int{last, runeCount(lines[last])}
+				a.DetailCursor = [2]int{len(lines) - 1, runeCount(lines[len(lines)-1])}
 			}
 			a.DetailScroll = 1 << 30
-			a.ensureDetailCursorVisible(a.detailLines())
+			a.ensureDetailCursorVisible(lines)
 		}
-		a.resetDetailPending()
 	case "home":
-		a.DetailCursor = [2]int{0, 0}
-		a.DetailScroll = 0
-		a.resetDetailPending()
+		a.DetailCursor, a.DetailScroll = [2]int{0, 0}, 0
 	case "/":
-		a.DetailSearching = true
-		a.ShowCursor = true
-		a.resetDetailPending()
+		a.DetailSearching, a.ShowCursor = true, true
 	case "?":
 		a.openHelp()
-		a.resetDetailPending()
-	case "n":
-		n := a.detailRepeat()
-		a.resetDetailPending()
-		for i := 0; i < n; i++ {
-			a.jumpDetailMatch(1)
+	case "n", "N":
+		delta, n := 1, a.detailRepeat()
+		if key == "N" {
+			delta = -1
 		}
-	case "N":
-		n := a.detailRepeat()
 		a.resetDetailPending()
-		for i := 0; i < n; i++ {
-			a.jumpDetailMatch(-1)
+		for range n {
+			a.jumpDetailMatch(delta)
 		}
-	case "v":
-		a.resetDetailPending()
-		a.detailToggleSelect("char")
-	case "V":
-		a.resetDetailPending()
-		a.detailToggleSelect("line")
-	default:
-		a.resetDetailPending()
+		return
 	}
+	a.resetDetailPending()
 }
 
 func (a *App) appendDetailCount(key string) bool {
-	if len(key) != 1 || key[0] < '0' || key[0] > '9' {
-		return false
-	}
-	digit := int(key[0] - '0')
-	if key == "0" && !a.DetailCountOn {
+	if len(key) != 1 || key[0] < '0' || key[0] > '9' || (key == "0" && !a.DetailCountOn) {
 		return false
 	}
 	a.DetailCountOn = true
-	next := a.DetailCount*10 + digit
-	if next > 9999 {
-		next = 9999
-	}
-	a.DetailCount = next
+	a.DetailCount = min(9999, a.DetailCount*10+int(key[0]-'0'))
 	return true
 }
 
 func (a *App) gotoDetailLine(number int, firstNonBlank bool) {
 	lines := a.detailLines()
 	if len(lines) == 0 {
-		a.DetailCursor = [2]int{0, 0}
-		a.DetailScroll = 0
+		a.DetailCursor, a.DetailScroll = [2]int{0, 0}, 0
 		return
 	}
-	line := number - 1
-	if line < 0 {
-		line = 0
-	}
-	if line > len(lines)-1 {
-		line = len(lines) - 1
-	}
-	col := 0
+	line, col := min(max(number-1, 0), len(lines)-1), 0
 	if firstNonBlank {
 		col = lineFirstNonBlank(lines, detailPos{line: line}).col
 	}

@@ -23,15 +23,12 @@ const (
 	recheckSettleMargin = 50 * time.Millisecond
 )
 
-// recheckClock is the time and snapshot source of the group observation. It is a variable so tests can drive
-// the timing of a recheck, sleep overshoot included.
+// recheckClock supplies time and snapshots for one group observation.
 type recheckClock struct {
 	now   func() time.Time
 	sleep func(time.Duration)
 	table func(limit time.Duration, hard time.Time) (map[int]procInfo, error)
 }
-
-var clock = recheckClock{now: time.Now, sleep: time.Sleep, table: boundedProcessTable}
 
 // memberKey is a process incarnation: one PID with two start times is two members.
 type memberKey struct {
@@ -45,10 +42,11 @@ type groupObserver struct {
 	leader  int
 	tracker *reviewerProcessTree
 	members map[memberKey]*processMember
+	clock   recheckClock
 }
 
-func newGroupObserver(lp *launchedProcess) *groupObserver {
-	o := &groupObserver{leader: lp.cmd.Process.Pid, members: map[memberKey]*processMember{}}
+func newGroupObserver(lp *launchedProcess, clock recheckClock) *groupObserver {
+	o := &groupObserver{leader: lp.cmd.Process.Pid, members: map[memberKey]*processMember{}, clock: clock}
 	if lp.tracker != nil && lp.tracker.observed {
 		o.tracker = lp.tracker
 	}
@@ -70,7 +68,7 @@ func (o *groupObserver) attributed(key memberKey) bool {
 // passes its own end as hard, because a delay before the read starts would otherwise move the end of a short
 // budget past the end of the recheck.
 func (o *groupObserver) observe(limit time.Duration, hard time.Time) (map[memberKey]bool, error) {
-	table, err := clock.table(limit, hard)
+	table, err := o.clock.table(limit, hard)
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +100,7 @@ func (o *groupObserver) observe(limit time.Duration, hard time.Time) (map[member
 // started. The budget of an observation is never shortened for that: it is the smaller of
 // recheckSnapshotLimit and the time left, in both parts.
 func (o *groupObserver) recheck() (map[memberKey]bool, error) {
+	clock := o.clock
 	deadline := clock.now().Add(reviewerRecheckLimit)
 	planUntil := deadline.Add(-recheckSettleMargin)
 	var last map[memberKey]bool
@@ -205,7 +204,11 @@ func (o *groupObserver) classifiedMembers(live map[memberKey]bool, recheck bool,
 // timeout, an interrupt, or a failed exit has no result to protect, so the members are recorded once. The
 // second result is true when the last observation found the group empty.
 func observeReviewerGroup(lp *launchedProcess, recheck bool) (processCollection, bool) {
-	o := newGroupObserver(lp)
+	o := newGroupObserver(lp, recheckClock{now: time.Now, sleep: time.Sleep, table: boundedProcessTable})
+	return o.collect(recheck)
+}
+
+func (o *groupObserver) collect(recheck bool) (processCollection, bool) {
 	started := time.Now()
 	var live map[memberKey]bool
 	var err error

@@ -1,0 +1,21 @@
+{
+  "upgrade.copy_failed": "复制指令失败：{{.V0}}",
+  "upgrade.copy_ok": "已将升级指令复制到剪贴板。",
+  "upgrade.help_entry": "升级说明",
+  "upgrade.keys_hint": "y 复制指令 · ↑↓ 滚动 · Esc 关闭",
+  "upgrade.label_current": "当前版本",
+  "upgrade.label_method": "安装方式",
+  "upgrade.label_target": "目标版本",
+  "upgrade.method_direct": "直接下载",
+  "upgrade.method_homebrew": "Homebrew ({{.V0}})",
+  "upgrade.note_brew_switch": "公式 {{.V0}} 与 {{.V1}} 不能共存，上述指令会先卸载 {{.V0}}，再安装 {{.V1}}。",
+  "upgrade.note_data_preserved": "原有的看板数据和配置会完整保留。",
+  "upgrade.note_exit_first": "请先退出正在运行的 Kander，再执行上述指令。",
+  "upgrade.note_manual_docs": "如不想使用 Homebrew，可参考升级文档手动升级：{{.V0}}",
+  "upgrade.note_recommend_brew": "强烈建议改用 Homebrew 安装以便后续升级。如果尚未安装 Homebrew，请先访问 {{.V0}} 安装。",
+  "upgrade.note_windows_powershell": "请在 PowerShell（5.1 或 7）中执行上述指令；校验 SHA-256 通过后才会运行 kander.exe install。",
+  "upgrade.section_command": "升级指令",
+  "upgrade.section_notes": "注意事项",
+  "upgrade.status_entry": "u 升级 {{.V0}}",
+  "upgrade.title": "有新版本可升级"
+}

@@ -7,19 +7,17 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/reviewdisposition"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
-// ReviewBatchResolutionRequest is the extend-plan operation that accepts an
-// unplanned batch: one closed planned batch covers its range, and every finding of
-// its runs gets a result. The batch stays out of the chain and its evidence stays
-// as it is.
 type ReviewBatchResolutionRequest struct {
 	BatchID         string                  `json:"batch_id"`
 	CoveringBatchID string                  `json:"covering_batch_id"`
 	Findings        []ReviewResolvedFinding `json:"findings"`
 }
 
-// ReviewResolvedFinding is the result of one finding of the unplanned batch.
 type ReviewResolvedFinding struct {
 	RunID        string `json:"run_id"`
 	FindingID    string `json:"finding_id"`
@@ -30,22 +28,17 @@ type ReviewResolvedFinding struct {
 	Decision     string `json:"decision,omitempty"`
 }
 
-// ReviewResolvedRun binds one run of the unplanned batch to its report.
 type ReviewResolvedRun struct {
 	RunID      string `json:"run_id"`
 	ReportHash string `json:"report_hash"`
 }
 
-// ReviewResolutionGit is what the review layer verified. Board compares the edges
-// with the ones it derives and runs no Git.
 type ReviewResolutionGit struct {
 	CWD        string          `json:"cwd"`
 	VerifiedAt string          `json:"verified_at"`
 	Edges      []ReviewGitEdge `json:"edges"`
 }
 
-// ReviewBatchResolution is the record the gate reads. Every field binds what the
-// resolution looked at, so a later change to the batch fails the gate again.
 type ReviewBatchResolution struct {
 	Request       ReviewBatchResolutionRequest `json:"request"`
 	Author        string                       `json:"author"`
@@ -76,39 +69,7 @@ func validateResolutionProvenance(x ReviewPlanExtension) error {
 	return nil
 }
 
-// resolutionScope locks every plan member and every member of the batch: the
-// publication check reads the cards of a member outside the plan too.
-func resolutionScope(root string, x ReviewPlanExtension) ([]string, error) {
-	if err := validateResolutionProvenance(x); err != nil {
-		return nil, err
-	}
-	var ids []string
-	err := WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-		var p ReviewPlan
-		ok, e := readReviewJSON(tx, planName(x.PlanID), &p)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing plan")
-		}
-		var b ReviewBatch
-		ok, e = readReviewJSON(tx, reviewBatchName(x.ResolveBatch.BatchID), &b)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError(t("board.review_resolve_missing", x.ResolveBatch.BatchID))
-		}
-		ids = slices.Compact(slices.Sorted(slices.Values(slices.Concat(p.TaskIDs, b.TaskIDs))))
-		return nil
-	})
-	return ids, err
-}
-
-// resolutionEntry validates one request against the plan. It holds everything the
-// gate does not repeat: the CAS, the repeat refusal and the card publications.
-func resolutionEntry(tx *Transaction, x ReviewPlanExtension) (ReviewPlan, batchResolutionFacts, error) {
+func resolutionEntry(tx *Transaction, x ReviewPlanExtension, git func(ReviewPlan, batchResolutionFacts) error) (ReviewPlan, batchResolutionFacts, error) {
 	var p ReviewPlan
 	var facts batchResolutionFacts
 	ok, err := readReviewJSON(tx, planName(x.PlanID), &p)
@@ -116,68 +77,75 @@ func resolutionEntry(tx *Transaction, x ReviewPlanExtension) (ReviewPlan, batchR
 		return p, facts, err
 	}
 	if !ok {
-		return p, facts, reviewError("missing plan")
+		return p, facts, reviewError("missing plan: " + x.PlanID)
 	}
-	if p.Revision != x.ExpectedRevision {
-		return p, facts, planRevisionConflict(p, x.ExpectedRevision)
+	f := reviewplan.Resolve{Cas: p.Revision == x.ExpectedRevision}
+	var refusal error
+	if !f.Cas {
+		refusal = planRevisionRefusal("plan extension CAS/sealed conflict", p, x.ExpectedRevision)
 	}
-	// The cycle may be stale: review progress cannot name rebind_cycles while the
-	// unplanned batch fails the gate, so the resolution has to come first.
-	if err = verifyPlanCopiesFor(tx, p, false); err != nil {
-		return p, facts, err
-	}
-	if resolvedBatch(p, x.ResolveBatch.BatchID) != nil {
-		return p, facts, reviewError(t("board.review_resolve_repeat", x.ResolveBatch.BatchID, p.PlanID))
-	}
-	if facts, err = batchResolutionCheck(tx, p, *x.ResolveBatch); err != nil {
-		return p, facts, err
-	}
-	for _, run := range facts.runs {
-		if err = verifyPublishedReview(tx, run); err != nil {
+	if refusal == nil {
+
+		if err = verifyPlanCopiesFor(tx, p, false); err != nil {
 			return p, facts, err
 		}
+		if f.Fresh = resolvedBatch(p, x.ResolveBatch.BatchID) == nil; !f.Fresh {
+			refusal = reviewError(t("board.review_resolve_repeat", x.ResolveBatch.BatchID, p.PlanID))
+		}
+	}
+	if refusal == nil {
+		facts, refusal = batchResolutionCheck(tx, p, *x.ResolveBatch)
+		f.Covered = refusal == nil
+	}
+	if refusal == nil {
+		f.Published = true
+		for _, run := range facts.runs {
+			if refusal = verifyPublishedReview(tx, run); refusal != nil {
+				f.Published = false
+				break
+			}
+		}
+	}
+	if refusal == nil {
+		refusal = git(p, facts)
+		f.Git = refusal == nil
+	}
+	pk, err := projectPlan(tx, p, kernelBound(p))
+	if err != nil {
+		return p, facts, err
+	}
+	if !pk.step(f) {
+		return p, facts, firstError(refusal, reviewError("resolve_batch refused"))
 	}
 	return p, facts, nil
 }
 
-// ReviewBatchResolutionEdges validates a request and returns the Git claims the
-// review layer must verify before it calls ResolveReviewBatch.
-func ReviewBatchResolutionEdges(root string, x ReviewPlanExtension) (edges []ReviewGitEdge, err error) {
-	ids, err := resolutionScope(root, x)
-	if err != nil {
-		return nil, err
-	}
-	err = WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
-		_, facts, e := resolutionEntry(tx, x)
-		edges = facts.edges
-		return e
-	})
-	return edges, err
-}
+func previewGit(ReviewPlan, batchResolutionFacts) error { return nil }
 
-// ResolveReviewBatch records a resolution in the plan and in plan-history. The
-// plan keeps its batches and its seal, and no run or batch record changes.
-func ResolveReviewBatch(root string, x ReviewPlanExtension, git ReviewResolutionGit) error {
-	ids, err := resolutionScope(root, x)
-	if err != nil {
+func (tx *Tx) ResolveReviewBatch(x ReviewPlanExtension, git ReviewResolutionGit) error {
+	if err := validateResolutionProvenance(x); err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(ids, false), func(tx *Transaction) error {
-		p, facts, err := resolutionEntry(tx, x)
+	return tx.runBoardTx(func(tx *Transaction) error {
+		p, facts, err := resolutionEntry(tx, x, func(p ReviewPlan, facts batchResolutionFacts) error {
+			if !SameReviewCWD(git.CWD, p.CWD) || !reflect.DeepEqual(facts.edges, git.Edges) {
+				return reviewError("Git evidence binding")
+			}
+			if _, err := time.Parse(time.RFC3339Nano, git.VerifiedAt); err != nil {
+				return reviewError("Git verification timestamp")
+			}
+			return nil
+		})
 		if err != nil {
 			return err
-		}
-		if !SameReviewCWD(git.CWD, p.CWD) || !reflect.DeepEqual(facts.edges, git.Edges) {
-			return reviewError("Git evidence binding")
-		}
-		if _, err = time.Parse(time.RFC3339Nano, git.VerifiedAt); err != nil {
-			return reviewError("Git verification timestamp")
 		}
 		previous := p
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		record := ReviewBatchResolution{Request: *x.ResolveBatch, Author: x.Author, Basis: x.Basis, BatchRevision: facts.batch.Revision, Runs: facts.bound, Git: git, RecordedAt: now}
 		p.ResolvedBatches = append(slices.Clone(p.ResolvedBatches), record)
-		p.Revision++
+		if err := advanceReviewRevision(&p.Revision); err != nil {
+			return err
+		}
 		if err = putPlanCopies(tx, p); err != nil {
 			return err
 		}
@@ -201,8 +169,6 @@ func resolvedBatch(p ReviewPlan, id string) *ReviewBatchResolution {
 	return &p.ResolvedBatches[at]
 }
 
-// verifyBatchResolution reruns every condition on the current records, so the gate
-// and the entrance cannot disagree, and compares what the record bound.
 func verifyBatchResolution(tx *Transaction, p ReviewPlan, r ReviewBatchResolution) error {
 	batch := r.Request.BatchID
 	stale := func(detail string) error { return reviewError(t("board.review_resolve_stale", batch, detail)) }
@@ -231,9 +197,6 @@ func verifyBatchResolution(tx *Transaction, p ReviewPlan, r ReviewBatchResolutio
 	return nil
 }
 
-// batchResolutionCheck decides whether the covering batch can stand in for the
-// unplanned batch. It reads control records and plan members only, because the gate
-// holds no lock on a batch member outside the plan.
 func batchResolutionCheck(tx *Transaction, p ReviewPlan, r ReviewBatchResolutionRequest) (facts batchResolutionFacts, err error) {
 	if slices.ContainsFunc(p.Batches, func(pb ReviewPlanBatch) bool { return pb.BatchID == r.BatchID }) {
 		return facts, reviewError(t("board.review_resolve_planned", r.BatchID, p.PlanID))
@@ -252,6 +215,7 @@ func batchResolutionCheck(tx *Transaction, p ReviewPlan, r ReviewBatchResolution
 	if facts.runs, err = batchRuns(tx, *b); err != nil {
 		return facts, err
 	}
+	facts.runs = withoutAbandonedRuns(facts.runs)
 	if len(facts.runs) == 0 {
 		return facts, reviewError(t("board.review_resolve_no_run", r.BatchID))
 	}
@@ -277,21 +241,21 @@ func batchResolutionCheck(tx *Transaction, p ReviewPlan, r ReviewBatchResolution
 	for _, f := range r.Findings {
 		ref := FindingRef{RunID: f.RunID, FindingID: f.FindingID}
 		item, ok := items[ref]
-		if !ok {
-			return facts, reviewError(t("board.review_resolve_finding_unknown", ref.key(), r.BatchID))
-		}
-		if seen[ref] {
+		if !resolutionAllows(reviewdisposition.ResolveReference{Known: ok, Seen: seen[ref]}) {
+			if !ok {
+				return facts, reviewError(t("board.review_resolve_finding_unknown", ref.key(), r.BatchID))
+			}
 			return facts, reviewError(t("board.review_resolve_finding_duplicate", ref.key()))
 		}
 		seen[ref] = true
 		if err = validateResolvedFinding(f, ref, item.finding); err != nil {
 			return facts, err
 		}
+		if !resolutionAllows(reviewdisposition.ResolveOrder{Status: kernelDispositionStatus(f.Status), SameCommit: f.FixCommit == item.run.Commit}) {
+			return facts, reviewError(t("board.review_resolve_fix_order", ref.key(), item.run.Commit))
+		}
 		if f.Status != "fixed" {
 			continue
-		}
-		if f.FixCommit == item.run.Commit {
-			return facts, reviewError(t("board.review_resolve_fix_order", ref.key(), item.run.Commit))
 		}
 		conclusion, err := conclusionCommit(closure, item.run)
 		if err != nil {
@@ -300,7 +264,7 @@ func batchResolutionCheck(tx *Transaction, p ReviewPlan, r ReviewBatchResolution
 		facts.edges = append(facts.edges, ReviewGitEdge{Ancestor: item.run.Commit, Descendant: f.FixCommit}, ReviewGitEdge{Ancestor: f.FixCommit, Descendant: conclusion})
 	}
 	for ref := range items {
-		if !seen[ref] {
+		if !resolutionAllows(reviewdisposition.ResolveCovered{Seen: seen[ref]}) {
 			return facts, reviewError(t("board.review_resolve_finding_missing", ref.key()))
 		}
 	}
@@ -330,8 +294,6 @@ func coveringClosure(tx *Transaction, p ReviewPlan, id string) (c ReviewClosure,
 	return c, verifyClosureIntegrity(tx, c)
 }
 
-// requireCoveredMembers needs one plan member in the batch and the covering batch
-// for every plan member that remains. A member of another plan answers there.
 func requireCoveredMembers(tx *Transaction, p ReviewPlan, b, cover ReviewBatch) error {
 	shared := false
 	for _, id := range b.TaskIDs {
@@ -358,9 +320,6 @@ type resolutionItem struct {
 	finding ReviewFinding
 }
 
-// resolutionItems binds the runs and collects their findings. A run that failed after
-// its report was written keeps those findings, and nothing can interpret a failed
-// run, so an unreadable report refuses: it never reads as zero findings.
 func resolutionItems(tx *Transaction, facts *batchResolutionFacts) (map[FindingRef]resolutionItem, error) {
 	items := map[FindingRef]resolutionItem{}
 	for _, run := range facts.runs {
@@ -389,22 +348,29 @@ func resolutionItems(tx *Transaction, facts *batchResolutionFacts) (map[FindingR
 	return items, nil
 }
 
-// validateResolvedFinding keeps the rules of validateDisposition, with one addition:
-// a must-fix finding that was not fixed needs a user decision, because this entrance
-// has no author round and basis text alone proves nothing.
+func resolutionAllows(event reviewdisposition.Event) bool {
+	_, ok := stepPair(reviewdisposition.Initial(dispositionParams), event)
+	return ok
+}
+
 func validateResolvedFinding(f ReviewResolvedFinding, ref FindingRef, item ReviewFinding) error {
 	id := ref.key()
-	must := mustFix(item.Tier)
-	if must && strings.TrimSpace(f.Decision) == "" && (f.Status != "fixed" || f.FixCommit == "") {
+	gate, status := mustFix(item.Tier), kernelDispositionStatus(f.Status)
+	if !resolutionAllows(reviewdisposition.ResolveDecision{
+		Status: status, Gate: gate, Decision: strings.TrimSpace(f.Decision) != "", HasFix: f.FixCommit != "",
+	}) {
 		return reviewError(t("board.review_resolve_must_fix", id))
 	}
-	if f.Status != "fixed" && f.Status != "rejected" && (f.Status != "deferred" || must) || strings.TrimSpace(f.Basis) == "" {
+	if !resolutionAllows(reviewdisposition.ResolveStatus{Status: status, Gate: gate, Basis: strings.TrimSpace(f.Basis) != ""}) {
 		return reviewError(t("board.review_resolve_status", id))
 	}
-	if f.Status == "fixed" && (!validCommit(f.FixCommit) || strings.TrimSpace(f.Verification) == "") {
-		return reviewError(t("board.review_resolve_fixed", id))
-	}
-	if f.Status != "fixed" && (f.FixCommit != "" || f.Verification != "") {
+	if !resolutionAllows(reviewdisposition.ResolveEvidence{
+		Status: status, ValidFix: validCommit(f.FixCommit), Verified: strings.TrimSpace(f.Verification) != "",
+		HasFix: f.FixCommit != "", HasVerification: f.Verification != "",
+	}) {
+		if status == reviewdisposition.StatusFixed {
+			return reviewError(t("board.review_resolve_fixed", id))
+		}
 		return reviewError(t("board.review_resolve_fix_evidence", id))
 	}
 	return nil

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/terminal"
-	"github.com/dualface/kander/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
 )
 
 const (
@@ -21,8 +21,8 @@ const (
 
 // serveFakeHC turns the test binary into an hc with one terminal, t8, whose
 // agent reports idle once the line that starts it was sent there; before that
-// the terminal has reported nothing. The terminal disappears when it gets /exit, as a --rm
-// terminal does once its shell exits, or when it is killed.
+// the terminal has reported nothing. The terminal disappears when it receives
+// /exit, as a --rm terminal does once its shell exits, or when it is killed.
 func serveFakeHC() {
 	dir := os.Getenv(fakeHCEnv)
 	if dir == "" || len(os.Args) < 2 || strings.HasPrefix(os.Args[1], "-test.") {
@@ -94,7 +94,7 @@ func fakeHC(dir string, args []string) int {
 			return end()
 		}
 		if agent != "" && strings.Contains(text, agent) {
-			if os.WriteFile(started, nil, 0o600) != nil {
+			if os.WriteFile(started, []byte(text), 0o600) != nil {
 				return 97
 			}
 		}
@@ -162,13 +162,6 @@ func TestWindowsHerdrCoreLifecycle(t *testing.T) {
 	t.Setenv(fakeHCEnv, state)
 	t.Setenv(fakeHCAgentEnv, agent)
 
-	root := t.TempDir()
-	for _, name := range board.States {
-		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv(board.EnvBoardDir, root)
 	t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
@@ -176,17 +169,20 @@ func TestWindowsHerdrCoreLifecycle(t *testing.T) {
 	cfg.KanbanAgent = "claude"
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
 	cfg.Launcher = "herdr-core"
-	cfg.Agents = map[string]config.AgentDefinition{"claude": {Path: agent}}
+	// The fake pane reports process status but does not render a composer.
+	overrideGlobalClaudeForTest(t, agent)
+	service := commandService(t, cfg)
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
 
-	id := readyCard(t, root, "hc-lifecycle")
+	id := readyCard(t, "hc-lifecycle")
 	runKander(t, "start", id).require(t, "start")
-	if window := cardField(t, root, id, board.FieldWindow); window != "herdr-core:t8" {
+	if window := cardField(t, id, board.FieldWindow); window != "herdr-core:t8" {
 		t.Fatalf("WINDOW=%q", window)
 	}
-	if _, err := os.Stat(filepath.Join(state, "started")); err != nil {
+	line, err := os.ReadFile(filepath.Join(state, "started"))
+	if err != nil {
 		t.Fatalf("the line that starts the agent was not sent to t8: %v", err)
 	}
 	calls, err := os.ReadFile(filepath.Join(state, "calls"))
@@ -196,26 +192,36 @@ func TestWindowsHerdrCoreLifecycle(t *testing.T) {
 	shell := "/bin/sh"
 	if runtime.GOOS == "windows" {
 		shell = "powershell.exe"
+		if !strings.Contains(string(line), "$env:KANDER_EXECUTION_ID=") {
+			t.Fatal("PowerShell line did not pass the distributed execution identity")
+		}
+		clientHome := "$env:KANDER_CLIENT_HOME=" + terminal.PowerShellQuote(service.Home) + "; "
+		if !strings.Contains(string(line), clientHome) {
+			t.Fatal("PowerShell line did not pass the service fixture's client home")
+		}
 	}
 	if !strings.Contains(string(calls), shell) {
 		t.Fatalf("the container shell is not %s:\n%s", shell, calls)
 	}
 
-	liveness := func() string {
-		result := runKander(t, "check", id)
-		result.require(t, "check")
-		return result.stdout + result.stderr
+	requireLiveness := func(status string) {
+		t.Helper()
+		waitCommandFact(t, func() bool {
+			task, err := service.Project.Show(t.Context(), id)
+			return err == nil && task.Claim != nil && task.Claim.Observation != nil &&
+				task.Claim.Observation.Status == status
+		})
+		out := runKander(t, "check", id).require(t, "check")
+		if !strings.Contains(out.stdout, "status="+status) {
+			t.Fatalf("check did not report %q:\n%s", status, out.stdout)
+		}
 	}
-	if out := liveness(); !strings.Contains(out, "alive") {
-		t.Fatalf("the running agent is not alive:\n%s", out)
-	}
+	requireLiveness("alive")
 	gone := filepath.Join(state, "gone")
 	if err := os.WriteFile(gone, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out := liveness(); strings.Contains(out, "alive") || !strings.Contains(out, "stopped") {
-		t.Fatalf("a removed terminal is not stopped:\n%s", out)
-	}
+	requireLiveness("stopped")
 
 	if err := os.Remove(gone); err != nil {
 		t.Fatal(err)

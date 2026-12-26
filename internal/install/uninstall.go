@@ -1,55 +1,62 @@
 package install
 
 import (
-	"bufio"
-	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
+	"time"
 
-	"github.com/dualface/kander/internal/config"
-	kfs "github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/rules"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
-// UninstallAction is what kander uninstall does with one path.
 type UninstallAction int
 
 const (
-	// UninstallEdit rewrites an agent rules file without its Kander load commands.
 	UninstallEdit UninstallAction = iota
-	// UninstallRemove deletes a file Kander owns.
 	UninstallRemove
-	// UninstallKeep leaves a path in place and reports why.
 	UninstallKeep
+	UninstallStop
+	UninstallSkip
+	UninstallUnregister
 )
 
-// UninstallItem is one planned path of kander uninstall.
-type UninstallItem struct {
-	Action UninstallAction
-	Path   string
-	// Reason explains a kept path.
-	Reason  string
-	content []byte
-	// rules marks a file of the rules directory, which the plan lists as one count.
-	rules       bool
-	skillDigest string
+var uninstallActionNames = map[UninstallAction]string{
+	UninstallEdit: "edit", UninstallRemove: "remove", UninstallKeep: "keep", UninstallStop: "stop", UninstallSkip: "skip",
+	UninstallUnregister: "unregister",
 }
 
-// UninstallPlan is everything kander uninstall removes or edits in one scope, computed
-// before anything changes.
+type UninstallItem struct {
+	Action         UninstallAction
+	Path           string
+	Reason         string
+	content        []byte
+	rules          bool
+	skillDigest    string
+	verifiedDigest string
+	failed         bool
+	process        *UninstallProcess
+	service        *UninstallService
+}
+
 type UninstallPlan struct {
-	Paths config.InstallPaths
-	// ConfigFile receives install_rules=false so a later doctor repair writes nothing.
-	ConfigFile string
-	Items      []UninstallItem
-	// Dirs lists rules and managed skill directories, children before parents, to remove if empty.
-	Dirs []string
+	Paths     config.InstallPaths
+	Services  []UninstallItem
+	Processes []UninstallItem
+	Items     []UninstallItem
+	Dirs      []string
+	Binary    []UninstallItem
+	Kept      []UninstallItem
+	Leases    []UninstallLease
+
+	clientHome, serverDataDir string
 }
 
 var (
@@ -58,31 +65,37 @@ var (
 	uninstallTerminal            = func() bool { return isTTY(os.Stdin) && isTTY(os.Stderr) }
 )
 
-// RunUninstall is the kander uninstall subcommand.
-func RunUninstall(args []string) int {
-	yes := false
-	for _, arg := range args {
-		if arg == "--yes" {
-			yes = true
-			continue
-		}
-		fmt.Fprintln(os.Stderr, config.CommandUsage("uninstall"))
-		fmt.Fprintln(os.Stderr, config.Text("cli.error_unknown_option", arg))
-		return 2
+func NewUninstallCommand() *cobra.Command {
+	var yes bool
+	c := &cobra.Command{
+		Use:  "uninstall",
+		Args: command.Args(0, 0),
+		RunE: func(*cobra.Command, []string) error { return command.Exit(runUninstall(yes)) },
+	}
+	c.Flags().BoolVar(&yes, "yes", false, "")
+	return c
+}
+
+func runUninstall(yes bool) int {
+	if command.JSON() && !yes {
+		return command.FailStatus(2, command.Interactive(config.Text("install.uninstall_requires_yes")))
 	}
 	paths, err := config.CurrentInstallPaths()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "kander:", err)
-		return 1
+		return command.Fail(err)
 	}
-	plan := PlanUninstall(paths)
+	ctx := context.Background()
+	plan := PlanUninstall(ctx, paths)
+	if command.JSON() {
+		return uninstallJSON(ctx, &plan)
+	}
 	printUninstallPlan(os.Stdout, plan)
 	if !yes {
 		if !uninstallTerminal() {
 			fmt.Fprintln(os.Stderr, config.Text("install.uninstall_requires_yes"))
 			return 2
 		}
-		confirmed, err := askUninstall()
+		confirmed, err := readYesNo(uninstallPromptIn, uninstallPromptOut, config.Text("install.uninstall_question"))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "kander:", err)
 			return 1
@@ -92,336 +105,155 @@ func RunUninstall(args []string) int {
 			return 1
 		}
 	}
-	if err := ApplyUninstall(plan, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "kander:", err)
+	failed := ApplyUninstall(ctx, plan, os.Stdout)
+	printUninstallKept(os.Stdout, plan)
+	if failed != nil {
+		fmt.Fprintln(os.Stderr, config.Text("install.uninstall_failed", failed))
 		return 1
 	}
 	return 0
 }
 
-func askUninstall() (bool, error) {
-	fmt.Fprint(uninstallPromptOut, config.Text("install.uninstall_question"))
-	line, err := bufio.NewReader(uninstallPromptIn).ReadString('\n')
-	if err != nil && strings.TrimSpace(line) == "" {
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		return false, err
-	}
-	return parseCopyAnswer(line), nil
+type uninstallItem struct {
+	Action  string `json:"action"`
+	Path    string `json:"path,omitempty"`
+	Process string `json:"process,omitempty"`
+	Service string `json:"service,omitempty"`
+	PID     int    `json:"pid,omitzero"`
+	Reason  string `json:"reason,omitempty"`
 }
 
-// PlanUninstall lists what kander uninstall would change in the scope, without writing.
-// Every embedded agent's rules file is covered whatever its switch, so references written
-// before a switch was turned off go too.
-func PlanUninstall(paths config.InstallPaths) UninstallPlan {
-	plan := UninstallPlan{Paths: paths, ConfigFile: config.ScopeConfigFile(paths)}
-	seen := map[string]struct{}{}
-	for _, agent := range config.ExecutionAgents {
-		target, err := AgentRulesTarget(agent, paths)
-		if err != nil {
-			plan.Items = append(plan.Items, UninstallItem{Action: UninstallKeep, Path: agent, Reason: err.Error()})
-			continue
-		}
-		if target == "" {
-			continue
-		}
-		if _, ok := seen[target]; ok {
-			continue
-		}
-		seen[target] = struct{}{}
-		if item, ok := planReferenceRemoval(target, false, paths); ok {
-			plan.Items = append(plan.Items, item)
-		}
-		if override := rulesOverrideTarget(target); override != "" {
-			if item, ok := planReferenceRemoval(override, true, paths); ok {
-				plan.Items = append(plan.Items, item)
+func uninstallJSON(ctx context.Context, plan *UninstallPlan) int {
+	outcomes, failed := applyUninstall(ctx, *plan, io.Discard)
+	var items []uninstallItem
+	for _, group := range [][]UninstallItem{plan.Services, plan.Processes, plan.Items, plan.Binary, outcomes, plan.Kept} {
+		for _, item := range group {
+			entry := uninstallItem{Action: uninstallActionNames[item.Action], Path: item.Path, Reason: item.Reason}
+			if item.process != nil {
+				entry.Path, entry.Process, entry.PID = "", item.Path, item.process.PID
 			}
+			if item.service != nil && item.Action == UninstallUnregister {
+				entry.Path, entry.Service = item.service.Location, item.service.Kind
+			}
+			items = append(items, entry)
 		}
 	}
-	for _, agent := range config.ExecutionAgents {
-		if item, ok := planExtensionRemoval(agent, paths); ok {
-			plan.Items = append(plan.Items, item)
-		}
+	var failures []string
+	status := 0
+	if failed != nil {
+		failures, status = strings.Split(failed.Error(), "\n"), 1
 	}
+	return command.ResultStatus(struct {
+		Mode     string           `json:"mode"`
+		RulesDir string           `json:"rules_dir"`
+		Items    []uninstallItem  `json:"items"`
+		Leases   []UninstallLease `json:"leases"`
+		Failures []string         `json:"failures"`
+	}{"global", plan.Paths.RulesDir, items, nonNil(plan.Leases), nonNil(failures)}, status)
+}
+
+func nonNil[T any](values []T) []T {
+	if values == nil {
+		return []T{}
+	}
+	return values
+}
+
+func PlanUninstall(ctx context.Context, paths config.InstallPaths) UninstallPlan {
+	plan := UninstallPlan{Paths: paths}
+	plan.planServices(ctx)
+	plan.planBackground(ctx)
+	legacy := planLegacyAgentCleanup(paths)
+	plan.Items = append(plan.Items, legacy.GlobalItems...)
+	plan.Items = append(plan.Items, legacy.ExtensionItems...)
 	items, dirs := planRulesDirRemoval(paths.RulesDir)
 	plan.Items = append(plan.Items, items...)
 	plan.Dirs = dirs
-	var previousSkillDir string
-	for _, agent := range []string{"codex", "claude"} {
-		dir, err := leaderTarget(agent, paths)
-		if err != nil {
-			plan.Items = append(plan.Items, UninstallItem{Action: UninstallKeep, Path: agent, Reason: err.Error()})
-			continue
-		}
-		if dir == "" || sameSkillDirectory(previousSkillDir, dir) {
-			continue
-		}
-		previousSkillDir = dir
-		items, dirs := planLeaderRemoval(dir, paths)
-		plan.Items = append(plan.Items, items...)
-		plan.Dirs = append(plan.Dirs, dirs...)
-	}
+	plan.Items = append(plan.Items, legacy.SkillItems...)
+	plan.Dirs = append(plan.Dirs, legacy.SkillDirs...)
+	plan.Binary = planBinaryRemoval(paths)
+	plan.Kept = plan.keptDirectories()
 	return plan
 }
 
-// planReferenceRemoval plans dropping the Kander load commands from one rules file. A file left
-// with only blank lines, or a .mdc rule left with only the alwaysApply frontmatter Kander wrote,
-// is deleted; an AGENTS.override.md sibling and a symlinked rules file are only edited.
-func planReferenceRemoval(target string, override bool, paths config.InstallPaths) (UninstallItem, bool) {
-	keep := func(reason string) (UninstallItem, bool) {
-		return UninstallItem{Action: UninstallKeep, Path: target, Reason: reason}, true
+func (plan UninstallPlan) keptDirectories() []UninstallItem {
+	var kept []UninstallItem
+	add := func(path, key string) {
+		if path != "" {
+			kept = append(kept, UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text(key)})
+		}
 	}
-	info, err := os.Lstat(target)
-	if os.IsNotExist(err) {
-		return UninstallItem{}, false
+	if plan.Paths.ConfigPath != "" {
+		add(filepath.Dir(plan.Paths.ConfigPath), "install.uninstall_keep_config")
 	}
-	if err != nil {
-		return keep(err.Error())
+	add(plan.Paths.ShareDir, "install.uninstall_keep_share")
+	if plan.Paths.ShareDir == "" || !within(plan.clientHome, plan.Paths.ShareDir) {
+		add(plan.clientHome, "install.uninstall_keep_client")
 	}
-	linked := info.Mode()&os.ModeSymlink != 0
-	format := fileFormatFor(target)
-	if key := format.SymlinkRefusal(); linked && key != "" {
-		return keep(config.Text(key, target))
-	}
-	// The write goes to the real path, as EnsureRulesIntegration's does, so a config directory
-	// the user keeps behind a symlink is edited in place; a project file must stay inside the
-	// main worktree.
-	resolved, err := realRulesPath(target, linked)
-	if err != nil {
-		return keep(err.Error())
-	}
-	if paths.Mode == config.ModeProject && !withinDirectory(paths.ProjectRoot, resolved) {
-		return keep(config.Text("install.rules_target_symlink_escapes_project", target))
-	}
-	if linked && sameResolved(resolved, RulesEntry(paths)) {
-		return keep(config.Text("install.uninstall_link_to_entry"))
-	}
-	if info, err := os.Stat(resolved); err != nil {
-		return keep(err.Error())
-	} else if !info.Mode().IsRegular() {
-		return keep(config.Text("menu.cannot_read", target))
-	}
-	data, err := os.ReadFile(resolved)
-	if err != nil {
-		return keep(err.Error())
-	}
-	stripped, removed := RemoveRulesReferences(string(data))
-	if removed == 0 {
-		return UninstallItem{}, false
-	}
-	rest := strings.TrimSpace(stripped)
-	kanderOnly := rest == "" || format.OnlyKander(rest)
-	// Deletion never follows a symlink: a file whose directory is reached through one is
-	// emptied of the Kander lines instead.
-	if kanderOnly && !linked && !override && resolved == filepath.Clean(target) {
-		return UninstallItem{Action: UninstallRemove, Path: target}, true
-	}
-	return UninstallItem{Action: UninstallEdit, Path: resolved, content: []byte(stripped)}, true
+	add(plan.serverDataDir, "install.uninstall_keep_server")
+	return kept
 }
 
-// realRulesPath resolves a rules file to the path without symlinks: the link target for a
-// symlinked file, otherwise the file below its resolved directory.
-func realRulesPath(target string, linked bool) (string, error) {
-	if linked {
-		return filepath.EvalSymlinks(target)
-	}
-	dir, err := filepath.EvalSymlinks(filepath.Dir(target))
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, filepath.Base(target)), nil
-}
+const uninstallStopBudget = 2 * time.Minute
 
-// planExtensionRemoval plans deleting one agent's rules extension when its digest is a released
-// version; a locally modified copy stays.
-func planExtensionRemoval(agent string, paths config.InstallPaths) (UninstallItem, bool) {
-	outcome, err := InspectExtension(agent, paths)
-	if outcome.Target == "" && err == nil {
-		return UninstallItem{}, false
-	}
-	path := cmp.Or(outcome.Target, agent)
-	if err != nil {
-		return UninstallItem{Action: UninstallKeep, Path: path, Reason: err.Error()}, true
-	}
-	switch outcome.Status {
-	case ExtensionInstalled, ExtensionOutdated:
-		return UninstallItem{Action: UninstallRemove, Path: path}, true
-	case ExtensionModified:
-		return UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text("install.uninstall_extension_modified")}, true
-	default:
-		return UninstallItem{}, false
-	}
-}
-
-// planRulesDirRemoval plans deleting the rule files and state files Kander installs into the
-// rules directory; every other entry stays and is reported. Symlinks are never followed.
-func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
-	info, err := os.Lstat(dir)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return []UninstallItem{{Action: UninstallKeep, Path: dir, Reason: err.Error()}}, nil
-	}
-	if info.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(dir) || !info.IsDir() {
-		return []UninstallItem{{Action: UninstallKeep, Path: dir, Reason: config.Text("install.target_is_symlink", dir)}}, nil
-	}
-	known := map[string]struct{}{stateFileName: {}, startupStateFileName: {}}
-	for _, name := range rules.Names() {
-		known[name] = struct{}{}
-	}
-	var items []UninstallItem
-	dirs := []string{dir}
-	walkErr := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			items = append(items, UninstallItem{Action: UninstallKeep, Path: path, Reason: err.Error()})
-			return nil
-		}
-		if path == dir {
-			return nil
-		}
-		if entry.IsDir() {
-			dirs = append(dirs, path)
-			return nil
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		if _, ok := known[filepath.ToSlash(rel)]; ok && entry.Type().IsRegular() {
-			items = append(items, UninstallItem{Action: UninstallRemove, Path: path, rules: true})
-			return nil
-		}
-		items = append(items, UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text("install.uninstall_not_kander_file")})
-		return nil
-	})
-	if walkErr != nil {
-		items = append(items, UninstallItem{Action: UninstallKeep, Path: dir, Reason: walkErr.Error()})
-	}
-	// Deepest first, so a parent is only tried after its children are gone.
-	slices.SortFunc(dirs, func(a, b string) int {
-		return cmp.Compare(strings.Count(b, string(os.PathSeparator)), strings.Count(a, string(os.PathSeparator)))
-	})
-	return items, dirs
-}
-
-// ApplyUninstall turns the scope's switch off first, so a doctor repair that runs meanwhile or
-// afterwards writes nothing, then edits and deletes the planned files and removes the empty
-// rules directories. A failed config write changes nothing else.
-func ApplyUninstall(plan UninstallPlan, out io.Writer) error {
-	// A user can edit a skill while the confirmation prompt is open. Recheck
-	// the whole preview before removing any of its interdependent documents.
-	for _, item := range plan.Items {
-		if item.skillDigest != "" {
-			if err := verifySkillRemoval(item); err != nil {
-				return err
-			}
-		}
-	}
-	if err := disableRulesInjection(plan.ConfigFile); err != nil {
-		return err
-	}
-	fmt.Fprintln(out, config.Text("install.uninstall_config_written", plan.ConfigFile))
-	var failed error
-	removedRules := 0
-	for _, item := range plan.Items {
-		var err error
-		switch item.Action {
-		case UninstallEdit:
-			err = writeUninstallEdit(item)
-			if err == nil {
-				fmt.Fprintln(out, config.Text("install.uninstall_edited", item.Path))
-			}
-		case UninstallRemove:
-			if item.skillDigest != "" {
-				if err = removeSkillFile(item); err != nil {
-					// Keep the receipt so a later run can finish this bundle.
-					return errors.Join(failed, err)
-				}
-			} else {
-				err = removeUninstallFile(item.Path)
-			}
-			if err == nil && item.rules {
-				removedRules++
-			} else if err == nil {
-				fmt.Fprintln(out, config.Text("install.uninstall_removed", item.Path))
-			}
-		default:
-			continue
-		}
-		if err != nil {
-			failed = errors.Join(failed, fmt.Errorf("%s: %w", item.Path, err))
-		}
-	}
-	if removedRules > 0 {
-		fmt.Fprintln(out, config.Text("install.uninstall_rules_removed", removedRules, plan.Paths.RulesDir))
-	}
-	for _, dir := range plan.Dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) > 0 {
-			continue
-		}
-		anchor, err := fileAnchor(dir)
-		if err == nil {
-			_, err = kfs.RemoveEmptyDirectoryIfExists(anchor, dir)
-		}
-		if err != nil {
-			failed = errors.Join(failed, fmt.Errorf("%s: %w", dir, err))
-		}
-	}
-	return failed
-}
-
-// disableRulesInjection writes install_rules=false and drops every agent value. A missing
-// config file is created from the defaults; welcome_complete stays false.
-func disableRulesInjection(file string) error {
-	_, statErr := os.Lstat(file)
-	created := os.IsNotExist(statErr)
-	_, err := config.UpdateAt(file, func(cfg *config.Config) error {
-		cfg.InstallRules = false
-		config.ClearAgentInstallRules(cfg)
-		if created {
-			cfg.Language = config.ResolveLanguage()
-			cfg.AgentLanguage = config.DefaultAgentLanguage(cfg.Language)
-		}
-		return nil
-	})
+func ApplyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) error {
+	_, err := applyUninstall(ctx, plan, out)
 	return err
 }
 
-func writeUninstallEdit(item UninstallItem) error {
-	anchor, err := fileAnchor(item.Path)
-	if err != nil {
-		return err
+func applyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) ([]UninstallItem, error) {
+	if err := verifySkillItems(plan.Items); err != nil {
+		return nil, err
 	}
-	return kfs.WriteBytesAtomicInherited(anchor, item.Path, item.content, true)
-}
-
-func removeUninstallFile(path string) error {
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return err
+	stopCtx, cancel := context.WithTimeout(ctx, uninstallStopBudget)
+	failed := unregisterServices(stopCtx, plan.Services, out)
+	failed = errors.Join(failed, stopProcesses(stopCtx, plan.Processes, out))
+	cancel()
+	applied, err := applyUninstallItems(plan.Items, out)
+	if err != nil && errors.Is(err, errSkillRemoval) {
+		return nil, errors.Join(failed, err)
 	}
-	_, err = kfs.RemoveNonDirectoryIfExists(anchor, path)
-	return err
+	failed = errors.Join(failed, err)
+	if applied.removedRules > 0 {
+		fmt.Fprintln(out, config.Text("install.uninstall_rules_removed", applied.removedRules, plan.Paths.RulesDir))
+	}
+	failed = errors.Join(failed, removeEmptyDirs(plan.Dirs))
+	var outcomes []UninstallItem
+	for _, item := range plan.Binary {
+		if item.Action != UninstallRemove {
+			continue
+		}
+		outcome, err := removeBinary(item, out)
+		if err != nil {
+			failed = joinFailure(failed, item.Path, err)
+		}
+		if outcome != nil {
+			outcomes = append(outcomes, *outcome)
+		}
+	}
+	return outcomes, failed
 }
 
 func printUninstallPlan(out io.Writer, plan UninstallPlan) {
-	if plan.Paths.Mode == config.ModeProject {
-		fmt.Fprintln(out, config.Text("install.uninstall_plan_project", plan.Paths.ProjectRoot))
-	} else {
-		fmt.Fprintln(out, config.Text("install.uninstall_plan_global"))
+	fmt.Fprintln(out, config.Text("install.uninstall_plan_global"))
+	for _, item := range plan.Services {
+		if item.Action == UninstallUnregister {
+			fmt.Fprintln(out, config.Text("install.uninstall_plan_unregister", item.service.Kind, item.Path))
+		}
+	}
+	for _, item := range plan.Processes {
+		if item.Action == UninstallStop {
+			fmt.Fprintln(out, config.Text("install.uninstall_plan_stop", item.Path))
+		}
 	}
 	rulesFiles := 0
-	for _, item := range plan.Items {
+	for _, item := range append(append([]UninstallItem{}, plan.Items...), plan.Binary...) {
 		switch item.Action {
 		case UninstallEdit:
 			fmt.Fprintln(out, config.Text("install.uninstall_plan_edit", item.Path))
 		case UninstallRemove:
 			if item.rules {
 				rulesFiles++
-				continue
 			}
 			fmt.Fprintln(out, config.Text("install.uninstall_plan_remove", item.Path))
 		}
@@ -429,11 +261,165 @@ func printUninstallPlan(out io.Writer, plan UninstallPlan) {
 	if rulesFiles > 0 {
 		fmt.Fprintln(out, config.Text("install.uninstall_plan_rules", rulesFiles, plan.Paths.RulesDir))
 	}
-	for _, item := range plan.Items {
-		if item.Action == UninstallKeep {
-			fmt.Fprintln(out, config.Text("install.uninstall_plan_keep", item.Path, item.Reason))
+	printAction := func(action UninstallAction, key string, groups ...[]UninstallItem) {
+		for _, group := range groups {
+			for _, item := range group {
+				if item.Action == action {
+					fmt.Fprintln(out, config.Text(key, item.Path, item.Reason))
+				}
+			}
 		}
 	}
-	fmt.Fprintln(out, config.Text("install.uninstall_plan_config", plan.ConfigFile))
-	fmt.Fprintln(out, config.Text("install.uninstall_plan_untouched"))
+	printAction(UninstallSkip, "install.uninstall_plan_skip", plan.Services, plan.Processes, plan.Binary)
+	printAction(UninstallKeep, "install.uninstall_plan_keep", plan.Items, plan.Binary, plan.Kept)
+	printLeases(out, plan.Leases)
+	fmt.Fprintln(out, config.Text("install.uninstall_kept_repositories"))
+}
+
+func printUninstallKept(out io.Writer, plan UninstallPlan) {
+	fmt.Fprintln(out, config.Text("install.uninstall_kept"))
+	for _, item := range plan.Kept {
+		fmt.Fprintln(out, config.Text("install.uninstall_plan_keep", item.Path, item.Reason))
+	}
+	fmt.Fprintln(out, config.Text("install.uninstall_kept_repositories"))
+}
+
+type UninstallProcess struct {
+	Kind   string
+	PID    int
+	Where  string
+	Stop   func(ctx context.Context) error
+	Reason string
+}
+
+const (
+	UninstallServer = "server"
+	UninstallWorker = "worker"
+)
+
+type UninstallLease struct {
+	ProjectID  string `json:"project_id"`
+	TaskID     string `json:"task_id"`
+	Kind       string `json:"kind"`
+	Generation uint64 `json:"generation"`
+	AgentPID   int    `json:"agent_pid,omitzero"`
+}
+
+type UninstallBackground struct {
+	Processes     []UninstallProcess
+	Leases        []UninstallLease
+	ClientHome    string
+	ServerDataDir string
+	Err           error
+}
+
+var inspectUninstallBackground func(ctx context.Context) UninstallBackground
+
+func RegisterUninstallBackground(inspect func(ctx context.Context) UninstallBackground) {
+	inspectUninstallBackground = inspect
+}
+
+func (plan *UninstallPlan) planBackground(ctx context.Context) {
+	if inspectUninstallBackground == nil {
+		return
+	}
+	found := inspectUninstallBackground(ctx)
+	plan.Leases = found.Leases
+	plan.clientHome, plan.serverDataDir = found.ClientHome, found.ServerDataDir
+	if found.Err != nil {
+		plan.Processes = append(plan.Processes, UninstallItem{Action: UninstallSkip, Path: config.Text("install.uninstall_background"), Reason: found.Err.Error(), process: &UninstallProcess{}})
+	}
+	for _, p := range found.Processes {
+		item := UninstallItem{Action: UninstallStop, Path: processText(p), Reason: p.Reason, process: &p}
+		if p.Stop == nil {
+			item.Action = UninstallSkip
+		}
+		plan.Processes = append(plan.Processes, item)
+	}
+}
+
+func processText(p UninstallProcess) string {
+	pid := config.Text("install.uninstall_pid_unknown")
+	if p.PID > 0 {
+		pid = strconv.Itoa(p.PID)
+	}
+	if p.Kind == UninstallServer {
+		return config.Text("install.uninstall_process_server", p.Where, pid)
+	}
+	return config.Text("install.uninstall_process_worker", p.Where, pid)
+}
+
+func runUninstallAction(items []UninstallItem, action UninstallAction, out io.Writer, run func(UninstallItem) (okText, failText string, err error)) error {
+	var failed error
+	for _, item := range items {
+		if item.Action != action {
+			continue
+		}
+		okText, failText, err := run(item)
+		if err != nil {
+			fmt.Fprintln(out, failText)
+			failed = joinFailure(failed, item.Path, err)
+			continue
+		}
+		fmt.Fprintln(out, okText)
+	}
+	return failed
+}
+
+func stopProcesses(ctx context.Context, items []UninstallItem, out io.Writer) error {
+	return runUninstallAction(items, UninstallStop, out, func(item UninstallItem) (string, string, error) {
+		if err := item.process.Stop(ctx); err != nil {
+			return "", config.Text("install.uninstall_stop_failed", item.Path, err), err
+		}
+		return config.Text("install.uninstall_stopped", item.Path), "", nil
+	})
+}
+
+func printLeases(out io.Writer, leases []UninstallLease) {
+	if len(leases) == 0 {
+		return
+	}
+	fmt.Fprintln(out, config.Text("install.uninstall_leases"))
+	for _, lease := range leases {
+		if lease.AgentPID > 0 {
+			fmt.Fprintln(out, config.Text("install.uninstall_lease_agent", lease.ProjectID, lease.TaskID, lease.Generation, lease.Kind, lease.AgentPID))
+			continue
+		}
+		fmt.Fprintln(out, config.Text("install.uninstall_lease", lease.ProjectID, lease.TaskID, lease.Generation, lease.Kind))
+	}
+	fmt.Fprintln(out, config.Text("install.uninstall_lease_impact"))
+}
+
+type UninstallService struct {
+	Kind       string
+	Location   string
+	Unregister func(ctx context.Context) error
+}
+
+var inspectUninstallServices func(ctx context.Context) ([]UninstallService, error)
+
+func RegisterUninstallServices(inspect func(ctx context.Context) ([]UninstallService, error)) {
+	inspectUninstallServices = inspect
+}
+
+func (plan *UninstallPlan) planServices(ctx context.Context) {
+	if inspectUninstallServices == nil {
+		return
+	}
+	services, err := inspectUninstallServices(ctx)
+	if err != nil {
+		plan.Services = append(plan.Services, UninstallItem{Action: UninstallSkip, Path: config.Text("install.uninstall_services"), Reason: err.Error(), service: &UninstallService{}})
+	}
+	for _, s := range services {
+		plan.Services = append(plan.Services, UninstallItem{Action: UninstallUnregister, Path: s.Location, service: &s})
+	}
+}
+
+func unregisterServices(ctx context.Context, items []UninstallItem, out io.Writer) error {
+	return runUninstallAction(items, UninstallUnregister, out, func(item UninstallItem) (string, string, error) {
+		if err := item.service.Unregister(ctx); err != nil {
+			return "", config.Text("install.uninstall_unregister_failed", item.service.Kind, item.Path, err), err
+		}
+		return config.Text("install.uninstall_unregistered", item.service.Kind, item.Path), "", nil
+	})
 }

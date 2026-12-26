@@ -1,127 +1,60 @@
 package main
 
 import (
-	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/check"
-	"github.com/dualface/kander/internal/cli"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/liveness"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/cli"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
-// The production package graph must register check.Run. Rebinding to
-// board.RunCheck or liveness.RunCheck, or leaving it unimplemented, fails.
+// The production package graph must register check: the no-mode form goes
+// through the service and never touches a local board.
 
 func TestCheckCommandUsesLivenessInFullBinary(t *testing.T) {
 	t.Setenv(config.EnvLang, "cn")
 	t.Setenv(config.EnvLangCLI, "1")
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "cn"})
 
-	got := cli.Commands["check"]
-	if got == nil {
-		t.Fatal("check is not registered")
-	}
-	if reflect.ValueOf(got).Pointer() != reflect.ValueOf(check.Run).Pointer() {
-		t.Fatal("full binary must bind check.Run")
-	}
-	if reflect.ValueOf(got).Pointer() == reflect.ValueOf(board.RunCheck).Pointer() {
-		t.Fatal("check bound to board.RunCheck")
-	}
-	if reflect.ValueOf(got).Pointer() == reflect.ValueOf(liveness.RunCheck).Pointer() {
-		t.Fatal("check bound to liveness.RunCheck; full binary must route through check.Run")
+	if _, _, err := cli.NewRoot().Find([]string{"check"}); err != nil {
+		t.Fatalf("check is not registered: %v", err)
 	}
 
-	root := t.TempDir()
-	for _, state := range board.States {
-		if err := os.Mkdir(filepath.Join(root, state), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	t.Chdir(t.TempDir())
+	root := filepath.Join(t.TempDir(), "forbidden-board")
 	t.Setenv(board.EnvBoardDir, root)
-	// macOS puts TempDir under a /var symlink, which config.Save rejects.
-	configDir, symErr := filepath.EvalSymlinks(t.TempDir())
-	if symErr != nil {
-		t.Fatal(symErr)
+	configDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv(config.EnvConfig, filepath.Join(configDir, "config.json"))
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	cfg.Language = "cn"
-	cfg.AgentLanguage = "zh-CN"
+	cfg.Language = "en"
+	cfg.AgentLanguage = "en"
+	service := commandService(t, cfg)
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-
-	slug := "full-binary-check"
-	created, err := board.NewTask(root, "chore", slug, "binding", "en", false)
+	id := readyCard(t, "full-binary-check")
+	grant, err := service.Project.Claim(t.Context(), "", id, api.ClaimRequest{BranchMode: "main-develop", ClientID: service.Client.ClientID(), ExecutionID: "check-observation", Owner: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := created
-	id := strings.TrimSuffix(filepath.Base(path), ".md")
-	data, err := os.ReadFile(filepath.Join(path, "spec.md"))
-	if err != nil {
-		t.Fatal(err)
+	out := runKander(t, "check", id).require(t, "service check")
+	if !strings.Contains(out.stdout, id) || !strings.Contains(out.stdout, "status=unknown") {
+		t.Fatalf("service liveness output missing: %+v", out)
 	}
-	// A CRLF checkout (autocrlf on Windows) would defeat the \n replacements.
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	for _, replacement := range []string{"实现目标", "产生可验证结果", "满足验收", "无额外范围"} {
-		text = strings.Replace(text, board.Placeholder, replacement, 1)
+	after, err := service.Project.Show(t.Context(), id)
+	if err != nil || after.Revision != grant.Task.Revision {
+		t.Fatal("check changed the task")
 	}
-	discussion := "## " + board.SectionDiscussion + "\n"
-	text = strings.Replace(
-		text, discussion,
-		discussion+"\n"+board.MarkerSelfReview+": 通过\n"+board.MarkerCardReview+": 通过\n", 1,
-	)
-	branch := "- " + board.FieldTaskBranch + ":"
-	text = strings.Replace(text, branch+"\n", branch+" task/"+slug+"\n", 1)
-	if err := os.WriteFile(filepath.Join(path, "spec.md"), []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := board.ReadSnapshot(root, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved, err := board.MoveEntry(snapshot.Entry, root, "todo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved, err = board.MoveEntry(moved, root, "working")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = moved
-
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldOut, oldErr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = stdoutW, stderrW
-	code := got(nil)
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	os.Stdout, os.Stderr = oldOut, oldErr
-	outBytes, _ := io.ReadAll(stdoutR)
-	errBytes, _ := io.ReadAll(stderrR)
-	_ = stdoutR.Close()
-	_ = stderrR.Close()
-	out := string(outBytes)
-	if code != 0 {
-		t.Fatalf("check exit=%d stderr=%s stdout=%s", code, errBytes, out)
-	}
-	if !strings.Contains(out, "存活: "+id) {
-		t.Fatalf("full binary check must emit liveness output; got %q", out)
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("check used local board: %v", err)
 	}
 }
 
@@ -132,48 +65,51 @@ func TestCheckCommandDeliveryBoardFree(t *testing.T) {
 	t.Setenv(board.EnvBoardDir, filepath.Join(t.TempDir(), "missing-board"))
 	t.Chdir(t.TempDir())
 
-	got := cli.Commands["check"]
-	if got == nil {
-		t.Fatal("check is not registered")
+	// An analysis that could not finish is the error object, never a result.
+	result := runKander(t, "check", "delivery", "--base", "HEAD", "--json")
+	if result.code != 3 || result.stdout != "" {
+		t.Fatalf("exit=%d stdout=%q stderr=%s", result.code, result.stdout, result.stderr)
 	}
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldOut, oldErr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = stdoutW, stderrW
-	code := got([]string{"delivery", "--base", "HEAD", "--json"})
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	os.Stdout, os.Stderr = oldOut, oldErr
-	outBytes, _ := io.ReadAll(stdoutR)
-	errBytes, _ := io.ReadAll(stderrR)
-	_ = stdoutR.Close()
-	_ = stderrR.Close()
-	if string(errBytes) != "" {
-		t.Fatalf("json stderr=%q", errBytes)
-	}
-	if code != 3 {
-		t.Fatalf("exit=%d stdout=%s", code, outBytes)
-	}
-	if !strings.Contains(string(outBytes), `"check":"delivery"`) || !strings.Contains(string(outBytes), `"status":"error"`) {
-		t.Fatalf("expected delivery JSON error, got %s", outBytes)
-	}
-	if !strings.Contains(string(outBytes), `"code":"not-repository"`) {
-		t.Fatalf("expected not-repository error, got %s", outBytes)
+	if want := `{"error":{"code":"check_not_repository","message":"not a git repository"}}` + "\n"; result.stderr != want {
+		t.Fatalf("stderr=%q, want %q", result.stderr, want)
 	}
 }
 
-func TestListCommandUsesLivenessAgentStatusInFullBinary(t *testing.T) {
-	got := cli.Commands["list"]
-	if got == nil {
-		t.Fatal("list is not registered")
+// The full binary binds the agent status observer of liveness to list: a working
+// card with an observable terminal carries an agent object under --agent-status,
+// and a card without --agent-status carries none. A list command built without
+// the observer would print null in both forms.
+func TestListCommandObservesAgentStatusInFullBinary(t *testing.T) {
+	fixture := fakeMuxFixture(t)
+	id := readyCard(t, "list-agent-status")
+	runKander(t, "start", "--launcher", "fakemux", id).require(t, "start")
+	waitCommandFact(t, func() bool {
+		task, err := fixture.service.Project.Show(t.Context(), id)
+		return err == nil && task.State == "working" && board.MetadataFrom(task.Text, board.FieldWindow) != ""
+	})
+
+	agentOf := func(listed map[string]any) any {
+		tasks, _ := listed["tasks"].([]any)
+		if len(tasks) != 1 || tasks[0].(map[string]any)["task_id"] != id {
+			t.Fatalf("list: %v", listed)
+		}
+		return tasks[0].(map[string]any)["agent"]
 	}
-	if reflect.ValueOf(got).Pointer() != reflect.ValueOf(liveness.RunList).Pointer() {
-		t.Fatal("full binary must bind liveness.RunList so --agent-status is available")
+	observed := requireResult(t, runKander(t, "list", "--json", "--agent-status", "working"), "list --agent-status", "schema_version", "tasks")
+	agent, ok := agentOf(observed).(map[string]any)
+	if !ok {
+		t.Fatalf("a working card with a window has no agent observation: %v", observed)
+	}
+	for _, key := range []string{"status", "runtime_state", "observed_at", "valid"} {
+		if _, present := agent[key]; !present {
+			t.Fatalf("agent lacks %q: %v", key, agent)
+		}
+	}
+	if status, _ := agent["status"].(string); status == "" {
+		t.Fatalf("agent status is empty: %v", agent)
+	}
+	plain := requireResult(t, runKander(t, "list", "--json", "working"), "list", "schema_version", "tasks")
+	if got := agentOf(plain); got != nil {
+		t.Fatalf("agent without --agent-status: %v", got)
 	}
 }

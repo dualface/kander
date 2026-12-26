@@ -1,24 +1,20 @@
 package install
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/skills"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
 )
 
 const leaderName = "kander-leader"
 const leaderReceipt = ".kander-install.json"
 
-// Publish the entry last, after all of its references are available.
 var leaderFiles = []string{"references/deployment.md", "references/handover.md", "references/server-mode.md", "SKILL.md"}
 
 type skillReceipt struct {
@@ -35,59 +31,31 @@ type leaderSkill struct {
 	receipt     skillReceipt
 }
 
-type leaderDestination struct {
-	agent, dir string
-	err        error
-}
-
-// Freeze coverage before the installer creates directories or saves configuration.
-func leaderDestinations(paths config.InstallPaths) []leaderDestination {
-	var targets []leaderDestination
-	for _, agent := range []string{"codex", "claude"} {
-		dir, err := leaderTarget(agent, paths)
-		if dir != "" || err != nil {
-			targets = append(targets, leaderDestination{agent: agent, dir: dir, err: err})
-		}
-	}
-	return targets
-}
-
 func leaderTarget(agent string, paths config.InstallPaths) (string, error) {
-	base := paths.ProjectRoot
-	if paths.Mode != config.ModeProject {
-		var err error
-		base, err = os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
+	base, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
 	}
 	switch agent {
 	case "codex":
 		base = filepath.Join(base, ".agents")
 	case "claude":
-		if paths.Mode == config.ModeProject {
-			base = filepath.Join(base, ".claude")
-		} else {
-			root, _, err := agentConfigRoot(agent, paths)
-			if err != nil {
-				return "", err
-			}
-			// A global install covers an existing Claude installation.
-			if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
-				return "", nil
-			} else if err != nil {
-				return "", err
-			}
-			base = root
+		root, _, err := agentConfigRoot(agent, paths)
+		if err != nil {
+			return "", err
 		}
+		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		} else if err != nil {
+			return "", err
+		}
+		base = root
 	default:
 		return "", nil
 	}
 	return filepath.Join(base, "skills", leaderName), nil
 }
 
-// A directory that existed before installation, including a user's link to the
-// shared skill, is never adopted. Only a receipt for this scope establishes ownership.
 func inspectLeaderSkill(dir string, paths config.InstallPaths) (leaderSkill, error) {
 	s := leaderSkill{dir: dir}
 	var err error
@@ -118,8 +86,6 @@ func inspectLeaderSkill(dir string, paths config.InstallPaths) (leaderSkill, err
 	return s, nil
 }
 
-// Case can differ on a case-insensitive volume. Compare pinned directory
-// identities before accepting a variant; unrelated receipt paths are never opened.
 func sameSkillDirectory(recorded, target string) bool {
 	if recorded == target {
 		return true
@@ -139,144 +105,6 @@ func sameSkillDirectory(recorded, target string) bool {
 	return err == nil && actual == original
 }
 
-func (s leaderSkill) planFiles() ([]PlannedFile, error) {
-	var files []PlannedFile
-	for _, name := range leaderFiles {
-		target := filepath.Join(s.dir, filepath.FromSlash(name))
-		file := PlannedFile{Target: target, Change: RulesChangeNone}
-		switch {
-		case !s.exists:
-			file.Change = RulesChangeCreate
-		case s.managed:
-			got, found, err := fs.ReadRegularFileIfExists(s.anchor, target)
-			if err != nil {
-				return nil, err
-			}
-			want, err := skills.Leader.ReadFile(leaderName + "/" + name)
-			if err != nil {
-				return nil, err
-			}
-			switch {
-			case !found:
-				file.Change = RulesChangeCreate
-			case !bytes.Equal(got, want) && fileHash(got) == s.receipt.Files[name]:
-				file.Change = RulesChangeUpdate
-			}
-		}
-		files = append(files, file)
-	}
-	return files, nil
-}
-
-func leaderPreview(target leaderDestination, paths config.InstallPaths) []PlannedFile {
-	dir, err := target.dir, target.err
-	if err == nil {
-		var skill leaderSkill
-		skill, err = inspectLeaderSkill(dir, paths)
-		if err == nil {
-			err = skill.keepReason
-		}
-		if err == nil {
-			var files []PlannedFile
-			files, err = skill.planFiles()
-			if err == nil {
-				return files
-			}
-		}
-	}
-	return []PlannedFile{{Target: dir, Err: err}}
-}
-
-func (result *Result) installLeaderSkills(targets []leaderDestination) error {
-	paths := result.Paths
-	switches, err := config.ScopeInstallRules(paths)
-	if err != nil {
-		return err
-	}
-	for _, target := range targets {
-		if !switches.Enabled(target.agent) {
-			continue
-		}
-		if target.err != nil {
-			return target.err
-		}
-		s, err := inspectLeaderSkill(target.dir, paths)
-		if err != nil {
-			return err
-		}
-		if s.keepReason != nil {
-			result.SkippedSkills = append(result.SkippedSkills, fmt.Errorf("%s: %w", s.dir, s.keepReason))
-			continue
-		}
-		if !s.exists || s.managed {
-			if err := s.install(paths); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (s leaderSkill) install(paths config.InstallPaths) error {
-	stamp := filepath.Join(s.dir, leaderReceipt)
-	if !s.exists {
-		if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(s.dir)); err != nil {
-			return err
-		}
-		s.receipt = skillReceipt{Target: s.dir, Scope: paths.RulesDir, Files: map[string]string{}}
-		initial, err := json.Marshal(s.receipt)
-		if err != nil {
-			return err
-		}
-		if err := fs.CreateDirectoryWithTextFile(s.anchor, s.dir, leaderReceipt, string(initial)); err != nil {
-			return err
-		}
-		s.exists, s.managed = true, true
-	}
-	files, err := s.planFiles()
-	if err != nil {
-		return err
-	}
-	previous := maps.Clone(s.receipt.Files)
-	for i, file := range files {
-		name := leaderFiles[i]
-		data, err := skills.Leader.ReadFile(leaderName + "/" + name)
-		if err != nil {
-			return err
-		}
-		if file.Change != RulesChangeNone {
-			if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(file.Target)); err != nil {
-				return err
-			}
-			if err := fs.WriteBytesAtomicInherited(s.anchor, file.Target, data, file.Change == RulesChangeUpdate); err != nil {
-				return err
-			}
-		} else {
-			// Recover a write completed before the receipt was saved, without
-			// claiming locally changed bytes.
-			current, err := fs.ReadRegularFile(s.anchor, file.Target)
-			if err != nil {
-				return err
-			}
-			if !bytes.Equal(current, data) {
-				continue
-			}
-		}
-		s.receipt.Files[name] = fileHash(data)
-	}
-	if maps.Equal(previous, s.receipt.Files) {
-		return nil
-	}
-	record, err := json.Marshal(s.receipt)
-	if err != nil {
-		return err
-	}
-	return fs.WriteBytesAtomicInherited(s.anchor, stamp, record, true)
-}
-
-// Receipt paths verify directory identity. Removal targets come from the current
-// install directory and fixed payload names, and must match their recorded digests.
-// Keep a modified skill together with its references.
 func planLeaderRemoval(dir string, paths config.InstallPaths) ([]UninstallItem, []string) {
 	keep := func(reason string) ([]UninstallItem, []string) {
 		return []UninstallItem{{Action: UninstallKeep, Path: dir, Reason: reason}}, nil
@@ -319,11 +147,7 @@ func planLeaderRemoval(dir string, paths config.InstallPaths) ([]UninstallItem, 
 }
 
 func verifySkillRemoval(item UninstallItem) error {
-	anchor, err := fileAnchor(item.Path)
-	if err != nil {
-		return err
-	}
-	current, err := fs.ReadRegularFile(anchor, item.Path)
+	current, err := readAnchored(item.Path)
 	if err != nil {
 		return err
 	}
@@ -341,6 +165,7 @@ func removeSkillFile(item UninstallItem) error {
 	if err != nil {
 		return err
 	}
+	observeUninstallWrite(item.Path)
 	_, err = fs.RemoveRegularFileIfExists(anchor, item.Path)
 	return err
 }

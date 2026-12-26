@@ -5,15 +5,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/launch"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// waitProbeError renders a failed pane probe while waiting for the agent to
-// exit: a run failure keeps its original error, a response failure keeps the
-// diagnostics of the wait loop.
 func waitProbeError(err error) error {
 	commandErr, ok := terminal.AsCommandError(err)
 	if !ok {
@@ -33,7 +31,15 @@ func waitProbeError(err error) error {
 	}
 }
 
-func agentWaitExit(backend terminal.Backend, program string, address terminal.Address, session launch.AgentSession, timeout float64) (paneExists bool, err error) {
+func waitRunner(budget time.Duration) terminal.Runner {
+	return func(_ context.Context, name string, args []string) (probe.Result, error) {
+		ctx, cancel := probe.TimeoutContext(budget)
+		defer cancel()
+		return probe.CaptureContextEnv(ctx, name, args, process.Environ())
+	}
+}
+
+func agentWaitExit(backend terminal.Backend, program string, address terminal.Address, session launch.AgentSession, timeout float64, lookup config.AgentLookup) (paneExists bool, err error) {
 	tabID, paneID := address.Container, address.Pane
 	deadline := nowFn().Add(time.Duration(timeout * float64(time.Second)))
 	for {
@@ -41,13 +47,7 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 		if remaining <= 0 {
 			return false, takeoverError("takeover.timed_out_waiting_for_the_agent_to_exit", paneID)
 		}
-
-		budget := remaining
-		conn := terminal.Conn{Program: program, Run: func(_ context.Context, name string, args []string) (probe.Result, error) {
-			ctx, cancel := probe.TimeoutContext(budget)
-			defer cancel()
-			return probe.CaptureContext(ctx, name, args)
-		}}
+		conn := terminal.Conn{Program: program, Run: waitRunner(remaining)}
 		pane, probeErr := backend.PaneFacts(context.Background(), conn, paneID)
 		if probeErr != nil {
 			return false, waitProbeError(probeErr)
@@ -69,7 +69,7 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 				"takeover.the_herdr_pane_moved_to_another_tab_while_waiting", tabID, orNA(pane.Container),
 			)
 		}
-		match := pane.MatchAgent(session.Agent)
+		match := pane.MatchAgentWith(session.Agent, lookup)
 		if match == terminal.AgentDiffers && pane.ReportedAgent() == "" {
 			if err := validateAgentContainer(backend, program, address, pane); err != nil {
 				return false, err
@@ -88,7 +88,6 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 			return true, nil
 		}
 		if match == terminal.AgentUndecided {
-
 			if remaining := deadline.Sub(nowFn()); remaining > 0 {
 				sleepFn(min(pollInterval, remaining))
 			}
@@ -100,7 +99,7 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 			)
 		}
 		mctx, cancel := probe.WithDefaultTimeout(context.Background())
-		verdict, detail := terminal.MatchAgentSession(mctx, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
+		verdict, detail := terminal.MatchAgentSessionWith(mctx, lookup, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
 		cancel()
 		switch verdict {
 		case terminal.SessionMatches:
@@ -124,10 +123,10 @@ func agentWaitExit(backend terminal.Backend, program string, address terminal.Ad
 	}
 }
 
-func processWaitExit(backend terminal.Backend, program string, address terminal.Address, session launch.AgentSession, timeout float64) (windowExists bool, err error) {
+func processWaitExit(backend terminal.Backend, program string, address terminal.Address, session launch.AgentSession, timeout float64, lookup config.AgentLookup) (windowExists bool, err error) {
 	paneID, windowID := address.Pane, address.Container
 	deadline := nowFn().Add(time.Duration(timeout * float64(time.Second)))
-	expected, err := agentCommandName(session.Agent)
+	definition, err := lookup.Agent(session.Agent)
 	if err != nil {
 		return false, err
 	}
@@ -163,9 +162,9 @@ func processWaitExit(backend terminal.Backend, program string, address terminal.
 				"takeover.tmux_pane_returned_an_invalid_dead_state", orNA(facts.Dead),
 			)
 		}
-		if facts.Command != expected {
+		if !definition.MatchesProcessName(facts.Command) {
 			return false, takeoverError(
-				"takeover.the_tmux_foreground_process_changed_while_waiting_for_exit", expected, orNA(facts.Command),
+				"takeover.the_tmux_foreground_process_changed_while_waiting_for_exit", definition.ProcessName, orNA(facts.Command),
 			)
 		}
 		if session.Reference == "" || facts.SessionMarker != session.Reference {

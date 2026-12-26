@@ -2,7 +2,7 @@
 
 Author: [dualface](https://github.com/dualface)
 
-[中文](how-to-advance-tasks-efficiently-cn.md) | [日本語](how-to-advance-tasks-efficiently-ja.md)
+**English** | [简体中文](how-to-advance-tasks-efficiently-cn.md) | [日本語](how-to-advance-tasks-efficiently-ja.md) | [한국어](how-to-advance-tasks-efficiently-ko.md)
 
 ## What is kander?
 
@@ -12,9 +12,8 @@ Author: [dualface](https://github.com/dualface)
 
 ## How to Install
 
-1. Download the latest release from <https://github.com/dualface/kander>.
-2. Run `kander install`.
-3. Run `kander init` in your project to create the `./kanban/` directory structure.
+1. Download [Kander v2](https://github.com/dualface/kander/releases) and run `kander install` to configure the server.
+2. In your Git checkout, replace `my-project` with your project name and run `kander init --project my-project`. Commit the rule references listed by the command. See [Installation](install-and-permissions.md#installation).
 
 ## Where Do Task Cards Come From?
 
@@ -25,7 +24,7 @@ Author: [dualface](https://github.com/dualface)
 ## What's in a Task Card?
 
 - Depending on task complexity, a task card consists of one or more Markdown files.
-- All task cards are stored under the project's `./kanban/` directory.
+- The Kander server stores the project’s task cards.
 - The Markdown contains everything needed to complete the task:
   - Task description
   - Task checklist
@@ -39,38 +38,53 @@ Author: [dualface](https://github.com/dualface)
 ## How Is a Task Card Executed?
 
 - Following the rules, the Agent runs `kander start` to launch an Agent that executes the task described in the card.
-- The user can run `kander` to open the TUI and view the status of all tasks.
+- The user can run `kander` to open the TUI (or `kander web` for the local web UI) and view the status of all tasks.
 
 ## TUI
 
 ![kander TUI board with Backlog / Todo / Working / Review / Done columns](images/how-to-advance-tasks/board.png)
 
+> Note: This screenshot is from an earlier TUI layout. Current v2 omits the `Unassigned` placeholder on cards and uses `m` for card actions and `g` for GitHub Issues.
+
+## Check Project Progress on Kander v2
+
+From a checkout already bound to the project, run `kander list working` to see cards in progress and `kander list review` to see cards in review. Run `kander list --json` to read all cards, or use this example with `jq` to count the cards in each state.
+
+```sh
+kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value: length}) | from_entries'
+```
+
+For a completion count, use the `completed` result. To count completions over a week or month, use the `finished_at` field and set the date window in your time zone. On one server observed on December 14, 2026, `quicktui` had 2,877 completed cards out of 2,990 and recorded 161 completions in the 7-day window. See the [production data and counting method](production-stats.md#kander-v2-server-snapshot).
+
 ## Tune the Executing Agent
 
-- Assign different Agents and models to tasks of different sizes.
+- Assign different Agents and models across the four `DIFFICULTY` tiers (`routine`, `standard`, `hard`, `frontier`).
 - Balance quality and cost.
 
-![Execution settings: Agent, model, and effort for large and small tasks](images/how-to-advance-tasks/execution-agents.png)
+![Execution and models settings across the four DIFFICULTY tiers (routine, standard, hard, frontier)](images/how-to-advance-tasks/execution-agents.png)
+
+> Note: This screenshot shows an earlier two-tier layout with inline executable and pane-process fields. Current v2 `Execution and models` configures four `DIFFICULTY` tiers (`routine`, `standard`, `hard`, `frontier`), Chat agent, and Launcher, while executable and process definitions live in Schema v2 agent JSON files.
 
 ## Tune the Review Agents
 
 - Assign different Agents and models to each review role.
 - Cross-review gives better results.
 
-![Review settings: Agent, model, and review stage for each review role](images/how-to-advance-tasks/review-agents.png)
+![Review and models settings: PMQA and Security per scale with review_mode](images/how-to-advance-tasks/review-agents.png)
 
-## Customize Rule Modules as Needed
+> Note: This screenshot shows the earlier four-role layout (`PM`, `CSA`, `Hacker`, `QA`) with inline stage pickers. Current v2 consolidates roles into `PMQA` and `Security` per scale (`large` / `small`) with `review_mode` (`separate` / `combined`) on `Review and models`, and configures `review_stages` (`auto` / `required` / `skip` / `self`) on the separate `Review stages` page backed by server Project Policy.
+
+## The Full Workflow Always Applies
 
 - The full workflow yields the highest quality.
-- Unneeded rule modules can be disabled.
-
-![Rule module settings: workflow preset and per-module switches](images/how-to-advance-tasks/rule-modules.png)
+- Every Kander rule applies to every project.
+- The Branch and issues page of Options keeps only the branch mode and the GitHub issue completion handoff.
 
 ## Open Source, Auditable, Customizable
 
 - Audit the rule definitions thoroughly.
 - Custom rules take higher priority.
-- Disable kander's rule modules and replace them with your own.
+- Override kander's rules with your own in the project `AGENTS.md` or `CLAUDE.md`.
 
 ## Thank You
 

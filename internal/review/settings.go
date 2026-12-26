@@ -1,7 +1,6 @@
 package review
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,14 +9,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 const (
 	treeObserveInterval = 0.2
-	windowsJobBootstrap = "--kander-windows-job-bootstrap"
+	windowsJobBootstrap = "job-bootstrap"
 	emptyReviewContext  = "None provided."
 )
 
@@ -38,11 +38,13 @@ func newGateMsg(code int, message string) *gateError {
 
 type agentSettings struct {
 	name                  string
+	def                   config.AgentDefinition
 	checkInterval         int
 	maxRuntime            int
 	executable            string
 	model                 string
 	effort                string
+	reviewHomeEnv         string
 	reviewHome            string
 	homePolicy            string
 	outputName            string
@@ -62,6 +64,7 @@ type reviewContext struct {
 	agent           string
 	settings        agentSettings
 	root            string
+	gitWorktree     string // Git's own spelling of the worktree root, for safe.directory.
 	base            string
 	commit          string
 	role            string
@@ -83,11 +86,11 @@ type reviewContext struct {
 }
 
 func userError(message string) {
+	if command.JSON() {
+		jsonRun.messages = append(jsonRun.messages, message)
+		return
+	}
 	fmt.Fprintln(os.Stderr, config.Text("review.error")+": "+message)
-}
-
-func usage() {
-	fmt.Fprintln(os.Stderr, config.CommandUsage("review"))
 }
 
 func positiveInteger(value, variable string) (int, error) {
@@ -145,15 +148,11 @@ func userHome() string {
 }
 
 func agentSettingsFor(agent, role, scale string) (agentSettings, error) {
-	cfg, err := config.Effective(nil)
-	if err != nil {
-		cfg = nil
-	}
-	if !config.HasReviewTemplate(cfg, agent) {
+	if !config.HasReviewTemplate(agent) {
 		return agentSettings{}, newGate(2, "review.unsupported_reviewer_agent", agent)
 	}
-	def := config.AgentFor(cfg, agent)
-	if def.Review == nil || def.Args == nil || def.Args.Review == nil {
+	def := config.AgentFor(agent)
+	if def.Review == nil || def.Args.Review == nil {
 		return agentSettings{}, newGate(2, "review.unsupported_reviewer_agent", agent)
 	}
 	review := def.Review
@@ -220,14 +219,15 @@ func agentSettingsFor(agent, role, scale string) (agentSettings, error) {
 	for key, value := range review.Env {
 		env[key] = value
 	}
-	// ReviewExecutable keeps built-in review off the execution path overlay.
 	return agentSettings{
 		name:                  config.AgentDisplayName(agent),
+		def:                   def,
 		checkInterval:         checkInterval,
 		maxRuntime:            maxRuntime,
-		executable:            config.ReviewExecutable(cfg, agent),
+		executable:            config.ReviewExecutable(agent),
 		model:                 model,
 		effort:                effort,
+		reviewHomeEnv:         homeError,
 		reviewHome:            reviewHome,
 		homePolicy:            homePolicy,
 		outputName:            review.OutputName,
@@ -261,24 +261,12 @@ func looksLikeAbsolutePath(value string) bool {
 }
 
 func containsAgent(name string) bool {
-	cfg, err := config.Effective(nil)
-	if err != nil {
-		cfg = nil
-	}
-	return config.HasReviewTemplate(cfg, name)
+	return config.HasReviewTemplate(name)
 }
 
 func splitAgentArgs(args []string) (agent string, rest []string, err error) {
-	if len(args) == 0 {
-		return "", nil, errUsage
-	}
 	if containsAgent(args[0]) {
 		return args[0], args[1:], nil
-	}
-	if cfg, err := config.Effective(nil); err == nil {
-		if _, unusable := cfg.UnusableAgents[args[0]]; unusable {
-			return "", nil, newGateMsg(2, config.UnavailableAgentError(cfg, args[0]).Error())
-		}
 	}
 	if looksLikeAbsolutePath(args[0]) {
 		return "", args, nil
@@ -288,8 +276,6 @@ func splitAgentArgs(args []string) (agent string, rest []string, err error) {
 	}
 	return "", args, nil
 }
-
-var errUsage = errors.New("usage")
 
 // reportLanguageFromConfig returns the agent_language the review report should be written in.
 // A missing or invalid config is an error rather than an empty language. A config that has not
@@ -307,13 +293,17 @@ func reviewerFromConfig(role, scale string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return configuredReviewer(cfg, role, scale)
+}
+
+func configuredReviewer(cfg *config.Config, role, scale string) (string, error) {
 	if scale == "" {
 		scale = "large"
 	}
 	agent := config.ReviewerFor(cfg, scale, role)
-	if !config.HasAgent(cfg, agent) && !containsAgent(agent) {
+	if !config.HasAgent(agent) && !containsAgent(agent) {
 		// The role names an agent this version cannot use, such as one a newer version added.
-		return "", newGateMsg(1, config.UnavailableAgentError(cfg, agent).Error())
+		return "", newGateMsg(1, config.UnavailableAgentError(agent).Error())
 	}
 	if !containsAgent(agent) {
 		return "", newGate(1, "review.unsupported_reviewer_agent", agent)
@@ -331,9 +321,9 @@ func reviewScaleFromTask(taskInput string) string {
 	if err != nil {
 		return "large"
 	}
-	size := board.MetadataFrom(board.NormalizeLegacyCard(string(data)), board.FieldSize)
-	if size == "small" || size == "large" {
-		return size
+	size, err := board.CardTextSize(board.NormalizeLegacyCard(string(data)))
+	if err != nil {
+		return "large"
 	}
-	return "large"
+	return size
 }

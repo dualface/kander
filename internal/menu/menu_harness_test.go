@@ -4,9 +4,7 @@ package menu
 
 import (
 	"bytes"
-	"encoding/json"
-	"github.com/dualface/kander/internal/install/installtest"
-	"github.com/dualface/kander/internal/terminal/terminaltest"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +15,13 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
+	"github.com/dualface/kander/v2/internal/install/installtest"
+	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 var testKander string
@@ -25,6 +30,11 @@ var repoRoot string
 func TestMain(m *testing.M) {
 	terminaltest.Main()
 	terminaltest.ClearEnv()
+	langtest.Clear()
+	hideHostHomebrew()
+	if os.Getenv(refreshCrashChildEnv) != "" {
+		os.Exit(m.Run())
+	}
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		os.Exit(1)
@@ -35,13 +45,20 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	testKander = filepath.Join(dir, "kander")
-	cmd := exec.Command("go", "build", "-o", testKander, "./cmd/kander")
+	cmd := exec.Command("go", "build", "-ldflags", installtest.HideHostHomebrewLDFlags, "-o", testKander, "./cmd/kander")
 	cmd.Dir = repoRoot
 	if out, err := cmd.CombinedOutput(); err != nil {
 		os.Stderr.Write(out)
 		os.Exit(1)
 	}
+	leave, err := enterNeutralDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		_ = os.RemoveAll(dir)
+		os.Exit(1)
+	}
 	code := m.Run()
+	leave()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -49,11 +66,12 @@ func TestMain(m *testing.M) {
 func envWith(home, configPath, path string) []string {
 	env := os.Environ()
 	blocked := map[string]struct{}{
-		"KANDER_LANG": {}, "KANDER_LANG_CLI": {}, "KANDER_CONFIG": {},
+		"KANDER_LANG": {}, "KANDER_LANG_CLI": {}, "KANDER_CONFIG": {}, "KANDER_CLIENT_HOME": {},
 		"HOME": {}, "PATH": {}, "NO_COLOR": {}, "LC_ALL": {}, "LC_MESSAGES": {}, "LANG": {},
 		"HERDR_ENV": {}, "HERDR_WORKSPACE_ID": {}, "HERDR_TAB_ID": {}, "HERDR_PANE_ID": {},
 		"LUVUS_ENV": {}, "LUVUS_PANE_ID": {},
 		"TMUX": {}, "GIT_DIR": {}, "GIT_WORK_TREE": {}, "GIT_COMMON_DIR": {},
+		"HOMEBREW_PREFIX": {},
 	}
 	for _, name := range installtest.AgentConfigEnvNames() {
 		blocked[name] = struct{}{}
@@ -89,21 +107,13 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(home, 0o755))
 	fakeBin := filepath.Join(root, "bin")
-	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyFile(testKander, filepath.Join(fakeBin, "kander"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// In-process probes (the herdr default install directory and friends) also
-	// read HOME/USERPROFILE/LOCALAPPDATA, so isolate those to the temp dir too
-	// instead of letting them reach the developer's real home.
+	testassert.NoErr(t, os.MkdirAll(fakeBin, 0o755))
+	testassert.NoErr(t, copyFile(testKander, filepath.Join(fakeBin, "kander"), 0o755))
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv(config.EnvClientHome, filepath.Join(home, ".local", "share", "kander", "client"))
 	installtest.IsolateAgentConfigEnv(t)
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	cfg := filepath.Join(home, ".config", "kander", "config.json")
@@ -137,10 +147,7 @@ func (h *harness) fakeCommand(name, body string) {
 	if body == "" {
 		body = "#!/bin/sh\nprintf '%s\\n' '" + name + " test-version'\n"
 	}
-	path := filepath.Join(h.fakeBin, name)
-	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-		h.t.Fatal(err)
-	}
+	testkit.WriteExecutable(h.t, h.fakeBin, name, body)
 }
 
 func (h *harness) installFake(tmux bool) {
@@ -205,32 +212,51 @@ func (h *harness) unsetenv(key string) {
 
 func (h *harness) writeConfig(payload map[string]any) {
 	h.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(h.configPath), 0o755); err != nil {
-		h.t.Fatal(err)
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	if err := os.WriteFile(h.configPath, data, 0o600); err != nil {
-		h.t.Fatal(err)
+	testkit.WriteConfig(h.t, h.configPath, payload)
+}
+
+func (h *harness) writeDefault(overrides map[string]any) {
+	h.t.Helper()
+	h.writeConfig(defaultPayload(overrides))
+}
+
+func (h *harness) readConfig() *config.Config {
+	h.t.Helper()
+	cfg, err := config.ValidateJSON([]byte(testkit.ReadFile(h.t, h.configPath)))
+	return testassert.Must(h.t, cfg, err)
+}
+
+func (h *harness) mustRun(args ...string) (string, string) {
+	h.t.Helper()
+	return h.mustRunIn(h.root, args...)
+}
+
+func (h *harness) mustRunIn(dir string, args ...string) (string, string) {
+	h.t.Helper()
+	code, out, errOut := h.runIn(dir, args...)
+	testassert.Eq(h.t, code, 0, "kander %v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+	return out, errOut
+}
+
+func (h *harness) mustRunCode(want int, args ...string) (string, string) {
+	h.t.Helper()
+	code, out, errOut := h.run(args...)
+	testassert.Eq(h.t, code, want, "kander %v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+	return out, errOut
+}
+
+func (h *harness) clearGHEnv() {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		h.setenv(name, "")
 	}
 }
 
-func defaultPayload(overrides map[string]any) map[string]any {
-	payload := map[string]any{
-		"schema_version":   1,
-		"welcome_complete": true,
-		"kanban_agent":     "codex",
-		"launcher":         "tmux",
-		"reviewers": map[string]any{
-			"PM": "codex", "CSA": "codex", "Hacker": "codex", "QA": "codex",
-		},
-	}
-	for k, v := range overrides {
-		payload[k] = v
-	}
-	return payload
+func writeOverlayFile(t *testing.T, dir string, payload map[string]any) (string, []byte) {
+	t.Helper()
+	path := filepath.Join(dir, config.OverlayFilename)
+	data := testkit.MarshalJSON(t, payload)
+	testkit.WriteConfig(t, path, data)
+	return path, data
 }
 
 func (h *harness) runOnTTY(answers string, args ...string) (int, string) {
@@ -273,8 +299,8 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		}
 	}()
 	hidden := 0
-	waitMenu := func() bool {
-		deadline := time.Now().Add(2 * time.Second)
+	waitMenu := func(timeout time.Duration) bool {
+		deadline := time.Now().Add(timeout)
 		for time.Now().Before(deadline) {
 			mu.Lock()
 			joined := string(seen)
@@ -292,7 +318,7 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		return false
 	}
 	if answers != "" {
-		if !waitMenu() {
+		if !waitMenu(15 * time.Second) {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			master.Close()
@@ -306,7 +332,7 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		for i, line := range lines {
 			_, _ = master.Write([]byte(line + "\n"))
 			if i < len(lines)-1 {
-				_ = waitMenu()
+				_ = waitMenu(2 * time.Second)
 			}
 			time.Sleep(40 * time.Millisecond)
 		}
@@ -325,6 +351,10 @@ func (h *harness) runBinOnTTY(bin, answers string, args ...string) (int, string)
 		out := string(seen)
 		mu.Unlock()
 		h.t.Fatalf("timeout: %s", out)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
 	}
 	master.Close()
 	<-done

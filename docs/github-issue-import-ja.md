@@ -1,6 +1,6 @@
 # GitHub Issue 取り込みと結果プロトコル
 
-`kander issue import NUMBER` コマンドは、リモートの GitHub Issue をローカルの `backlog/` にある標準タスクカードへ変換し、編集されていない原文を専用の添付ファイルとして安全に保存します。
+`kander issue import NUMBER` コマンドは、リモートの GitHub Issue を `kander server` 上のプロジェクトの `backlog` 状態の標準タスクカードへ変換し、編集されていない原文を専用の添付ファイルとして安全に保存します。
 
 取り込み操作は**冪等**かつ**有界**であり、**単一の排他ボードトランザクション**内でアトミックに公開されるため、ソースが存在しない不完全なカードが作成されることはありません。
 
@@ -11,29 +11,26 @@
 ```sh
 kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments]
                            [--type feature|bug|chore|research] [--large]
-                           [--language 言語] [--json]
+                           [--difficulty <routine|standard|hard|frontier>]
+                           [--risk <low|medium|high|critical>]
+                           [--scale <S|M|L>] [--language 言語]
 ```
 
 - `--repo`：対象リポジトリ（例: `github.com/owner/repo` または `owner/repo`）。ローカルの `gh` CLI 認証情報を直接利用し、Token を要求しません。
 - `--comments`：Issue の会話コメントも同時に取得します。トラフィック節約のためデフォルトは無効です。
 - `--type`：ラベルから自動判定される TYPE を上書き。
-- `--large`：`SIZE: large` を明示指定。取り込まれたカードは常にディレクトリ形式で生成されます。
+- `--large`：`SIZE: large` を指定する互換オプション（導出 `SIZE` と矛盾する場合は拒否）。取り込まれたカードのソース添付ファイルは `spec.md` とともに `project.sqlite` に保存されます。
+- `--difficulty`、`--risk`、`--scale`：初期評価フィールド（`routine|standard|hard|frontier`、`low|medium|high|critical`、`S|M|L`）。`kander new` と同じ動作です。
 - `--language`：カードの `LANGUAGE` を指定（デフォルトは設定済みの `agent_language`）。
-- `--json`：機械可読な JSON（`task_id`, `state`, `path`, `existing`, `source_key`, `source_url`, `comments_loaded`）を出力。
+- グローバルオプション `--json` により、機械可読な JSON（`task_id`, `state`, `path`, `existing`, `source_key`, `source_url`, `comments_loaded`）を出力します。
 
-### Interactive TUI Overlay (`g`)
+### 対話型 TUI オーバーレイ（`g`）
 
-- `i` imports the selected issue with comments and immediately starts the configured agent to complete the new card. `I` is an alias; help shows one import action.
-- `g` jumps to the linked card.
-- `s` starts triage for an unbound issue, completes an existing backlog card, or starts [result reconciliation](github-issue-results.md) for a done card.
+- `i` 選択中の Issue をコメント付きで取り込み、設定済みの Agent を即座に起動して新規カードを仕上げます。`I` はエイリアスで、ヘルプには取り込み操作を 1 つだけ表示します。
+- `g` 紐付けられたタスクカードへジャンプします。
+- `s` 未紐付けの Issue にはトリアージ調査を開始し、既存の `backlog` カードには細化（仕様補完）を実行し、完了済みカードには[結果の照合と返信](github-issue-results.md)を開始します。
 
-Refinement reads the stored attachments and repository evidence, completes the
-contract, and leaves the card in backlog. It asks only for missing facts or genuine
-user decisions. It does not implement code or write to GitHub. A launch failure
-keeps the imported card; select it and press `s` to retry. Existing-card imports
-do not auto-launch, add comments, or refresh the snapshot. Repeated keys are
-suppressed while this TUI's import or launch is in flight, including after closing
-and reopening the overlay; separate TUI processes do not share a session lock.
+細化セッションは保存済みの添付ファイルとリポジトリの根拠を読み込み、仕様契約を補完してカードを `backlog` に残します。不足している事実や本来のユーザー判断が必要な点のみ質問し、コード実装や GitHub への書き込みは行いません。Agent の起動に失敗しても取り込んだカードは保持されるため、選択して `s` を押すと再試行できます。既存カードに対する取り込みでは自動起動、コメント追加、スナップショット更新は行いません。この TUI で取り込みまたは起動が進行中の間は、オーバーレイを閉じて開き直した場合も含め重複キー入力が抑止されます。別の TUI プロセス同士ではセッションロックを共有しません。
 
 ---
 
@@ -45,18 +42,18 @@ and reopening the overlay; separate TUI processes do not share a session lock.
 github://HOST/OWNER/REPO/issues/NUMBER
 ```
 
-- **アトミックな一意性確認**：排他的な `board.lock` トランザクション内で検証。
-- **並行取り込みの保護**：同一 Issue の多重取り込みは既存カード（`existing: true`）を安全に返却。
+- **アトミックな一意性確認**：排他的な `project.sqlite` 書き込みトランザクション（`BEGIN IMMEDIATE`）内で検証。
+- **並行取り込み**　既存の紐付けがあれば取得を省略します。複数のクライアントが同時に未登録と判断すると、それぞれが Issue を取得する場合があります。サーバーが作る起点カードは 1 枚で、後続の呼び出しには同じカードと `existing: true` を返します。
 - **ID 衝突回避**：可読 ID が重複した場合は、source_key ハッシュの先頭 8 文字を自動付加。
 
 ---
 
 ## 3. 添付ファイルとセキュリティサニタイズ境界
 
-取り込まれた各タスクディレクトリは、`spec.md` の隣に 2 つの専用ファイルを保持します：
+サーバーは `project.sqlite`（`task_documents` テーブル）内に、カード相対パスで `spec.md` と 2 つの添付ファイルを保存します。クライアントには `kander-server:<project>/<task-id>` の形式で論理パスを返します。
 
 ```text
-kanban/backlog/<task-id>/
+<task-id>/（project.sqlite task_documents）
   ├── spec.md
   └── source/
       ├── github-issue.json    (スキーマ版数付きの機械可読スナップショット)
@@ -76,21 +73,21 @@ kanban/backlog/<task-id>/
 |---|---|---|
 | Issue 本文 | 512 KiB | エラーで拒否 |
 | 単一コメント | 64 KiB | エラーで拒否 |
-| コメント件数 | 50 件 | Rejected with error; never truncated |
+| コメント件数 | 50 件 | エラーで拒否（切り捨てなし） |
 | 合計サイズ | 1 MiB | エラーで拒否 |
 
 ---
 
 ## 4. Issue スナップショットキャッシュ
 
-オーバーレイは以下のパスにローカルキャッシュを保持します：
+Issues パネルはクライアントの非公開プロジェクトディレクトリにスナップショットを保存します。
 
 ```text
-<board>/.kander/caches/issues/v1/<sha256(source_key)>.json
+<client-home>/projects/<namespace>/.kander/caches/issues/v1/<sha256(source_key)>.json
 ```
 
 - **高速描画**：選択された行はキャッシュから即座に描画され、ネットワーク更新はバックグラウンドで処理。
-- **保護と容量制限**：`0600` 権限で保存され、最大 200 件または 16 MiB に制限（LRU 破棄）。
+- **保護と容量制限**：`0600` 権限で保存され、最大 200 件または 16 MiB に制限（取得時刻の古いエントリから破棄）。
 
 ---
 

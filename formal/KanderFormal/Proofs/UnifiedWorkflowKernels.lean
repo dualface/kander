@@ -1,0 +1,161 @@
+import KanderFormal.Registry
+
+namespace KanderFormal.Proofs.UnifiedWorkflow
+
+open KanderFormal
+
+inductive Shell where
+  | clientReviewRuntime
+  | clientReviewPair
+  | clientResume
+  | workerHandover
+  | workerSchedule
+  | clientCredential
+  | clientRequestReceipt
+  | clientLocalGuards
+  | clientGCAdmission
+  | clientAdoption
+  | clientWorktree
+  | clientContinuation
+  | clientEvidence
+  | clientRebind
+  | clientRename
+  | clientDelivery
+  | clientLaunchReceipt
+  | clientLaunchControl
+  | clientPublicationRoute
+  | clientPublicationChecks
+  | reviewFindings
+  | reviewMechanical
+  deriving DecidableEq, Repr
+
+def Shell.machine : Shell → Machine
+  | .clientReviewRuntime => Machines.ClientReviewRuntime.clientReviewRuntimeMachine
+  | .clientReviewPair => Machines.ClientReviewPair.clientReviewPairMachine
+  | .clientResume => Machines.ClientResume.clientResumeMachine
+  | .workerHandover => Machines.WorkerHandover.workerHandoverMachine
+  | .workerSchedule => Machines.WorkerSchedule.workerScheduleMachine
+  | .clientCredential => Machines.ClientCredential.clientCredentialMachine
+  | .clientRequestReceipt => Machines.ClientRequestReceipt.clientRequestReceiptMachine
+  | .clientLocalGuards => Machines.ClientLocalGuards.clientLocalGuardsMachine
+  | .clientGCAdmission => Machines.ClientGCAdmission.clientGCAdmissionMachine
+  | .clientAdoption => Machines.ClientAdoption.clientAdoptionMachine
+  | .clientWorktree => Machines.ClientTransport.worktree
+  | .clientContinuation => Machines.ClientTransport.continuation
+  | .clientEvidence => Machines.ClientTransport.evidence
+  | .clientRebind => Machines.ClientTransport.rebind
+  | .clientRename => Machines.ClientTransport.rename
+  | .clientDelivery => Machines.ClientTransport.delivery
+  | .clientLaunchReceipt => Machines.ClientLaunchReceipt.receipt
+  | .clientLaunchControl => Machines.ClientLaunchReceipt.control
+  | .clientPublicationRoute => Machines.ClientPublicationRoute.publicationRoute
+  | .clientPublicationChecks => Machines.ClientPublicationRoute.checks
+  | .reviewMechanical => Machines.ReviewMechanical.reviewMechanicalMachine
+  | .reviewFindings => Machines.ReviewFindings.reviewFindingsMachine
+
+def Shell.all : List Shell := [
+  .clientReviewRuntime,
+  .clientReviewPair,
+  .clientResume,
+  .workerHandover,
+  .workerSchedule,
+  .clientCredential,
+  .clientRequestReceipt,
+  .clientLocalGuards,
+  .clientGCAdmission,
+  .clientAdoption,
+  .clientWorktree,
+  .clientContinuation,
+  .clientEvidence,
+  .clientRebind,
+  .clientRename,
+  .clientDelivery,
+  .clientLaunchReceipt,
+  .clientLaunchControl,
+  .clientPublicationRoute,
+  .clientPublicationChecks,
+  .reviewFindings,
+  .reviewMechanical]
+
+theorem Shell.enumerated (k : Shell) : k ∈ Shell.all := by cases k <;> decide
+
+theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
+  cases k with
+  | clientReviewRuntime => exact ClientReviewRuntime.wellTyped
+  | clientReviewPair => exact ClientReviewPair.wellTyped
+  | clientResume => exact ClientResume.wellTyped
+  | workerHandover => exact WorkerHandover.wellTyped
+  | workerSchedule => exact WorkerSchedule.wellTyped
+  | clientCredential => exact ClientCredential.wellTyped
+  | clientRequestReceipt => exact ClientRequestReceipt.wellTyped
+  | clientLocalGuards => exact ClientLocalGuards.wellTyped
+  | clientGCAdmission => exact ClientGCAdmission.wellTyped
+  | clientAdoption => exact ClientAdoption.wellTyped
+  | clientWorktree => exact ClientTransport.Worktree.wellTyped
+  | clientContinuation => exact ClientTransport.Continuation.wellTyped
+  | clientEvidence => exact ClientTransport.Evidence.wellTyped
+  | clientRebind => exact ClientTransport.Rebind.wellTyped
+  | clientRename => exact ClientTransport.Rename.wellTyped
+  | clientDelivery => exact ClientTransport.Delivery.wellTyped
+  | clientLaunchReceipt => exact ClientLaunchReceipt.wellTyped
+  | clientLaunchControl => exact ClientLaunchReceipt.controlWellTyped
+  | clientPublicationRoute => exact ClientPublicationRoute.route_typed
+  | clientPublicationChecks => exact ClientPublicationRoute.checks_typed
+  | reviewMechanical => exact ReviewMechanical.wellTyped
+  | reviewFindings => exact ReviewFindings.wellTyped
+
+def dedicatedMachines : List Machine := [
+  Machines.ExecutionLedger.executionLedgerMachine,
+  Machines.ServerReceipt.serverReceiptMachine,
+  Machines.CardManagement.cardManagementMachine,
+  Machines.BoardImport.boardImportMachine,
+  Machines.BoardRecovery.boardRecoveryMachine,
+  Machines.RosterAssembly.rosterAssemblyMachine,
+  Machines.CompletionEvidence.completionEvidenceMachine,
+  Machines.PlanEvidence.planEvidenceMachine,
+  Machines.Containment.containmentMachine,
+  Machines.MemberDelivery.memberDeliveryMachine,
+  Machines.IssueAssessment.machine,
+  Machines.IssueResult.issueResultMachine,
+  Machines.IssueResultDecision.issueResultDecisionMachine,
+  Machines.IssueResultSave.issueResultSaveMachine,
+  Machines.HostRegistry.hostRegistryMachine,
+  Machines.IssueImport.issueImportMachine,
+  Machines.ResidualLedger.residualLedgerMachine,
+  Machines.ResidualEffective.residualEffectiveMachine,
+  Machines.ReviewPublication.reviewPublicationMachine,
+  Machines.ProjectPolicy.projectPolicyMachine,
+  Machines.ProjectBinding.projectBindingMachine,
+  Machines.ProjectRename.projectRenameMachine,
+  Machines.IntegrationClient.integrationClientMachine,
+  Machines.IntegrationAction.integrationActionMachine,
+  Machines.IntegrationClientGuards.integrationClientGuardsMachine,
+  Machines.WorkerGuards.workerGuardsMachine,
+  Machines.WorkerDelivery.workerDeliveryMachine,
+  Machines.WorkerAnswerReplay.workerAnswerReplayMachine,
+  Machines.ReviewCompaction.reviewCompactionMachine,
+  Machines.ClientGCRemoval.clientGCRemovalMachine,
+  Machines.ReviewCycle.machine,
+  Machines.ReviewConclusion.machine,
+  Machines.ReviewAdvance.reviewAdvanceMachine,
+  Machines.ReviewObligation.reviewObligationMachine,
+  Machines.ReviewPlan.reviewPlanMachine,
+  Machines.CardLifecycle.cardLifecycleMachine,
+  Machines.ServerClaim.serverClaimMachine,
+  Machines.ServerRequest.serverRequestMachine,
+  Machines.ServerDelivery.serverDeliveryMachine,
+  Machines.ReviewRun.reviewRunMachine,
+  Machines.ReviewDisposition.reviewDispositionMachine,
+  Machines.ServerIntegration.serverIntegrationMachine,
+  Machines.StartOrder.startOrderMachine,
+  Machines.HandoffContract.handoffContractMachine]
+
+set_option maxHeartbeats 8000000 in
+set_option maxRecDepth 10000 in
+theorem production_registry_complete :
+    let inventory := (dedicatedMachines ++ Shell.all.map Shell.machine).map Machine.name
+    let actual := (Registry.entries.map (·.machine.name)).filter (· != "example")
+    inventory.Nodup ∧ actual.Nodup ∧ inventory.length = actual.length ∧
+      actual.all (fun n => inventory.contains n) = true := by decide
+
+end KanderFormal.Proofs.UnifiedWorkflow

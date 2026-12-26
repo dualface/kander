@@ -1,21 +1,22 @@
 package menu
 
 import (
+	"context"
 	"strings"
+	"time"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/terminal"
-	"github.com/dualface/kander/internal/terminal/builtin"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/terminal/builtin"
+	"github.com/dualface/kander/v2/internal/terminal/herdrcore"
 )
 
-// herdrCoreUnsupported reports whether the active definition, which a user
-// file may replace, cannot run on this platform; a launch refuses it then.
 func herdrCoreUnsupported() bool {
 	backend, ok := terminal.Lookup(builtin.HerdrCore)
 	return ok && !terminal.SupportsPlatform(backend, isWindowsOS())
 }
 
-// herdrCoreUnsupportedText says which platform the active definition lacks.
 func herdrCoreUnsupportedText() string {
 	key := "terminal.platform_unsupported_windows"
 	if isWindowsOS() {
@@ -24,16 +25,11 @@ func herdrCoreUnsupportedText() string {
 	return config.Text(key, builtin.HerdrCore)
 }
 
-// herdrCoreInstalled reports whether the active definition can run here and
-// its program is on PATH.
 func herdrCoreInstalled() bool {
 	backend, ok := terminal.Lookup(builtin.HerdrCore)
 	return ok && !herdrCoreUnsupported() && lookPath(backend.Executable()) != ""
 }
 
-// validateHerdrCoreLauncher checks the configured herdr-core launcher: hc on
-// PATH, a running core, and execution agents that report their status through
-// OSC 7501, because herdr-core identifies agents only by those reports.
 func validateHerdrCoreLauncher(cfg *config.Config, tools TerminalTools) bool {
 	if herdrCoreUnsupported() {
 		warning(herdrCoreUnsupportedText())
@@ -61,22 +57,16 @@ func validateHerdrCoreLauncher(cfg *config.Config, tools TerminalTools) bool {
 	return healthy
 }
 
-// agentsWithoutProgramStatus lists the configured execution agents (both task
-// scales and the chat agent) that do not declare OSC 7501 reports.
 func agentsWithoutProgramStatus(cfg *config.Config) []string {
 	var missing []string
 	for _, name := range config.ExecutionAgentsInUse(cfg) {
-		if _, ok := config.ProgramStatusApp(config.AgentFor(cfg, name)); !ok {
+		if _, ok := config.ProgramStatusApp(config.AgentFor(name)); !ok {
 			missing = append(missing, name)
 		}
 	}
 	return missing
 }
 
-// herdrCoreLauncherChoices offers herdr-core when the active definition runs
-// on this platform and its program is installed. A configured herdr-core stays
-// visible otherwise: labelled with the unsupported platform when the definition
-// cannot run here, else with the not-installed note.
 func herdrCoreLauncherChoices(cfg *config.Config) []Choice {
 	installed := herdrCoreInstalled()
 	if !installed && cfg.Launcher != builtin.HerdrCore {
@@ -90,4 +80,19 @@ func herdrCoreLauncherChoices(cfg *config.Config) []Choice {
 		label += config.Text("menu.not_currently_installed")
 	}
 	return []Choice{{Value: builtin.HerdrCore, Label: label}}
+}
+
+var herdrCoreStatusTimeout = 5 * time.Second
+
+func probeHerdrCoreStatus(program string) (down, unknown string) {
+	ctx, cancel := context.WithTimeout(context.Background(), herdrCoreStatusTimeout)
+	defer cancel()
+	status := herdrcore.ProbeWindowsStatus(ctx, program, probe.CaptureContext)
+	if status.Running {
+		return "", ""
+	}
+	if status.Unavailable {
+		return config.Text("herdr_core.doctor_status_unavailable", status.Detail), ""
+	}
+	return "", config.Text("herdr_core.doctor_status_undecidable", status.Detail)
 }

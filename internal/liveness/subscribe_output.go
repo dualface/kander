@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/command"
 )
 
 const (
@@ -68,6 +70,7 @@ func newSubscriptionOutput(ctx context.Context, writer ContextWriter) *subscript
 	ctx, cancel := context.WithCancel(ctx)
 	out := &subscriptionOutputQueue{ctx: ctx, cancel: cancel, lines: make(chan queuedLine, subscriptionQueueSize), done: make(chan struct{})}
 	go func() {
+		defer out.cancel()
 		defer close(out.done)
 		for line := range out.lines {
 			writeCtx, stop := context.WithDeadline(ctx, line.deadline)
@@ -83,6 +86,7 @@ func newSubscriptionOutput(ctx context.Context, writer ContextWriter) *subscript
 				out.err = fmt.Errorf("%s: %w", t("liveness.subscription_output_failed"), err)
 				return
 			}
+			command.StreamStarted()
 		}
 	}()
 	return out

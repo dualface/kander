@@ -2,16 +2,32 @@ package review
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
+
+const gitConfigParameters = "GIT_CONFIG_PARAMETERS"
+
+func addReviewGitSafeDirectory(goos string, readGroups []string, worktree string, env map[string]string) {
+	if goos != "windows" || len(readGroups) == 0 {
+		return
+	}
+	entry := "'safe.directory=" + strings.ReplaceAll(worktree, "'", `'\''`) + "'"
+	if current := env[gitConfigParameters]; current != "" {
+		entry = current + " " + entry
+	}
+	env[gitConfigParameters] = entry
+}
 
 func flattenEnv(env map[string]string) []string {
 	out := make([]string, 0, len(env))
@@ -24,15 +40,19 @@ func flattenEnv(env map[string]string) []string {
 func reviewerArguments(ctx reviewContext, runtime, outputFile, promptFile string) (process.ProcessInvocation, string, error) {
 	settings := ctx.settings
 	environment := map[string]string{}
-	for _, kv := range os.Environ() {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok {
-			environment[kv] = ""
-			continue
+	setEnv := func(key, value string) {
+		if goruntime.GOOS == "windows" {
+			switch strings.ToUpper(key) {
+			case gitConfigParameters, "GIT_OPTIONAL_LOCKS":
+				key = strings.ToUpper(key)
+			}
 		}
-		environment[k] = v
+		environment[key] = value
 	}
-	environment["GIT_OPTIONAL_LOCKS"] = "0"
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		setEnv(k, v)
+	}
 	home, err := filepath.Abs(settings.reviewHome)
 	if err != nil {
 		home = settings.reviewHome
@@ -50,6 +70,7 @@ func reviewerArguments(ctx reviewContext, runtime, outputFile, promptFile string
 		"prompt_file": promptFile,
 		"instruction": ctx.instruction,
 		"rules_dir":   ctx.rulesDir,
+		"def_dir":     settings.def.DefinitionDir,
 	}
 	for name, path := range ctx.promptFilePaths {
 		values["prompt_file:"+name] = path
@@ -63,8 +84,10 @@ func reviewerArguments(ctx reviewContext, runtime, outputFile, promptFile string
 		if expErr != nil {
 			return process.ProcessInvocation{}, "", newGateMsg(2, expErr.Error())
 		}
-		environment[key] = expanded
+		setEnv(key, expanded)
 	}
+	environment["GIT_OPTIONAL_LOCKS"] = "0"
+	addReviewGitSafeDirectory(goruntime.GOOS, reviewReadGroups(ctx.agent), ctx.gitWorktree, environment)
 	cwd := runtime
 	if settings.cwd == config.ReviewCWDRoot {
 		cwd = ctx.root
@@ -76,9 +99,11 @@ func reviewerArguments(ctx reviewContext, runtime, outputFile, promptFile string
 	return inv, cwd, nil
 }
 
-// syncStream only syncs regular files. On Windows, FlushFileBuffers on the write end of a pipe blocks until the read
-// end has drained everything, and it is meaningless on a console handle; os.File writes are unbuffered anyway, so no extra flush is needed.
-func syncStream(stream *os.File) {
+func syncStream(writer io.Writer) {
+	stream, ok := writer.(*os.File)
+	if !ok {
+		return
+	}
 	info, err := stream.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return
@@ -86,7 +111,7 @@ func syncStream(stream *os.File) {
 	_ = stream.Sync()
 }
 
-func printFile(runtime, path string, stream *os.File) {
+func printFile(runtime, path string, stream io.Writer) {
 	data, err := fs.ReadRegularFile(runtime, path)
 	if err != nil {
 		return
@@ -108,30 +133,48 @@ func printErrorTail(runtime, path string) {
 	if len(lines) > 10 {
 		start = len(lines) - 10
 	}
-	fmt.Fprintln(os.Stderr, strings.Join(lines[start:], "\n"))
+	fmt.Fprintln(remarkStream(), strings.Join(lines[start:], "\n"))
+}
+
+func reportReviewerRemarks(ctx reviewContext, runtime, path string) error {
+	data, err := fs.ReadRegularFile(runtime, path)
+	if err != nil || len(data) == 0 {
+		return err
+	}
+	if ctx.archive == nil {
+		lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), "\n")
+		stream := remarkStream()
+		fmt.Fprintln(stream, strings.Join(lines[max(0, len(lines)-10):], "\n"))
+		syncStream(stream)
+		return nil
+	}
+	for _, execution := range ctx.archive.executions() {
+		command.Notify("review_error_log", config.Text("review.error_log", execution.run.RunID, execution.run.TaskIDs[0]))
+	}
+	return nil
 }
 
 func parseReviewOutput(ctx reviewContext, runtime, outputFile, stdoutFile string) error {
 	data, err := fs.ReadRegularFile(runtime, outputFile)
 	if err != nil || len(data) == 0 || ctx.archive != nil && !utf8.Valid(data) {
-		printFile(runtime, stdoutFile, os.Stdout)
+		printFile(runtime, stdoutFile, reportStream())
 		if ctx.archive != nil {
-			printFile(runtime, outputFile, os.Stdout)
+			printFile(runtime, outputFile, reportStream())
 		}
 		return incompleteReviewError(ctx.settings)
 	}
 	text, err := process.ParseReviewOutput(ctx.settings.output, string(data))
 	if err != nil || strings.TrimSpace(text) == "" {
-		printFile(runtime, outputFile, os.Stdout)
+		printFile(runtime, outputFile, reportStream())
 		return incompleteReviewError(ctx.settings)
 	}
 	if ctx.archive != nil {
 		ctx.archive.report = []byte(text)
-		_, _ = os.Stdout.Write(ctx.archive.report)
-		syncStream(os.Stdout)
+		_, _ = reportStream().Write(ctx.archive.report)
+		syncStream(reportStream())
 		return nil
 	}
-	fmt.Println(text)
+	fmt.Fprintln(reportStream(), text)
 	return nil
 }
 

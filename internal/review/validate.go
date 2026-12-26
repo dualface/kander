@@ -6,17 +6,13 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 // validateContextMode builds the review context. scale overrides the task scale
 // read from the spec argument when the bound cards decided it (pinned batches).
 func validateContextMode(agent string, arguments []string, replay bool, scale string) (reviewContext, error) {
-	if len(arguments) < 5 || len(arguments) > 7 {
-		usage()
-		return reviewContext{}, &gateError{code: 2}
-	}
 	cwdText, base, commit, roleInput, taskInput := arguments[0], arguments[1], arguments[2], arguments[3], arguments[4]
 	rawReviewContext := ""
 	if len(arguments) >= 6 {
@@ -88,7 +84,8 @@ func validateContextMode(agent string, arguments []string, replay bool, scale st
 	if rootCode != 0 {
 		return reviewContext{}, newGate(2, "review.cwd_is_not_inside_a_git_worktree", cwdText)
 	}
-	rootResolved, resErr := filepath.EvalSymlinks(strings.TrimRight(rootOut, "\r\n"))
+	gitWorktree := strings.TrimRight(rootOut, "\r\n")
+	rootResolved, resErr := filepath.EvalSymlinks(gitWorktree)
 	if resErr != nil {
 		return reviewContext{}, newGate(2, "review.cwd_is_not_inside_a_git_worktree", cwdText)
 	}
@@ -118,10 +115,11 @@ func validateContextMode(agent string, arguments []string, replay bool, scale st
 		resolved, _ := filepath.EvalSymlinks(home)
 		stateRoot = resolved
 	}
-	if pathsOverlap(root, tempRoot) || (stateRoot != "" && pathsOverlap(root, stateRoot)) {
-		return reviewContext{}, newGate(2,
-			"review.worktree_overlaps_a_writable_directory", settings.name, root,
-		)
+	if pathsOverlap(root, tempRoot) {
+		return reviewContext{}, newGate(2, "review.worktree_overlaps_temp_dir", root, tempRoot, settings.name)
+	}
+	if stateRoot != "" && pathsOverlap(root, stateRoot) {
+		return reviewContext{}, newGate(2, "review.worktree_overlaps_review_home", root, settings.name, stateRoot, settings.reviewHomeEnv)
 	}
 
 	oidOut, oidErr, oidCode, runErr := gitCommand([]string{"hash-object", "--stdin"}, root, "")
@@ -205,7 +203,14 @@ func validateContextMode(agent string, arguments []string, replay bool, scale st
 			"review.worktree_has_uncommitted_or_untracked_changes", root,
 		)
 	}
-	program := process.ResolveAgentProgram(settings.executable)
+	program, resolveErr := config.ResolveReviewProgram(settings.def)
+	if resolveErr != nil {
+		if replay {
+			program = &process.AgentProgram{}
+		} else {
+			return reviewContext{}, newGateMsg(2, resolveErr.Error())
+		}
+	}
 	if replay && program == nil {
 		program = &process.AgentProgram{}
 	}
@@ -222,6 +227,7 @@ func validateContextMode(agent string, arguments []string, replay bool, scale st
 		agent:          agent,
 		settings:       settings,
 		root:           root,
+		gitWorktree:    gitWorktree,
 		base:           base,
 		commit:         commit,
 		role:           role,

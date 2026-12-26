@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 const (
@@ -37,96 +39,47 @@ func newGitRunner(exec gitExec) gitRunner {
 }
 
 func defaultGitExec(ctx context.Context, args ...string) ([]byte, []byte, int, error) {
-	path, err := exec.LookPath("git")
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Dir = dir
-	cmd.Env = gitCommandEnv()
-	cmd.WaitDelay = gitWaitDelay
-	stdout := &limitedBuffer{limit: gitStdoutLimit, cancel: cancel}
-	stderr := &limitedBuffer{limit: gitStderrLimit, cancel: cancel}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	runErr := cmd.Run()
-	if stdout.overflowed || stderr.overflowed {
-		return stdout.Bytes(), stderr.Bytes(), 0, errOutputLimit
-	}
-	if ctx.Err() == context.DeadlineExceeded {
-		return stdout.Bytes(), stderr.Bytes(), 0, errGitTimeout
-	}
-	if runErr == nil {
-		return stdout.Bytes(), stderr.Bytes(), 0, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(runErr, &exitErr) {
-		return stdout.Bytes(), stderr.Bytes(), exitErr.ExitCode(), nil
-	}
-	return stdout.Bytes(), stderr.Bytes(), 0, runErr
+	return gitExecInDir("")(ctx, args...)
 }
 
-type limitedBuffer struct {
-	limit      int64
-	buffer     bytes.Buffer
-	overflowed bool
-	cancel     context.CancelFunc
-}
-
-func (b *limitedBuffer) Write(data []byte) (int, error) {
-	remaining := b.limit - int64(b.buffer.Len())
-	if remaining <= 0 {
-		b.overflowed = true
-		b.cancel()
-		return 0, errOutputLimit
-	}
-	if int64(len(data)) > remaining {
-		written, err := b.buffer.Write(data[:remaining])
+func gitExecInDir(dir string) gitExec {
+	return func(ctx context.Context, args ...string) ([]byte, []byte, int, error) {
+		path, err := exec.LookPath("git")
 		if err != nil {
-			return written, err
+			return nil, nil, 0, err
 		}
-		b.overflowed = true
-		b.cancel()
-		return written, errOutputLimit
+		workDir := dir
+		if workDir == "" {
+			workDir, err = os.Getwd()
+			if err != nil {
+				return nil, nil, 0, err
+			}
+		}
+		res, err := process.RunBounded(ctx, process.BoundedCommand{
+			Dir:         workDir,
+			Name:        path,
+			Args:        args,
+			Env:         gitCommandEnv(),
+			StdoutLimit: gitStdoutLimit,
+			StderrLimit: gitStderrLimit,
+			Timeout:     gitTimeout,
+			WaitDelay:   gitWaitDelay,
+		})
+		if errors.Is(err, process.ErrBoundedOutputLimit) {
+			return res.Stdout, res.Stderr, 0, errOutputLimit
+		}
+		if errors.Is(err, process.ErrBoundedTimeout) {
+			return res.Stdout, res.Stderr, 0, errGitTimeout
+		}
+		if err != nil {
+			return res.Stdout, res.Stderr, 0, err
+		}
+		return res.Stdout, res.Stderr, res.ExitCode, nil
 	}
-	return b.buffer.Write(data)
 }
-
-func (b *limitedBuffer) Bytes() []byte { return b.buffer.Bytes() }
 
 func gitCommandEnv() []string {
-	skip := func(key string) bool {
-		switch strings.ToUpper(key) {
-		case "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH",
-			"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE":
-			return true
-		default:
-			return false
-		}
-	}
-	env := make([]string, 0, len(os.Environ())+8)
-	for _, kv := range os.Environ() {
-		key, _, _ := strings.Cut(kv, "=")
-		if skip(key) {
-			continue
-		}
-		env = append(env, kv)
-	}
-	return append(env,
-		"GIT_OPTIONAL_LOCKS=0",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_NO_LAZY_FETCH=1",
-		"LC_ALL=C",
-		"LANG=C",
-		"LC_MESSAGES=C",
-		"LANGUAGE=",
-	)
+	return process.GitDeterministicEnv(os.Environ(), "LC_MESSAGES=C", "LANGUAGE=")
 }
 
 func gitConfigArgs(args ...string) []string {

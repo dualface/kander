@@ -1,5 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "name": "droid",
+  "display_name": "Droid",
   "path": "droid",
   "process_name": "droid",
   "args": {
@@ -29,8 +31,6 @@
   },
   "exit_command": "/quit",
   "program_status": {"reports": false},
-  "display_name": "Droid",
-  "supports_effort": false,
   "prompt_delivery": {
     "mode": "pane",
     "ready": {
@@ -63,16 +63,15 @@
       ]
     }
   },
-  "rules_target": {
-    "global": ".factory/AGENTS.md",
-    "project": "AGENTS.md"
+  "rules": {
+    "project": "AGENTS.md",
+    "integration": "markdown-reference"
   },
   "config_home": {
     "default": ".factory",
     "fixed": true
   },
-  "rules_integration": "markdown-reference",
-  "large_model": "",
-  "small_model": "",
-  "model": ""
+  "models": {
+    "supports_effort": false
+  }
 }

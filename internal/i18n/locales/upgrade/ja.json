@@ -1,0 +1,21 @@
+{
+  "upgrade.copy_failed": "コマンドのコピーに失敗しました: {{.V0}}",
+  "upgrade.copy_ok": "アップグレードコマンドをクリップボードにコピーしました。",
+  "upgrade.help_entry": "アップグレード手順",
+  "upgrade.keys_hint": "y コマンドをコピー · ↑↓ スクロール · Esc 閉じる",
+  "upgrade.label_current": "現在のバージョン",
+  "upgrade.label_method": "インストール方法",
+  "upgrade.label_target": "対象バージョン",
+  "upgrade.method_direct": "直接ダウンロード",
+  "upgrade.method_homebrew": "Homebrew ({{.V0}})",
+  "upgrade.note_brew_switch": "Formula {{.V0}} と {{.V1}} は共存できないため、先に {{.V0}} をアンインストールしてから {{.V1}} をインストールします。",
+  "upgrade.note_data_preserved": "既存のカンバンデータと設定は保持されます。",
+  "upgrade.note_exit_first": "コマンドを実行する前に、起動中の Kander を終了してください。",
+  "upgrade.note_manual_docs": "Homebrew を使用しない場合は、アップグレード手順を参照してください: {{.V0}}",
+  "upgrade.note_recommend_brew": "今後のアップグレードを簡単にするため、Homebrew への移行を強く推奨します。未導入の場合は {{.V0}} からインストールしてください。",
+  "upgrade.note_windows_powershell": "PowerShell（5.1 または 7）で実行してください。SHA-256 検証に成功した場合のみ kander.exe install を実行します。",
+  "upgrade.section_command": "アップグレードコマンド",
+  "upgrade.section_notes": "注意事項",
+  "upgrade.status_entry": "u 更新 {{.V0}}",
+  "upgrade.title": "新しいバージョンがあります"
+}

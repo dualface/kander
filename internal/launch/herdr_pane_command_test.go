@@ -1,24 +1,29 @@
 package launch
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/dualface/kander/internal/process"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientadoption"
+	receipt "github.com/dualface/kander/v2/internal/statemachine/clientlaunchreceipt"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// fakeHerdrLaunchSource answers only the three subcommands launchAgent uses and
-// writes whatever `pane run` receives verbatim to FAKE_HERDR_RUN_LOG. It is
-// compiled to a binary rather than written as a /bin/sh script so this path runs
-// on Windows too.
 const fakeHerdrLaunchSource = `package main
 
 import (
@@ -68,9 +73,7 @@ func buildFakeHerdrLauncher(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	source := filepath.Join(dir, "main.go")
-	if err := os.WriteFile(source, []byte(fakeHerdrLaunchSource), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteFile(t, source, fakeHerdrLaunchSource)
 	name := "herdr"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
@@ -78,15 +81,11 @@ func buildFakeHerdrLauncher(t *testing.T) string {
 	binary := filepath.Join(dir, name)
 	build := exec.Command("go", "build", "-o", binary, source)
 	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build fake herdr: %v %s", err, out)
-	}
+	out, err := build.CombinedOutput()
+	testassert.False(t, err != nil, "build fake herdr: %v %s", err, out)
 	return binary
 }
 
-// launchAgent must hand the exact line paneCommand rendered to herdr pane run.
-// A Windows pane runs PowerShell, where POSIX-style quoting is printed back
-// verbatim and the agent never starts.
 func TestLaunchAgentSendsShellSpecificCommandToHerdr(t *testing.T) {
 	resetLang(t)
 	binary := buildFakeHerdrLauncher(t)
@@ -102,37 +101,24 @@ func TestLaunchAgentSendsShellSpecificCommandToHerdr(t *testing.T) {
 
 	runtimeWindows = func() bool { return true }
 	outcome, err := launchAgent(plan, filepath.Join(t.TempDir(), "kanban"), "tab-label", invocation, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if outcome.Container != "w1:t7" || outcome.Pane != "w1:p7" {
-		t.Fatalf("outcome=%+v", outcome)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, outcome.Container != "w1:t7" || outcome.Pane != "w1:p7", "outcome=%+v", outcome)
 	got := readRunLog(t, log)
 	want := `$env:KDR_0='"C:\tools\codex.cmd"'; & 'C:\tools\cmd.exe' '/c' '%KDR_0%'`
-	if got != want {
-		t.Fatalf("windows command\n got %q\nwant %q", got, want)
-	}
+	testassert.Eq(t, got, want, "windows command")
 
 	runtimeWindows = func() bool { return false }
-	if _, err := launchAgent(plan, filepath.Join(t.TempDir(), "kanban"), "tab-label", invocation, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := readRunLog(t, log), posixJoin(invocation.Argv); got != want {
-		t.Fatalf("posix herdr command\n got %q\nwant %q", got, want)
-	}
+	testassert.NoErr(t, testassert.ErrOf(launchAgent(plan, filepath.Join(t.TempDir(), "kanban"), "tab-label", invocation, nil, nil, nil)))
+	wantPosix := posixJoin(append([]string{"env", `KDR_0="C:\tools\codex.cmd"`}, invocation.Argv...))
+	testassert.Eq(t, readRunLog(t, log), wantPosix, "posix herdr command")
 }
 
 func readRunLog(t *testing.T, path string) string {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := []byte(testkit.ReadFile(t, path))
 	return string(data)
 }
 
-// writeResolvableAgent writes a fake agent that this platform's ResolveAgentProgram can actually find.
 func writeResolvableAgent(t *testing.T, dir, name string) {
 	t.Helper()
 	body := "#!/bin/sh\nexit 0\n"
@@ -140,17 +126,9 @@ func writeResolvableAgent(t *testing.T, dir, name string) {
 		name += ".cmd"
 		body = "@echo off\r\n"
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755))
 }
 
-// start through herdr must build the invocation in shell form: on Windows only
-// cmd.exe variable references restore argv verbatim (%VAR% for the .cmd agent
-// of this fixture), and handing argv straight to PowerShell loses embedded
-// double quotes.
-// This case watches whether the real call sites use launchInvocation, not
-// launchInvocation itself.
 func TestCommandStartUsesShellInvocationForHerdr(t *testing.T) {
 	root, _, fakeBin := setupBoard(t)
 	writeResolvableAgent(t, fakeBin, "codex")
@@ -175,26 +153,14 @@ func TestCommandStartUsesShellInvocationForHerdr(t *testing.T) {
 	}
 
 	taskID, _ := makeTodo(t, root, "shell-invocation")
-	if _, _, err := capture(t, func() error { return commandStart(root, "", "herdr", taskID) }); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	if shell != 1 || direct != 0 {
-		t.Fatalf("shell=%d direct=%d", shell, direct)
-	}
+	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "", "herdr", taskID) })), "start")
+	testassert.False(t, shell != 1 || direct != 0, "shell=%d direct=%d", shell, direct)
 }
 
-// launchInvocation is the only place allowed to call newInvocation directly: the
-// three agent launch points (start / resume / notify recovery) must route through
-// it so the form follows the launcher, or a Windows herdr pane goes back to
-// receiving native argv that PowerShell cannot reassemble.
-// Watching that invariant with the AST is cheaper than writing one integration
-// case per call site.
 func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 	files := token.NewFileSet()
 	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	found := 0
 	for _, entry := range entries {
 		name := entry.Name()
@@ -202,9 +168,7 @@ func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 			continue
 		}
 		parsed, err := parser.ParseFile(files, name, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		for _, decl := range parsed.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok {
@@ -220,7 +184,7 @@ func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 				case *ast.Ident:
 					name = fun.Name
 				case *ast.SelectorExpr:
-					// Bypassing the package variable and calling process.NewProcessInvocation directly breaks the invariant too.
+
 					if qualifier, ok := fun.X.(*ast.Ident); ok && qualifier.Name == "process" {
 						name = fun.Sel.Name
 					}
@@ -229,9 +193,7 @@ func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 					return true
 				}
 				found++
-				// cursorCreateChat spawns create-chat in place and reads its output; it
-				// never goes through a terminal container, so native argv is correct.
-				if fn.Name.Name != "launchInvocation" && fn.Name.Name != "cursorCreateChat" {
+				if fn.Name.Name != "launchInvocation" {
 					t.Errorf("%s: %s 直接调用了 newInvocation, 应改用 launchInvocation",
 						files.Position(call.Pos()), fn.Name.Name)
 				}
@@ -239,7 +201,173 @@ func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 			})
 		}
 	}
-	if found == 0 {
-		t.Fatal("没有找到 newInvocation 的调用, 断言失效")
+	testassert.NotEq(t, found, 0, "没有找到 newInvocation 的调用, 断言失效")
+}
+
+func TestTakeStartOrderRemovesTheVariable(t *testing.T) {
+	t.Setenv(process.EnvStartOrder, "so-0123456789abcdef")
+	testassert.Eq(t, takeStartOrder(), "so-0123456789abcdef", "order")
+	value, ok := os.LookupEnv(process.EnvStartOrder)
+	testassert.False(t, ok, "the order stayed in the environment: %q", value)
+	t.Setenv(process.EnvStartOrder, "not an identity")
+	testassert.Eq(t, takeStartOrder(), "", "a malformed order was taken")
+	testassert.Eq(t, takeStartOrder(), "", "no order")
+}
+
+func TestAgentStartEnvironmentOfAnOrder(t *testing.T) {
+	if runtimeWindows() {
+		t.Skip("the POSIX pane command")
+	}
+	t.Setenv("PATH", "/scanned/bin")
+	t.Setenv("CLAUDE_CONFIG_DIR", "/accounts/two")
+	t.Setenv("CODEX_HOME", "/accounts/codex")
+	plain := agentStartEnvironment("exec-1", "", "claude", codeModeNone)
+	testassert.False(t, len(plain) != 2 || plain[remote.EnvExecutionID] != "exec-1", "a start without an order = %v", plain)
+	values := agentStartEnvironment("exec-1", "so-0123456789abcdef", "claude", codeModeNone)
+	testassert.False(t, values["PATH"] != "/scanned/bin" || values["CLAUDE_CONFIG_DIR"] != "/accounts/two" || values[remote.EnvExecutionID] != "exec-1", "order environment = %v", values)
+	testassert.NoKey(t, values, "CODEX_HOME", "another agent's variable reached the agent: %v", values)
+	inv := withInvocationEnvironment(LaunchPlan{Launcher: "tmux-session"}, process.ProcessInvocation{Argv: []string{"/bin/claude", "--prompt"}}, values)
+	line, err := paneCommand(inv)
+	testassert.NoErr(t, err)
+	testassert.True(t, strings.HasPrefix(line, "env CLAUDE_CONFIG_DIR=/accounts/two KANDER_COORDINATOR_EXECUTION_ID= KANDER_EXECUTION_ID=exec-1 PATH=/scanned/bin /bin/claude"), "pane command = %s", line)
+}
+
+func refuseAdoptionStep(t *testing.T, target clientadoption.Event) {
+	t.Helper()
+	previous := stepAdoption
+	rejected := false
+	stepAdoption = func(s clientadoption.State, e clientadoption.Event, p clientadoption.Params) (clientadoption.State, bool) {
+		if !rejected && reflect.TypeOf(e) == reflect.TypeOf(target) {
+			rejected = true
+			return s, false
+		}
+		return previous(s, e, p)
+	}
+	t.Cleanup(func() {
+		stepAdoption = previous
+		testassert.CheckTrue(t, rejected, "did not reach %T", target)
+	})
+}
+
+func TestRemoteAdoptionKernelRefusalPreservesRepairPrefix(t *testing.T) {
+	const reference = "retry-kernel"
+	const repaired = "codex " + reference
+	for _, tc := range []struct {
+		event                      clientadoption.Event
+		marker, server, credential string
+	}{
+		{clientadoption.PaneMarker{}, "", "codex", "codex"},
+		{clientadoption.ServerSession{}, reference, "codex", "codex"},
+		{clientadoption.LocalCredential{}, reference, repaired, "codex"},
+		{clientadoption.Recheck{}, reference, repaired, repaired},
+		{clientadoption.ServerAdopt{}, reference, repaired, repaired},
+	} {
+		t.Run(reflect.TypeOf(tc.event).Name(), func(t *testing.T) {
+			f := setupPaneAdoption(t, "", "codex", false)
+			f.rollout(t, reference)
+			refuseAdoptionStep(t, tc.event)
+			code, _, _ := runTestAdoption(f.task)
+			testassert.False(t, code == 0, "adoption bypassed a refusal")
+			f.assertMarker(t, tc.marker, tc.marker != "")
+			state, credential := adoptionState(t, f.service, f.task)
+			testassert.False(t, state.Record.Status != board.ExecutionUnresolved || state.Record.Session != tc.server || credential.Session != tc.credential, "unexpected repair prefix: status %s, server %q, credential %q", state.Record.Status, state.Record.Session, credential.Session)
+			if tc.marker != "" {
+				requireRetryAdoption(t, f, reference)
+				return
+			}
+			if code, _, errOut := runTestAdoption(f.task); code != 0 {
+				t.Fatalf("fresh retry failed: %s", errOut)
+			}
+			f.assertMarker(t, reference, true)
+		})
+	}
+}
+
+func TestLaunchReceiptRefusalLeavesJournalUntouched(t *testing.T) {
+	s := &remote.Session{Home: t.TempDir(), ServerURL: "https://example.invalid", Info: api.Project{ID: "project"}}
+	j, _, err := s.BeginAction("task-launch", "executor")
+	testassert.NoErr(t, err)
+	defer j.Close()
+	checkRefusal := func(fn func() error) {
+		t.Helper()
+		before := j.Value
+		raw := []byte(testkit.ReadFile(t, j.Path))
+		testassert.Err(t, fn(), "expected kernel refusal")
+		after, err := os.ReadFile(j.Path)
+		testassert.False(t, err != nil || !reflect.DeepEqual(before, j.Value) || !bytes.Equal(raw, after), "refusal mutated journal in %s: %v", before.Phase, err)
+	}
+	step := func(event receipt.Event) {
+		t.Helper()
+		testassert.NoErr(t, saveLaunchTransition(j, event, true), "%T", event)
+	}
+	refuse := func(event receipt.Event) {
+		t.Helper()
+		checkRefusal(func() error { return saveLaunchTransition(j, event, true) })
+	}
+	refuse(receipt.MarkCommandSent{})
+	claim := func() error {
+		return freezeRemoteLaunch(j, "task", api.ClaimRequest{ExecutionID: j.Value.ExecutionID}, nil, false, "")
+	}
+	testassert.NoErr(t, claim())
+	checkRefusal(claim)
+	step(receipt.BeginDeferred{})
+	refuse(receipt.BeginDeferred{})
+	refuse(receipt.EnterLaunching{})
+	step(receipt.ReadyDeferred{})
+	refuse(receipt.BeginDeferred{})
+	step(receipt.EnterLaunching{})
+	refuse(receipt.EnterPromptAttempted{})
+	refuse(receipt.Complete{})
+	if stopped, err := restartLaunchDecision(j); err != nil || !stopped {
+		t.Fatalf("pre-send restart: %v %v", stopped, err)
+	}
+	step(receipt.MarkCommandSent{})
+	refuse(receipt.AutoFail{})
+	refuse(receipt.MarkCommandSent{})
+	if stopped, err := restartLaunchDecision(j); err != nil || stopped {
+		t.Fatalf("post-send restart: %v %v", stopped, err)
+	}
+	step(receipt.EnterPromptAttempted{})
+	refuse(receipt.EnterPromptAttempted{})
+	step(receipt.Complete{})
+	refuse(receipt.Unresolve{})
+	refuse(receipt.Prepare{})
+	checkRefusal(claim)
+	testassert.NoErr(t, j.Close())
+	testassert.Err(t, testassert.ErrOf(restartLaunchDecision(j)), "accepted a released journal handle")
+}
+
+func TestLaunchReceiptDecisionMatrix(t *testing.T) {
+	for _, phase := range []string{"prepared", "allocating-session", "session-ready", "claim-pending", "launching", "prompt-attempted", "failed", "complete", "unresolved", "unknown"} {
+		for _, command := range []string{"", remote.AgentCommandPending, remote.AgentCommandSent, "unknown"} {
+			for _, window := range []string{"", "tmux:window"} {
+				for _, allocation := range []string{"", remote.AllocationPending, remote.AllocationReady} {
+					action := remote.LocalAction{Phase: phase, AgentCommand: command, Window: window, AllocationState: allocation}
+					proof := action.LaunchStopProof()
+					want := (phase == "claim-pending" || phase == "launching") && command == remote.AgentCommandPending && window == ""
+					testassert.Eq(t, proof.Stopped, want, "%s/%s/%s/%s: %+v", phase, command, window, allocation, proof)
+				}
+			}
+		}
+	}
+}
+
+func TestLaunchReceiptLiveJudgment(t *testing.T) {
+	for i := 0; i < 16; i++ {
+		superseded, known, evidence, attempted := i&1 != 0, i&2 != 0, i&4 != 0, i&8 != 0
+		want := verdictKeep
+		if superseded {
+			want = verdictSuperseded
+		} else if known && !evidence && !attempted {
+			want = verdictCleanup
+		}
+		got := judgeLaunchPlan(superseded, known, evidence, attempted)
+		testassert.Eq(t, got, want, "judgment %04b: %v want %v", i, got, want)
+		for _, unknown := range []bool{false, true} {
+			for _, closeErr := range []string{"", "failed"} {
+				failure := LaunchFailure{Verdict: got, DeliveryUnknown: unknown, CloseError: closeErr}
+				testassert.Eq(t, liveLaunchCleanup(&failure), (want == verdictCleanup && !unknown && closeErr == ""), "unsafe settlement")
+			}
+		}
 	}
 }

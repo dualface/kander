@@ -3,14 +3,15 @@
 package fs
 
 import (
+	"io"
 	"os"
+	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-func openFlags(extra int) int {
-	return extra | unix.O_CLOEXEC | unix.O_NOFOLLOW
-}
+func openFlags(extra int) int { return extra | unix.O_CLOEXEC | unix.O_NOFOLLOW }
 
 func openRootDir(path string) (int, error) {
 	fd, err := unix.Open(path, openFlags(unix.O_RDONLY|unix.O_DIRECTORY), 0)
@@ -23,20 +24,17 @@ func openRootDir(path string) (int, error) {
 	return fd, nil
 }
 
+var appendOpenat = openat
+
 func openat(dirfd int, name string, flags int, mode uint32) (int, error) {
 	fd, err := unix.Openat(dirfd, name, openFlags(flags), mode)
 	if err != nil {
-		if isSymlinkErr(err) {
-			return -1, err
-		}
 		return -1, err
 	}
 	return fd, nil
 }
 
-func isSymlinkErr(err error) bool {
-	return err == unix.ELOOP || err == unix.ENOTDIR
-}
+func isSymlinkErr(err error) bool { return err == unix.ELOOP || err == unix.ENOTDIR }
 
 func mapOpenErr(op, path string, err error) error {
 	if err == nil {
@@ -60,6 +58,22 @@ type posixParent struct {
 	name     string
 }
 
+func openPosixDirChain(rootAbs, candidate string, parts []string) (int, error) {
+	dirfd, err := openRootDir(rootAbs)
+	if err != nil {
+		return -1, mapOpenErr("open", rootAbs, err)
+	}
+	for _, part := range parts {
+		next, err := openat(dirfd, part, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		unix.Close(dirfd)
+		if err != nil {
+			return -1, mapOpenErr("openat", candidate, err)
+		}
+		dirfd = next
+	}
+	return dirfd, nil
+}
+
 func openPosixParent(root, path string) (*posixParent, error) {
 	rootAbs, candidate, parts, err := relativeParts(root, path)
 	if err != nil {
@@ -68,17 +82,9 @@ func openPosixParent(root, path string) (*posixParent, error) {
 	if len(parts) == 0 {
 		return nil, failClosed("open", candidate, "protected path cannot be the root")
 	}
-	dirfd, err := openRootDir(rootAbs)
+	dirfd, err := openPosixDirChain(rootAbs, candidate, parts[:len(parts)-1])
 	if err != nil {
-		return nil, mapOpenErr("open", rootAbs, err)
-	}
-	for _, part := range parts[:len(parts)-1] {
-		next, err := openat(dirfd, part, unix.O_RDONLY|unix.O_DIRECTORY, 0)
-		unix.Close(dirfd)
-		if err != nil {
-			return nil, mapOpenErr("openat", candidate, err)
-		}
-		dirfd = next
+		return nil, err
 	}
 	return &posixParent{path: candidate, parentFD: dirfd, name: parts[len(parts)-1]}, nil
 }
@@ -100,17 +106,9 @@ func openPosixDirectory(root, path string) (*posixDir, error) {
 	if err != nil {
 		return nil, err
 	}
-	dirfd, err := openRootDir(rootAbs)
+	dirfd, err := openPosixDirChain(rootAbs, candidate, parts)
 	if err != nil {
-		return nil, mapOpenErr("open", rootAbs, err)
-	}
-	for _, part := range parts {
-		next, err := openat(dirfd, part, unix.O_RDONLY|unix.O_DIRECTORY, 0)
-		unix.Close(dirfd)
-		if err != nil {
-			return nil, mapOpenErr("openat", candidate, err)
-		}
-		dirfd = next
+		return nil, err
 	}
 	return &posixDir{path: candidate, fd: dirfd}, nil
 }
@@ -169,6 +167,13 @@ func readFD(fd int) ([]byte, error) {
 }
 
 func writeFD(fd int, data []byte) error {
+	if err := writeAllFD(fd, data); err != nil {
+		return err
+	}
+	return unix.Fsync(fd)
+}
+
+func writeAllFD(fd int, data []byte) error {
 	for len(data) > 0 {
 		n, err := unix.Write(fd, data)
 		if n > 0 {
@@ -181,44 +186,45 @@ func writeFD(fd int, data []byte) error {
 			return unix.EIO
 		}
 	}
-	return unix.Fsync(fd)
+	return nil
 }
 
-// ReadRegularFile reads a regular file relative to a protected root without following links.
-func ReadRegularFile(root, path string) ([]byte, error) {
+func openPosixRegular(root, path, op string, flags int, optional bool) (int, string, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
-		return nil, err
+		if optional && isNotExist(err) {
+			return -1, "", nil
+		}
+		return -1, "", err
 	}
 	defer parent.close()
-	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY, 0)
+	fd, err := openat(parent.parentFD, parent.name, flags, 0)
 	if err != nil {
-		return nil, mapOpenErr("read", parent.path, err)
+		if optional && err == unix.ENOENT {
+			return -1, "", nil
+		}
+		return -1, "", mapOpenErr(op, parent.path, err)
 	}
-	defer unix.Close(fd)
 	if err := requireRegular(fd, parent.path); err != nil {
+		unix.Close(fd)
+		return -1, "", err
+	}
+	return fd, parent.path, nil
+}
+
+func ReadRegularFile(root, path string) ([]byte, error) {
+	fd, resolved, err := openPosixRegular(root, path, "read", unix.O_RDONLY|unix.O_NONBLOCK, false)
+	if err != nil {
 		return nil, err
 	}
+	defer unix.Close(fd)
 	data, err := readFD(fd)
 	if err != nil {
-		return nil, wrap("read", parent.path, err)
+		return nil, wrap("read", resolved, err)
 	}
 	return data, nil
 }
 
-// ReadRegularFileIfExists reads an optional regular file; only genuine absence yields (nil, false).
-func ReadRegularFileIfExists(root, path string) ([]byte, bool, error) {
-	data, err := ReadRegularFile(root, path)
-	if isNotExist(err) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	return data, true, nil
-}
-
-// RegularFileExists detects a regular file with a non-blocking no-follow open, so a FIFO cannot hang it.
 func RegularFileExists(root, path string) (bool, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
@@ -228,94 +234,108 @@ func RegularFileExists(root, path string) (bool, error) {
 		return false, err
 	}
 	defer parent.close()
-	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
+	var st unix.Stat_t
+	err = unix.Fstatat(parent.parentFD, parent.name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err == unix.ENOENT {
+		return false, nil
+	}
 	if err != nil {
-		if err == unix.ENOENT {
-			return false, nil
-		}
 		return false, mapOpenErr("exists", parent.path, err)
 	}
-	defer unix.Close(fd)
-	if err := requireRegular(fd, parent.path); err != nil {
-		return false, err
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		return true, nil
+	case unix.S_IFLNK:
+		return false, failClosed("exists", parent.path, "symlink is not allowed")
+	default:
+		return false, failClosed("fstat", parent.path, "task document is not a regular file")
 	}
-	return true, nil
 }
 
-// OpenRegularFileIfExists safely opens an optional regular file. Absence returns (nil, nil).
-// The leaf opens non-blocking so a FIFO or another special file fails
-// requireRegular instead of hanging the caller; O_NONBLOCK is a no-op on the
-// regular files this function returns.
 func OpenRegularFileIfExists(root, path string) (*os.File, error) {
-	parent, err := openPosixParent(root, path)
-	if err != nil {
-		if isNotExist(err) {
-			return nil, nil
-		}
+	fd, resolved, err := openPosixRegular(root, path, "open", unix.O_RDONLY|unix.O_NONBLOCK, true)
+	if err != nil || fd < 0 {
 		return nil, err
 	}
-	defer parent.close()
-	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
-	if err != nil {
-		if err == unix.ENOENT {
-			return nil, nil
-		}
-		return nil, mapOpenErr("open", parent.path, err)
-	}
-	if err := requireRegular(fd, parent.path); err != nil {
-		unix.Close(fd)
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), parent.path), nil
+	return os.NewFile(uintptr(fd), resolved), nil
 }
 
-// OpenWritableRegularFile opens an existing regular file for overwriting relative to a protected root, without following links.
 func OpenWritableRegularFile(root, path string) (*os.File, error) {
-	parent, err := openPosixParent(root, path)
+	fd, resolved, err := openPosixRegular(root, path, "open", unix.O_WRONLY, false)
 	if err != nil {
 		return nil, err
 	}
-	defer parent.close()
-	fd, err := openat(parent.parentFD, parent.name, unix.O_WRONLY, 0)
-	if err != nil {
-		return nil, mapOpenErr("open", parent.path, err)
-	}
-	if err := requireRegular(fd, parent.path); err != nil {
-		unix.Close(fd)
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), parent.path), nil
+	return os.NewFile(uintptr(fd), resolved), nil
 }
 
-// MakeRegularFileReadOnly sets a regular file to 0400 through an already validated handle.
+func OpenSharedRegularFileIfExists(root, path string) (*os.File, error) {
+	return OpenRegularFileIfExists(root, path)
+}
+
+func OpenSharedWritableRegularFile(root, path string) (*os.File, error) {
+	return OpenWritableRegularFile(root, path)
+}
+
 func MakeRegularFileReadOnly(root, path string) error {
-	parent, err := openPosixParent(root, path)
+	fd, resolved, err := openPosixRegular(root, path, "open", unix.O_RDONLY, false)
 	if err != nil {
 		return err
-	}
-	defer parent.close()
-	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY, 0)
-	if err != nil {
-		return mapOpenErr("open", parent.path, err)
 	}
 	defer unix.Close(fd)
-	if err := requireRegular(fd, parent.path); err != nil {
-		return err
-	}
 	if err := unix.Fchmod(fd, 0o400); err != nil {
-		return wrap("fchmod", parent.path, err)
+		return wrap("fchmod", resolved, err)
 	}
 	return nil
 }
 
-// RemoveRegularFileIfExists removes one regular file without following links.
+func CopyRegularFile(dst io.Writer, root, path string, limit int64) (int64, error) {
+	fd, resolved, err := openPosixRegular(root, path, "read", unix.O_RDONLY|unix.O_NONBLOCK, false)
+	if err != nil {
+		return 0, err
+	}
+	f := os.NewFile(uintptr(fd), resolved)
+	defer f.Close()
+	return copyFileBytes(dst, f, limit)
+}
+
+func createRegularFile(root, path string, mode uint32, private bool) (*os.File, error) {
+	parent, err := openPosixParent(root, path)
+	if err != nil {
+		return nil, err
+	}
+	defer parent.close()
+	fd, err := openat(parent.parentFD, parent.name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, mode)
+	if err == unix.EEXIST {
+		return nil, existError("create", parent.path, "protected file already exists")
+	}
+	if err != nil {
+		return nil, mapOpenErr("create", parent.path, err)
+	}
+	if private {
+		if err := unix.Fchmod(fd, mode); err != nil {
+			unix.Close(fd)
+			_ = unix.Unlinkat(parent.parentFD, parent.name, 0)
+			return nil, wrap("fchmod", parent.path, err)
+		}
+	}
+	return os.NewFile(uintptr(fd), parent.path), nil
+}
+
+func CreatePrivateRegularFile(root, path string) (*os.File, error) {
+	return createRegularFile(root, path, uint32(privateFileMode), true)
+}
+
+func CreateInheritedRegularFile(root, path string) (*os.File, error) {
+	return createRegularFile(root, path, 0o666, false)
+}
+
 func RemoveRegularFileIfExists(root, path string) (bool, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
 		return false, err
 	}
 	defer parent.close()
-	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY, 0)
+	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err == unix.ENOENT {
 		return false, nil
 	}
@@ -338,14 +358,70 @@ func RemoveRegularFileIfExists(root, path string) (bool, error) {
 	return true, nil
 }
 
-// OpenAppendFile pins a regular file descriptor for reading and appending, leaving the existing mode untouched.
+func RemoveNonDirectoryIfExists(root, path string) (bool, error) {
+	parent, err := openPosixParent(root, path)
+	if err != nil {
+		return false, err
+	}
+	defer parent.close()
+	var st unix.Stat_t
+	err = unix.Fstatat(parent.parentFD, parent.name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err == unix.ENOENT {
+		return false, nil
+	}
+	if err != nil {
+		return false, mapOpenErr("lstat", parent.path, err)
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+		return false, failClosed("remove", parent.path, "refusing to remove a directory")
+	}
+	if err := unix.Unlinkat(parent.parentFD, parent.name, 0); err != nil {
+		if err == unix.ENOENT {
+			return false, nil
+		}
+		return false, mapOpenErr("remove", parent.path, err)
+	}
+	return true, nil
+}
+
+func SyncFile(root, path string) error {
+	parent, err := openPosixParent(root, path)
+	if err != nil {
+		return err
+	}
+	defer parent.close()
+	fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY, 0)
+	if err != nil {
+		return mapOpenErr("open", path, err)
+	}
+	defer unix.Close(fd)
+	if err := requireRegular(fd, path); err != nil {
+		return err
+	}
+	if err := unix.Fsync(fd); err != nil {
+		return wrap("fsync", path, err)
+	}
+	if err := unix.Fsync(parent.parentFD); err != nil {
+		return wrap("fsync", filepath.Dir(path), err)
+	}
+	return nil
+}
+
 func OpenAppendFile(root, path string) (*AppendFile, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
 		return nil, err
 	}
 	defer parent.close()
-	fd, err := openat(parent.parentFD, parent.name, unix.O_RDWR|unix.O_CREAT|unix.O_APPEND, 0o666)
+	var fd int
+	for attempt := 0; ; attempt++ {
+		fd, err = appendOpenat(parent.parentFD, parent.name, unix.O_RDWR|unix.O_CREAT|unix.O_APPEND, 0o666)
+		wait, retry := nextRenameWait(appendCreateBackoff, attempt, err == unix.ENOENT)
+		if !retry {
+			break
+		}
+		time.Sleep(wait)
+	}
 	if err != nil {
 		return nil, mapOpenErr("append", parent.path, err)
 	}
@@ -356,36 +432,48 @@ func OpenAppendFile(root, path string) (*AppendFile, error) {
 	return &AppendFile{File: os.NewFile(uintptr(fd), parent.path)}, nil
 }
 
-// WriteTextAtomic atomically writes UTF-8 text relative to a pinned parent directory.
-// With replace=false it claims the new entry exclusively (Renameat2 on Linux, RenameatxNp on Darwin, Linkat elsewhere) and fails when it already exists.
-func WriteTextAtomic(root, path, text string, replace bool) error {
-	return writeBytesAtomic(root, path, []byte(text), replace, uint32(privateFileMode), false)
+func IsBusyFile(err error) bool { return false }
+
+func IsSharingViolation(err error) bool { return false }
+
+func IsReparsePoint(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeSymlink != 0
 }
 
-// WriteTextAtomicInherited keeps the existing file mode and creates new files as 0666 masked by the process umask.
-func WriteTextAtomicInherited(root, path, text string, replace bool) error {
-	return writeBytesAtomic(root, path, []byte(text), replace, 0o666, false)
-}
+var beforePublish func(parentFD int, tempName string)
 
-// WriteBytesAtomicInherited writes arbitrary bytes with inherited (umask-masked) permissions.
-func WriteBytesAtomicInherited(root, path string, data []byte, replace bool) error {
-	return writeBytesAtomic(root, path, data, replace, 0o666, false)
-}
+type modeRule int
 
-// WriteExecutableAtomicInherited writes a replacement executable. New files are created 0755
-// (umask applied). Existing files keep their mode with execute bits added.
-func WriteExecutableAtomicInherited(root, path string, data []byte, replace bool) error {
-	return writeBytesAtomic(root, path, data, replace, 0o755, true)
-}
+const (
+	keepMode modeRule = iota
+	keepModeExecutable
+	forceCreateMode
+)
 
-func writeBytesAtomic(root, path string, data []byte, replace bool, createMode uint32, executable bool) error {
+func writeBytesAtomic(root, path string, data []byte, replace bool, style writeStyle) error {
+	var createMode uint32
+	var rule modeRule
+	switch style {
+	case writePrivate:
+		createMode, rule = uint32(privateFileMode), keepMode
+	case writePrivateStrict:
+		createMode, rule = uint32(privateFileMode), forceCreateMode
+	case writeInherited:
+		createMode, rule = 0o666, keepMode
+	case writeExecutableInherited:
+		createMode, rule = 0o755, keepModeExecutable
+	}
 	parent, err := openPosixParent(root, path)
 	if err != nil {
 		return err
 	}
 	defer parent.close()
 	var mode *uint32
-	existing, err := openat(parent.parentFD, parent.name, unix.O_RDONLY, 0)
+	existing, err := openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil && err != unix.ENOENT {
 		return mapOpenErr("write", parent.path, err)
 	}
@@ -400,7 +488,7 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, createMode u
 			return wrap("fstat", parent.path, err)
 		}
 		m := uint32(st.Mode & 0o777)
-		if executable {
+		if rule == keepModeExecutable {
 			m |= 0o111
 		}
 		mode = &m
@@ -408,6 +496,9 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, createMode u
 		if !replace {
 			return existError("write", parent.path, "protected file already exists")
 		}
+	}
+	if rule == forceCreateMode {
+		mode = &createMode
 	}
 	tempName := tempSiblingName(parent.name)
 	tempFD, err := openat(parent.parentFD, tempName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, createMode)
@@ -436,6 +527,9 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, createMode u
 		return wrap("close", parent.path, err)
 	}
 	tempFD = -1
+	if beforePublish != nil {
+		beforePublish(parent.parentFD, tempName)
+	}
 	if replace {
 		if err := unix.Renameat(parent.parentFD, tempName, parent.parentFD, parent.name); err != nil {
 			return mapOpenErr("rename", parent.path, err)
@@ -448,8 +542,4 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, createMode u
 	}
 	moved = true
 	return nil
-}
-
-func tempSiblingName(name string) string {
-	return "." + name + "." + itoa(os.Getpid()) + "." + itoa64(unixNano()) + ".tmp"
 }

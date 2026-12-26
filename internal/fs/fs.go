@@ -1,17 +1,20 @@
-// Package fs is Kander's cross-platform safe file boundary.
-//
-// On POSIX it opens component by component with openat and O_NOFOLLOW, creates private files 0600 and private directories 0700,
-// takes blocking exclusive locks with flock, and replaces atomically with rename/os.replace-equivalent semantics.
-// On Windows it rejects every reparse point component by component from the volume/UNC anchor and performs reads, writes,
-// atomic replacement and locking through validated handles; a private object gets a protected DACL owned solely by the current user
-// at creation time, never published with inherited ACLs and tightened afterwards. Any failure of a safe backend is reported explicitly,
-// never silently downgraded to the ordinary path API.
 package fs
 
 import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 const (
@@ -22,30 +25,30 @@ const (
 	tempCleanupMaxEntries             = 4096
 	tempCleanupMaxPasses              = 16
 	tempNameAttempts                  = 128
+
+	readScratchSize = 32 * 1024
+
+	readPreSizeLimit = 8 * 1024 * 1024
 )
 
-// ErrUnsafe means the path escaped its boundary, contains a reparse point or symlink, or the final object type violates the contract.
 var ErrUnsafe = errors.New("unsafe path")
 
-// ErrTempCleanup means a private temporary directory could not be fully cleaned up through its pinned handle.
 var ErrTempCleanup = errors.New("private temporary directory cleanup failed")
 
-// Kind is the type of a direct member as enumerated without following links.
 type Kind string
 
 const (
 	KindFile      Kind = "file"
 	KindDirectory Kind = "directory"
 	KindOther     Kind = "other"
+	KindLink      Kind = "link"
 )
 
-// DirEntry is a direct member returned by ListDirectory. Callers must still open the leaf object through this package's primitives.
 type DirEntry struct {
 	Name string
 	Kind Kind
 }
 
-// Identity is the stable identity of a pinned object. POSIX uses Dev/Ino; Windows uses Volume and FileIndex.
 type Identity struct {
 	Dev       uint64
 	Ino       uint64
@@ -84,7 +87,6 @@ func wrap(op, path string, err error) error {
 		if _, ok := err.(*pathError); ok {
 			return err
 		}
-		return &pathError{Op: op, Path: path, Err: err}
 	}
 	return &pathError{Op: op, Path: path, Err: err}
 }
@@ -97,25 +99,68 @@ func notExistError(op, path, msg string) error {
 	return &pathError{Op: op, Path: path, Err: fmt.Errorf("%s: %w", msg, os.ErrNotExist)}
 }
 
-func isNotExist(err error) bool {
-	return errors.Is(err, os.ErrNotExist)
-}
+func isNotExist(err error) bool { return errors.Is(err, os.ErrNotExist) }
+func isExist(err error) bool    { return errors.Is(err, os.ErrExist) }
 
-func isExist(err error) bool {
-	return errors.Is(err, os.ErrExist)
-}
-
-// ExclusiveLock is a cross-process blocking exclusive lock. Unlock must be paired with it.
 type ExclusiveLock struct {
 	file *os.File
 }
 
-// AppendFile is an append stream on a pinned leaf handle. Close syncs before closing.
+func LockSharedContext(ctx context.Context, file *os.File) (*ExclusiveLock, error) {
+	return lockContext(ctx, file, true)
+}
+
+func LockExclusiveContext(ctx context.Context, file *os.File) (*ExclusiveLock, error) {
+	return lockContext(ctx, file, false)
+}
+
+func TryLockExclusive(file *os.File) (*ExclusiveLock, bool, error) { return tryLockOnce(file, false) }
+
+func TryLockShared(file *os.File) (*ExclusiveLock, bool, error) { return tryLockOnce(file, true) }
+
+func tryLockOnce(file *os.File, shared bool) (*ExclusiveLock, bool, error) {
+	if file == nil {
+		return nil, false, wrap("lock", "", os.ErrInvalid)
+	}
+	locked, err := tryContextLock(file, shared)
+	if err != nil {
+		return nil, false, wrap("lock", file.Name(), err)
+	}
+	if !locked {
+		return nil, false, nil
+	}
+	return &ExclusiveLock{file: file}, true, nil
+}
+
+func lockContext(ctx context.Context, file *os.File, shared bool) (*ExclusiveLock, error) {
+	if file == nil {
+		return nil, wrap("lock", "", os.ErrInvalid)
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		locked, err := tryContextLock(file, shared)
+		if err != nil {
+			return nil, wrap("lock", file.Name(), err)
+		}
+		if locked {
+			return &ExclusiveLock{file: file}, nil
+		}
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 type AppendFile struct {
 	*os.File
 }
 
-// Close syncs before closing, matching the fsync-on-exit behavior of onevoke.
 func (f *AppendFile) Close() error {
 	if f == nil || f.File == nil {
 		return nil
@@ -129,14 +174,45 @@ func (f *AppendFile) Close() error {
 	return closeErr
 }
 
-// TempDir is a private temporary directory with a pinned identity. Close cleans it up through the same root handle.
-// POSIX unlinks a symlink member as a non-directory (removing the link only); Windows fails the close on any reparse point.
+func AppendUniqueLine(root, path, line string) error {
+	file, err := OpenAppendFile(root, path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	lock, err := LockExclusive(file.File)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	if _, err := file.Seek(0, 0); err != nil {
+		return wrap("seek", path, err)
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return wrap("read", path, err)
+	}
+	normalized := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	for existing := range bytes.SplitSeq(normalized, []byte("\n")) {
+		if string(existing) == line {
+			return nil
+		}
+	}
+	addition := line + "\n"
+	if len(data) > 0 && !bytes.HasSuffix(data, []byte("\n")) {
+		addition = "\n" + addition
+	}
+	if _, err := file.Write([]byte(addition)); err != nil {
+		return wrap("write", path, err)
+	}
+	return nil
+}
+
 type TempDir struct {
 	Path string
 	impl tempDirImpl
 }
 
-// Close cleans up and removes the temporary directory.
 func (d *TempDir) Close() error {
 	if d == nil || d.impl == nil {
 		return nil
@@ -146,11 +222,6 @@ func (d *TempDir) Close() error {
 	return err
 }
 
-// GrantLocalGroupRead adds a read-only access entry for each named local group to the directory and to every
-// entry currently inside it; directories also pass the entry on to objects created in them later. Only Windows
-// changes anything: a name must resolve to a local group of this machine's account domain, builtin and
-// well-known groups are rejected, and a name that does not resolve is skipped. The current user's full control
-// and the protected DACL stay unchanged. Other platforms return nil.
 func (d *TempDir) GrantLocalGroupRead(groups []string) error {
 	if d == nil || d.impl == nil || len(groups) == 0 {
 		return nil
@@ -163,13 +234,197 @@ type tempDirImpl interface {
 	grantLocalGroupRead(groups []string) error
 }
 
+type DirectoryWriter struct {
+	path string
+	impl directoryWriterImpl
+}
+
+func (w *DirectoryWriter) Path() string { return w.path }
+
+func (w *DirectoryWriter) Close() error {
+	if w == nil || w.impl == nil {
+		return nil
+	}
+	err := w.impl.close()
+	w.impl = nil
+	return err
+}
+
 type objectKind int
 
 const (
 	kindAny objectKind = iota
 	kindFile
 	kindDirectory
-	// kindAnyWithReparse accepts a reparse-point leaf opened without following it.
-	// Only removal uses it; every other open keeps rejecting reparse points.
 	kindAnyWithReparse
 )
+
+type writeStyle int
+
+const (
+	writePrivate writeStyle = iota
+	writePrivateStrict
+	writeInherited
+	writeExecutableInherited
+)
+
+func ReadRegularFileIfExists(root, path string) ([]byte, bool, error) {
+	data, err := ReadRegularFile(root, path)
+	if isNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return data, true, nil
+}
+
+func DirectoryExists(root, path string) (bool, error) {
+	_, err := DirectoryIdentity(root, path)
+	if isNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func WriteTextAtomic(root, path, text string, replace bool) error {
+	return writeBytesAtomic(root, path, []byte(text), replace, writePrivate)
+}
+
+func WriteTextAtomicPrivate(root, path, text string, replace bool) error {
+	return writeBytesAtomic(root, path, []byte(text), replace, writePrivateStrict)
+}
+
+func WriteTextAtomicInherited(root, path, text string, replace bool) error {
+	return writeBytesAtomic(root, path, []byte(text), replace, writeInherited)
+}
+
+func WriteBytesAtomicInherited(root, path string, data []byte, replace bool) error {
+	return writeBytesAtomic(root, path, data, replace, writeInherited)
+}
+
+func WriteExecutableAtomicInherited(root, path string, data []byte, replace bool) error {
+	return writeBytesAtomic(root, path, data, replace, writeExecutableInherited)
+}
+
+func itoa(v int) string     { return strconv.Itoa(v) }
+func itoa64(v int64) string { return strconv.FormatInt(v, 10) }
+
+var unixNano = func() int64 { return time.Now().UnixNano() }
+
+var lastTempStamp atomic.Int64
+
+func nextTempStamp() int64 {
+	for {
+		last := lastTempStamp.Load()
+		stamp := unixNano()
+		if stamp <= last {
+			stamp = last + 1
+		}
+		if lastTempStamp.CompareAndSwap(last, stamp) {
+			return stamp
+		}
+	}
+}
+
+func tempSiblingName(name string) string {
+	return "." + name + "." + itoa(os.Getpid()) + "." + itoa64(nextTempStamp()) + ".tmp"
+}
+
+func randomHex(n int) string {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return itoa64(unixNano())
+	}
+	return hex.EncodeToString(buf)
+}
+
+var readScratchPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, readScratchSize)
+		return &buf
+	},
+}
+
+func acquireReadScratch() *[]byte { return readScratchPool.Get().(*[]byte) }
+
+func releaseReadScratch(buf *[]byte) {
+	if buf == nil {
+		return
+	}
+	if *buf = (*buf)[:cap(*buf)]; cap(*buf) == readScratchSize {
+		readScratchPool.Put(buf)
+	}
+}
+
+func destForSize(size int64) []byte {
+	if size <= 0 {
+		return nil
+	}
+	n := min(size, readPreSizeLimit)
+	if int64(int(n)) != n {
+		return nil
+	}
+	return make([]byte, 0, int(n))
+}
+
+func copyFileBytes(dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	scratch := acquireReadScratch()
+	defer releaseReadScratch(scratch)
+	return io.CopyBuffer(dst, io.LimitReader(src, limit), *scratch)
+}
+
+var renameBackoff = []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond, 160 * time.Millisecond, 320 * time.Millisecond}
+
+func nextRenameWait(backoff []time.Duration, attempt int, busy bool) (time.Duration, bool) {
+	if !busy || attempt >= len(backoff) {
+		return 0, false
+	}
+	return backoff[attempt], true
+}
+
+var syncWorkers = min(8, runtime.GOMAXPROCS(0))
+
+func eachParallel(items []string, fn func(string) error) error {
+	work := make(chan string)
+	var (
+		wg    sync.WaitGroup
+		once  sync.Once
+		first error
+		stop  = make(chan struct{})
+	)
+	for range syncWorkers {
+		wg.Go(func() {
+			for item := range work {
+				if err := fn(item); err != nil {
+					once.Do(func() {
+						first = err
+						close(stop)
+					})
+				}
+			}
+		})
+	}
+feed:
+	for _, item := range items {
+		select {
+		case work <- item:
+		case <-stop:
+			break feed
+		}
+	}
+	close(work)
+	wg.Wait()
+	return first
+}
+
+func treePaths(dir string, rels []string) []string {
+	paths := make([]string, len(rels))
+	for i, rel := range rels {
+		paths[i] = filepath.Join(dir, filepath.FromSlash(rel))
+	}
+	return paths
+}

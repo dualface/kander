@@ -1,0 +1,15 @@
+{
+  "remote.local_binding_mismatch": "この checkout はプロジェクトに紐づいたローカルリポジトリではありません",
+  "remote.local_git_unverified": "要求されたローカルコミットまたは参照を Git で検証できません",
+  "remote.local_git_ref_conflict": "ローカル evidence 参照は別のコミットを指しています",
+  "remote.local_git_commit_unavailable": "ローカルリポジトリにコミットまたは evidence 参照がありません",
+  "remote.local_git_full_sha": "完全なコミット SHA が必要です",
+  "remote.local_start_branch_missing": "ローカルリポジトリに開始ブランチ {{.V0}} がありません",
+  "remote.local_integration_recovery_required": "統合結果は未確定です。続行前に非公開記録とローカルリポジトリの状態を確認してください",
+  "remote.local_integration_via_unavailable": "ローカルリポジトリに via コミットがありません",
+  "remote.local_target_checkout_blocked": "worktree {{.V0}} の統合対象を進められません。変更を保持し、報告された問題を解決してから同じ統合操作を再試行してください。自動 stash や変更の破棄は禁止です。",
+  "host.check_local": "ディレクトリ {{.V0}} はプロジェクトに紐づいたローカルリポジトリではありません",
+  "config.repository_binding": "リポジトリの紐づけ",
+  "launch.local_repository_prompt": "このプロジェクトはローカルリポジトリに紐づいています。origin が設定されていても Git ルールの local path を使ってください。push は不要です。Kander の evidence は refs/kander/evidence/ に保存され、編集は禁止です。",
+  "remote.local_integration_auto_merge_conflict": "対象ブランチとレビュー済みコミットが {{.V0}} パスで競合しています。先頭最大 10 件: {{.V1}}。ローカル対象を自分のブランチにマージし、競合を解消して再検証し、そのローカル via_commit で統合してください。"
+}

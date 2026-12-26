@@ -35,6 +35,7 @@
   "launchers": {
     "herdr": {
       "auto_priority": 200,
+      "origin_env": ["HERDR_ENV", "HERDR_WORKSPACE_ID", "HERDR_SOCKET_PATH"],
       "requires": {
         "platform": "any",
         "binary": true,

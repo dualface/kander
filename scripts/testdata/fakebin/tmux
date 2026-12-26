@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+session="$FAKE_STATE/tmux-session"
+case "$1" in
+has-session) [ -f "$session" ] ;;
+show-environment) grep '^KANDER_SIGN_SESSION_ORIGIN=' "$session" ;;
+new-session) : >"$session" ;;
+set-environment) printf '%s=%s\n' "$4" "$5" >"$session" ;;
+new-window)
+	while [ "$1" != -- ]; do shift; done
+	shift
+	"$@" || true
+	;;
+kill-window) ;;
+*) exit 1 ;;
+esac

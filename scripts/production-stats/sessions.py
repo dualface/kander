@@ -4,8 +4,10 @@
 Usage:
     python3 -I sessions.py --board board.json --out models.json [--exclude-session ID]...
 
-Cards carry no executor model. This script finds the executing session in
-three ways, in order:
+A v2 card may record its executor model in its `MODELS` header line
+(`<agent> <model> <effort>`, with ` -> ` before each later change); the last
+entry wins when its model is known. Otherwise this script finds the
+executing session, in order:
 
 1. the card's `SESSION` field (`<agent> <session-id>`);
 2. for Codex cards without a session ID, the rollout whose first user
@@ -199,6 +201,10 @@ class Resolver:
 
     def resolve(self, card, task_id):
         owner, agent, sid = card["owner"], card["session_agent"], card["session_id"]
+        recorded = by_models(card.get("models") or "")
+        if recorded:
+            recorded_agent, model, effort = recorded
+            return {"agent": recorded_agent or owner, "model": model, "effort": effort, "source": "models"}
         attempts = [("session", lambda: self.by_session(agent, sid) if sid else None)]
         if owner == "codex" and task_id in self.codex_tasks:
             attempts.append(("session", lambda: codex_models(read_text(self.codex_tasks[task_id]).splitlines())))
@@ -212,6 +218,15 @@ class Resolver:
                 model, effort = found if isinstance(found, tuple) else (found, "")
                 return {"agent": owner, "model": model, "effort": effort, "source": source}
         return {"agent": owner, "model": "", "effort": "", "source": ""}
+
+
+def by_models(value):
+    """Return (agent, model, effort) of the last MODELS entry, or None when its model is unknown."""
+    last = value.split("->")[-1].split()
+    if len(last) < 2 or last[1] == "-":
+        return None
+    effort = last[2] if len(last) > 2 and last[2] != "-" else ""
+    return last[0].lower(), last[1], effort
 
 
 def main():

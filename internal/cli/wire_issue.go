@@ -1,8 +1,11 @@
 package cli
 
 import (
-	"github.com/dualface/kander/internal/issue"
-	"github.com/dualface/kander/internal/issue/ghcli"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/issue/ghcli"
+	"github.com/dualface/kander/v2/internal/worker"
 )
 
 // IssueProvider builds the GitHub CLI provider. The TUI reuses this factory so
@@ -12,5 +15,6 @@ func IssueProvider() issue.IssueProvider {
 }
 
 func init() {
-	Commands["issue"] = issue.Command(IssueProvider)
+	Register(func() *cobra.Command { return issue.NewCommand(IssueProvider) })
+	Register(worker.NewCommand)
 }

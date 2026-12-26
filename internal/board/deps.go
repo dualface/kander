@@ -1,10 +1,18 @@
 package board
 
 import (
-	"path/filepath"
+	"errors"
 	"sort"
 	"strings"
+	"sync"
 )
+
+type legacyGroupProblemError struct {
+	err error
+}
+
+func (e *legacyGroupProblemError) Error() string { return e.err.Error() }
+func (e *legacyGroupProblemError) Unwrap() error { return e.err }
 
 func taskGroupMembers(documents map[string]string) map[string][]string {
 	members := map[string][]string{}
@@ -20,7 +28,33 @@ func taskGroupMembers(documents map[string]string) map[string][]string {
 	return members
 }
 
-// TaskDependenciesOf resolves and classifies dependencies; a task-group reference expands to every current member card of that group.
+func dependencyMembership(board Board, documents map[string]string) func() Membership {
+	return sync.OnceValue(func() Membership {
+		membership := board.GroupMembership()
+		if len(membership.Groups) == 0 {
+			membership.Groups = taskGroupMembers(documents)
+		}
+		return membership
+	})
+}
+
+func expandLegacyGroupPrerequisites(loadMembership func() Membership, prerequisiteIDs []string) (map[string][]string, error) {
+	var prerequisiteGroups []string
+	for _, id := range prerequisiteIDs {
+		if taskGroupRe.MatchString(id) {
+			prerequisiteGroups = append(prerequisiteGroups, id)
+		}
+	}
+	if len(prerequisiteGroups) == 0 {
+		return nil, nil
+	}
+	membership := loadMembership()
+	if err := membership.ErrFor(prerequisiteGroups...); err != nil {
+		return nil, err
+	}
+	return membership.Groups, nil
+}
+
 func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (TaskDependencies, error) {
 	texts := documents
 	if texts == nil {
@@ -33,49 +67,48 @@ func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (
 			texts[taskID] = text
 		}
 	}
-	sourceGroup := taskGroupFrom(texts[entry.TaskID])
-	if sourceGroup == "" {
-		return TaskDependencies{}, nil
-	}
+	return taskDependencies(entry, board, texts, dependencyMembership(board, texts))
+}
+
+func taskDependencies(entry Entry, board Board, texts map[string]string, membership func() Membership) (TaskDependencies, error) {
 	prerequisiteIDs, err := prerequisiteIDsFrom(texts[entry.TaskID], entry.TaskID)
 	if err != nil {
 		return TaskDependencies{}, err
 	}
-	groupMembers := taskGroupMembers(texts)
-	var prerequisiteGroups []string
-	for _, id := range prerequisiteIDs {
-		if taskGroupRe.MatchString(id) {
-			prerequisiteGroups = append(prerequisiteGroups, id)
+	if len(prerequisiteIDs) == 0 {
+		return TaskDependencies{}, nil
+	}
+	sourceGroup := taskGroupFrom(texts[entry.TaskID])
+	for _, prerequisiteID := range prerequisiteIDs {
+		if taskGroupRe.MatchString(prerequisiteID) {
+			continue
+		}
+		if _, ok := board.Entries[prerequisiteID]; !ok {
+			return TaskDependencies{}, kanbanError(
+				"board.task_references_a_missing_prerequisite_id", entry.TaskID, prerequisiteID,
+			)
 		}
 	}
-	if len(prerequisiteGroups) > 0 {
-		membership := board.GroupMembership()
-		if err := membership.ErrFor(prerequisiteGroups...); err != nil {
-			return TaskDependencies{}, err
-		}
-		groupMembers = membership.Groups
+	groupMembers, err := expandLegacyGroupPrerequisites(membership, prerequisiteIDs)
+	if err != nil {
+		return TaskDependencies{}, &legacyGroupProblemError{err: err}
 	}
 	var internalTasks, externalTasks, groups, expanded []string
 	for _, prerequisiteID := range prerequisiteIDs {
 		if taskGroupRe.MatchString(prerequisiteID) {
 			members := groupMembers[prerequisiteID]
 			if len(members) == 0 {
-				return TaskDependencies{}, kanbanError(
-					"board.task_references_a_missing_prerequisite_id", entry.TaskID, prerequisiteID,
-				)
+				return TaskDependencies{}, &legacyGroupProblemError{
+					err: kanbanError("board.task_references_a_missing_prerequisite_id", entry.TaskID, prerequisiteID),
+				}
 			}
 			groups = append(groups, prerequisiteID)
 			expanded = append(expanded, members...)
 			continue
 		}
-		prerequisite, ok := board.Entries[prerequisiteID]
-		if !ok {
-			return TaskDependencies{}, kanbanError(
-				"board.task_references_a_missing_prerequisite_id", entry.TaskID, prerequisiteID,
-			)
-		}
+		prerequisite := board.Entries[prerequisiteID]
 		prerequisiteGroup := taskGroupFrom(texts[prerequisite.TaskID])
-		if prerequisiteGroup == sourceGroup {
+		if sourceGroup != "" && prerequisiteGroup == sourceGroup {
 			internalTasks = append(internalTasks, prerequisiteID)
 		} else {
 			externalTasks = append(externalTasks, prerequisiteID)
@@ -91,36 +124,90 @@ func TaskDependenciesOf(entry Entry, board Board, documents map[string]string) (
 	}, nil
 }
 
-func boardPathState(root, path string) string {
-	rel, err := filepath.Rel(root, path)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return ""
-	}
-	state := strings.Split(rel, string(filepath.Separator))[0]
-	if _, ok := stateSet[state]; ok {
-		return state
-	}
-	return ""
-}
-
-func problemInCheckScope(root string, problem Problem, includeAll bool) bool {
-	if includeAll {
-		return true
-	}
-	candidates := append([]string{problem.Path}, problem.RelatedPaths...)
-	for _, candidate := range candidates {
-		if _, deferred := deferredCheckStates[boardPathState(root, candidate)]; !deferred {
-			return true
+func ValidateTaskDependencyGraph(board Board, taskID string, documents map[string]string) (TaskDependencies, error) {
+	texts := documents
+	if texts == nil {
+		texts = map[string]string{}
+		for id := range board.Entries {
+			text, err := board.Document(id)
+			if err != nil {
+				return TaskDependencies{}, err
+			}
+			texts[id] = text
 		}
 	}
-	return false
+	return validateTaskDependencyGraphWith(board, taskID, cachedRawDependencies(board, texts))
 }
 
-var contractCheckStates = map[string]struct{}{"todo": {}, "working": {}, "review": {}}
+func cachedRawDependencies(board Board, texts map[string]string) dependencyLookup {
+	type result struct {
+		deps TaskDependencies
+		err  error
+	}
+	cache := make(map[string]result)
+	membership := dependencyMembership(board, texts)
+	return func(id string) (TaskDependencies, error) {
+		if r, ok := cache[id]; ok {
+			return r.deps, r.err
+		}
+		deps, err := taskDependencies(board.Entries[id], board, texts, membership)
+		cache[id] = result{deps, err}
+		return deps, err
+	}
+}
 
-// contractProblems checks contract completeness for cards already committed to (todo/working/review):
-// missing required sections or leftover placeholder markers, and acceptance criteria without a decidable item.
-// Backlog cards are still being drafted and done/archived cards are closed, so neither is checked.
+func validateTaskDependencyGraphWith(board Board, taskID string, resolve dependencyLookup) (TaskDependencies, error) {
+	if _, ok := board.Entries[taskID]; !ok {
+		return TaskDependencies{}, kanbanError("board.task_does_not_exist", taskID)
+	}
+	rootDeps, err := resolve(taskID)
+	if err != nil {
+		return TaskDependencies{}, err
+	}
+	if len(rootDeps.ExpandedTaskIDs) == 0 {
+		return rootDeps, nil
+	}
+	var visiting []string
+	visited := map[string]struct{}{}
+	var visit func(string) error
+	visit = func(currentID string) error {
+		if _, ok := visited[currentID]; ok {
+			return nil
+		}
+		for i, seen := range visiting {
+			if seen == currentID {
+				cycle := append(append([]string{}, visiting[i:]...), currentID)
+				return kanbanError("board.dependency_cycle", strings.Join(cycle, " -> "))
+			}
+		}
+		visiting = append(visiting, currentID)
+		var deps TaskDependencies
+		if currentID == taskID {
+			deps = rootDeps
+		} else {
+			var err error
+			deps, err = resolve(currentID)
+			if err != nil {
+				return err
+			}
+		}
+		for _, nextID := range deps.ExpandedTaskIDs {
+			if err := visit(nextID); err != nil {
+				return err
+			}
+		}
+		visiting = visiting[:len(visiting)-1]
+		visited[currentID] = struct{}{}
+		return nil
+	}
+	if err := visit(taskID); err != nil {
+		return TaskDependencies{}, err
+	}
+	return rootDeps, nil
+}
+
+var contractCheckStates = map[string]struct{}{"todo": {}, "working": {}, "handed_off": {}, "review": {}}
+
 func contractProblems(board Board) []Problem {
 	ids := make([]string, 0, len(board.Entries))
 	for taskID := range board.Entries {
@@ -135,7 +222,7 @@ func contractProblems(board Board) []Problem {
 		}
 		text, err := board.Document(entry.TaskID)
 		if err != nil {
-			// An unreadable document is reported by the structural scan or the dependency check, so it is not repeated here.
+
 			continue
 		}
 		var defects []string
@@ -158,40 +245,30 @@ func contractProblems(board Board) []Problem {
 	return problems
 }
 
+type dependencyLookup func(string) (TaskDependencies, error)
+
+func boardDependencies(board Board) dependencyLookup {
+	type result struct {
+		deps TaskDependencies
+		err  error
+	}
+	cache := make(map[string]result)
+	membership := dependencyMembership(board, board.documents)
+	return func(id string) (TaskDependencies, error) {
+		if r, ok := cache[id]; ok {
+			return r.deps, r.err
+		}
+		if _, err := board.Document(id); err != nil {
+			return TaskDependencies{}, err
+		}
+		deps, err := taskDependencies(board.Entries[id], board, board.documents, membership)
+		cache[id] = result{deps, err}
+		return deps, err
+	}
+}
+
 func dependencyProblems(board Board, selected map[string]struct{}, skipStates map[string]struct{}) []Problem {
-	documents := map[string]string{}
-	documentErrors := map[string]error{}
-	for taskID := range board.Entries {
-		text, err := board.Document(taskID)
-		if err != nil {
-			documentErrors[taskID] = err
-			continue
-		}
-		documents[taskID] = text
-	}
-	resolved := map[string]TaskDependencies{}
-	resolutionErrors := map[string]error{}
-
-	resolve := func(taskID string) (TaskDependencies, bool) {
-		if value, ok := resolved[taskID]; ok {
-			return value, true
-		}
-		if _, ok := resolutionErrors[taskID]; ok {
-			return TaskDependencies{}, false
-		}
-		if err, ok := documentErrors[taskID]; ok {
-			resolutionErrors[taskID] = err
-			return TaskDependencies{}, false
-		}
-		value, err := TaskDependenciesOf(board.Entries[taskID], board, documents)
-		if err != nil {
-			resolutionErrors[taskID] = err
-			return TaskDependencies{}, false
-		}
-		resolved[taskID] = value
-		return value, true
-	}
-
+	resolve := boardDependencies(board)
 	var roots []string
 	if selected != nil {
 		for taskID := range selected {
@@ -249,22 +326,29 @@ func dependencyProblems(board Board, selected map[string]struct{}, skipStates ma
 				if _, seen := reportedCycles[key]; !seen {
 					reportedCycles[key] = struct{}{}
 					source := board.Entries[visiting[len(visiting)-1]]
+					related := make([]string, 0, len(cycle))
+					for _, member := range cycle[:len(cycle)-1] {
+						related = append(related, board.Entries[member].Path)
+					}
 					problems = append(problems, Problem{
-						Path:    source.Path,
-						Message: t("board.dependency_cycle", key),
+						Path:         source.Path,
+						Message:      t("board.dependency_cycle", key),
+						RelatedPaths: related,
 					})
 				}
 				return
 			}
 		}
 		visiting = append(visiting, taskID)
-		deps, ok := resolve(taskID)
-		if !ok {
+		deps, err := resolve(taskID)
+		if err != nil {
 			if _, seen := reportedErrors[taskID]; !seen {
 				reportedErrors[taskID] = struct{}{}
+				var lgErr *legacyGroupProblemError
 				problems = append(problems, Problem{
-					Path:    board.Entries[taskID].Path,
-					Message: resolutionErrors[taskID].Error(),
+					Path:        board.Entries[taskID].Path,
+					Message:     err.Error(),
+					legacyGroup: errors.As(err, &lgErr),
 				})
 			}
 		} else {
@@ -281,102 +365,6 @@ func dependencyProblems(board Board, selected map[string]struct{}, skipStates ma
 			visit(root)
 		}
 	}
+	problems = append(problems, handoffProblems(board, selected, skipStates, resolve)...)
 	return problems
-}
-
-// CheckBoard validates entries and the dependency graph, without liveness probing. It returns the exit code and the stdout summary line.
-func CheckBoard(root string, taskIDs []string, includeAll bool) (code int, stdout string, stderr []string, err error) {
-	skipStates := map[string]struct{}{}
-	if !includeAll {
-		skipStates = deferredCheckStates
-	}
-	var board Board
-	if len(taskIDs) > 0 {
-		board, err = ScanTargets(root, taskIDs)
-	} else {
-		board, err = Scan(root)
-	}
-	if err != nil {
-		return 1, "", nil, err
-	}
-	var allProblems []Problem
-	if len(taskIDs) > 0 {
-		allProblems = append(allProblems, board.Problems...)
-	} else {
-		for _, problem := range board.Problems {
-			if problemInCheckScope(root, problem, includeAll) {
-				allProblems = append(allProblems, problem)
-			}
-		}
-	}
-	for _, entry := range board.Entries {
-		if len(taskIDs) == 0 && !includeAll {
-			if _, skip := deferredCheckStates[entry.State]; skip {
-				continue
-			}
-		}
-		text, e := board.Document(entry.TaskID)
-		if e != nil {
-			// The dependency pass below aggregates this document error once.
-			continue
-		}
-		if _, e = taskSize(entry, text); e != nil {
-			allProblems = append(allProblems, Problem{Path: entry.Path, Message: e.Error()})
-		} else if entry.IsDirectory() && len(fieldLines(text, FieldSize)) == 0 {
-			allProblems = append(allProblems, Problem{Path: entry.Path, Message: t("board.size_missing", entry.TaskID)})
-		}
-	}
-	reviewTasks := []string{}
-	for id, entry := range board.Entries {
-		if len(taskIDs) == 0 && !includeAll {
-			if _, skip := deferredCheckStates[entry.State]; skip {
-				continue
-			}
-		}
-		if _, e := board.Document(id); e == nil {
-			reviewTasks = append(reviewTasks, id)
-		}
-	}
-	reviewProblems, reviewErr := CheckReviewEvidence(root, reviewTasks)
-	if reviewErr != nil {
-		allProblems = append(allProblems, Problem{Path: root, Message: reviewErr.Error()})
-	}
-	allProblems = append(allProblems, reviewProblems...)
-	allProblems = append(allProblems, CheckReviewGate(root, reviewTasks)...)
-	dependencyBoard := board
-	if len(taskIDs) > 0 {
-		dependencyBoard, err = Scan(root)
-		if err != nil {
-			return 1, "", nil, err
-		}
-	}
-	var selected map[string]struct{}
-	if len(taskIDs) > 0 {
-		selected = map[string]struct{}{}
-		for id := range board.Entries {
-			selected[id] = struct{}{}
-		}
-	}
-	allProblems = append(allProblems, dependencyProblems(dependencyBoard, selected, skipStates)...)
-	allProblems = append(allProblems, contractProblems(board)...)
-	allProblems = append(allProblems, integrationTargetProblems(board, dependencyBoard, len(taskIDs) > 0 || includeAll)...)
-	checked := 0
-	if len(taskIDs) > 0 || includeAll {
-		checked = len(board.Entries)
-	} else {
-		for _, entry := range board.Entries {
-			if _, skip := deferredCheckStates[entry.State]; !skip {
-				checked++
-			}
-		}
-	}
-	for _, problem := range allProblems {
-		stderr = append(stderr, t("board.invalid", problem.Message))
-	}
-	if len(allProblems) > 0 {
-		return 1, t(
-			"board.checked_valid_invalid", itoa(checked), itoa(len(allProblems)),
-		) + "\n", stderr, nil
-	}
-	return 0, t("board.ok_tasks", itoa(checked)) + "\n", nil, nil
 }

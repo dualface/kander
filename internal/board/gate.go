@@ -12,5 +12,11 @@ func ValidateTodoContract(size, text string) error {
 // for an independent CARD_REVIEW record. The tool only checks that the record
 // line exists; the independence of the reviewer stays a human duty.
 func RequiresCardReview(size, text string) bool {
-	return size == "large" || taskGroupFrom(text) != ""
+	if taskGroupFrom(text) != "" {
+		return true
+	}
+	if a, err := AssessmentOf(size, text); err == nil && a.Present {
+		return a.Difficulty == "frontier" || a.Scale == "L" || a.Risk == "critical"
+	}
+	return size == "large"
 }

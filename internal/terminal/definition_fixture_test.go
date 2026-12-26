@@ -5,8 +5,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestMain(m *testing.M) {
@@ -100,14 +101,10 @@ const fixtureDefinition = `{
 func mutateFixture(t *testing.T, change func(root map[string]any)) []byte {
 	t.Helper()
 	var root map[string]any
-	if err := json.Unmarshal([]byte(fixtureDefinition), &root); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal([]byte(fixtureDefinition), &root))
 	change(root)
 	data, err := json.Marshal(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return data
 }
 
@@ -126,13 +123,9 @@ func firstStep(root map[string]any, op string) map[string]any {
 func fixtureBackend(t *testing.T, getenv func(string) string) *DeclarativeBackend {
 	t.Helper()
 	def, err := DecodeDefinition("faketerm.json", []byte(fixtureDefinition))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	backend, err := NewDeclarativeBackend(def, "faketerm", getenv)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return backend
 }
 

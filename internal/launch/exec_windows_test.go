@@ -6,17 +6,14 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/dualface/kander/v2/internal/testassert"
 	"golang.org/x/sys/windows"
 )
 
 func TestApplyConsoleAttr(t *testing.T) {
 	cmd := exec.Command("cmd")
 	applyConsoleAttr(cmd)
-	if cmd.SysProcAttr == nil {
-		t.Fatal("SysProcAttr is nil")
-	}
+	testassert.NotNil(t, cmd.SysProcAttr, "SysProcAttr is nil")
 	want := uint32(windows.CREATE_NEW_CONSOLE | windows.CREATE_NEW_PROCESS_GROUP)
-	if cmd.SysProcAttr.CreationFlags&want != want {
-		t.Fatalf("CreationFlags=%#x want bits %#x", cmd.SysProcAttr.CreationFlags, want)
-	}
+	testassert.Eq(t, cmd.SysProcAttr.CreationFlags&want, want, "CreationFlags")
 }

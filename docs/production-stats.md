@@ -1,14 +1,43 @@
 # Kander Production Stats
 
-[简体中文](production-stats-cn.md) | [日本語](production-stats-ja.md)
+**English** | [简体中文](production-stats-cn.md) | [日本語](production-stats-ja.md) | [한국어](production-stats-ko.md)
+
+## Kander v2 Server Snapshot
+
+On 2026-12-14 at 10:02 Singapore time (UTC+8), one Kander v2 server (`2.0.0-beta.17`) hosted **9 registered projects with 4,377 task cards**. **4,222 cards were completed (96.5%)**. Of those, 262 had a completion date in the past 7 calendar days and 1,387 in the past 30.
+
+| Project | Cards | Completed | Completion rate | Open | Archived | Trash | Completed in 7 days | Completed in 30 days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `quicktui` | 2,990 | 2,877 | 96.2% | 25 | 76 | 12 | 161 | 593 |
+| `kander` | 664 | 638 | 96.1% | 3 | 20 | 3 | 51 | 408 |
+| `zos-go` | 331 | 329 | 99.4% | 0 | 2 | 0 | 18 | 46 |
+| `golf` | 329 | 316 | 96.0% | 0 | 12 | 1 | 29 | 278 |
+| `kander-commercial` | 33 | 32 | 97.0% | 1 | 0 | 0 | 1 | 32 |
+| `golf-api` | 16 | 16 | 100.0% | 0 | 0 | 0 | 0 | 16 |
+| `golf-legacy-server` | 14 | 14 | 100.0% | 0 | 0 | 0 | 2 | 14 |
+| `quicktui-marketing` | 0 | 0 | — | 0 | 0 | 0 | 0 | 0 |
+| `quicktui-mono` | 0 | 0 | — | 0 | 0 | 0 | 0 | 0 |
+| **Total** | **4,377** | **4,222** | **96.5%** | **29** | **110** | **16** | **262** | **1,387** |
+
+- The 29 open cards span 12 in `backlog`, 3 in `todo`, 9 in `working`, and 5 in `review`. `quicktui` accounts for 25. Three `kander` cards are in review, and one `kander-commercial` card is in the backlog.
+- The 110 archived cards record 58 cancellations, 39 duplicates, and 13 decisions to leave an issue unfixed. Another 16 cards are in `trash`.
+- `quicktui` accounts for 68.1% of all completed cards and 161 of the 262 completions in the 7-day window.
+
+### Snapshot method
+
+- Read the local server's project registry and fetched an unfiltered task list for each project through `GET /api/v1/projects/{project}/tasks`. The task IDs in each state matched the card files in the corresponding server board (at the time of the `2.0.0-beta.17` snapshot, boards used per-project card files before migrating to `project.sqlite`). Project names are registry names. See [Listing projects and task cards](distributed-server.md#listing-projects-and-task-cards).
+- Completion rate divides cards with result `completed` by the full card count, including open, archived, and trashed cards. Every completed card in this snapshot was in `done`. For an empty board, the completion rate is undefined.
+- The date windows use `completed_at` from December 8 and November 15, respectively, through the December 14 morning snapshot in Singapore time. Six completed cards on `quicktui` lack a completion date. They contribute to the cumulative count and are excluded from both date windows.
+
+## Historical v1 Review and Model Study
 
 As of 2026-10-29. Read-only counts from `kanban/done/` in five projects that use Kander, plus the agents' own session logs for the executor model.
 
-## In One Line
+### In One Line
 
 One developer, 6 agents, 90 days, 5 projects, **2,477 task cards**. 1,727 of them have structured review records: each review is a separate review run, and in 89% of reviews the reviewer is a different agent from the executor. Older cards used a different review record format and are not in the review counts.
 
-## By Project
+### By Project
 
 | Project | What it is | Period | Cards done | Review batches | Batches with must-fix issues | Review runs | Must-fix issues |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -20,9 +49,9 @@ One developer, 6 agents, 90 days, 5 projects, **2,477 task cards**. 1,727 of the
 | **Total** | | **90 days** | **2,477** | **1,504** | **773 (51%)** | **2,865** | **2,182** |
 
 - About 28 cards per day. Across the 2,469 cards with start and finish times, the median card took 57 minutes.
-- About half of all review batches found must-fix issues. Each issue is verified first, then fixed, rejected (with evidence), or deferred; all of them must be handled before delivery. 78% of the final dispositions are fixes.
+- About half of all review batches found must-fix issues. Each finding is verified first, then fixed, rejected (with evidence), or deferred (defer applies only to non-blocking items); all of them must be handled before delivery. 78% of the final dispositions are fixes.
 
-## About the Projects
+### About the Projects
 
 Lines of code were counted on 2026-10-07 with `cloc` over git-tracked files: programming languages only, tests included, protobuf and other generated code excluded, JSON / Markdown / YAML and other data and docs excluded. They were not recounted for this edition. The creation date is the repository's first commit.
 
@@ -42,7 +71,7 @@ Lines of code were counted on 2026-10-07 with `cloc` over git-tracked files: pro
   Architecture: a Rust workspace (7 crates); one binary provides the daemon, CLI, TUI, and an optional HTTP API, for macOS / Linux / Windows.
   About 60k lines of Rust (unit tests live inside source files and are not counted separately).
 
-## By Agent
+### By Agent
 
 | Agent | Cards executed | Review runs |
 | --- | ---: | ---: |
@@ -55,7 +84,7 @@ Lines of code were counted on 2026-10-07 with `cloc` over git-tracked files: pro
 
 Every agent both writes code and reviews code written by others. OpenCode also executed 1 card, not listed above.
 
-## By Model: Executor Send-Backs
+### By Model: Executor Send-Backs
 
 A send-back is a review round that found at least one must-fix issue in the card's own delivery. The card goes back to its executor, which verifies and fixes it, and the next round reviews only the fix.
 
@@ -82,7 +111,7 @@ A send-back is a review round that found at least one must-fix issue in the card
 - On average a reviewed card needs 1.8 review rounds and is sent back 0.78 times. 57% of reviewed cards are sent back at least once.
 - Claude Code executes most large cards: 88% of its reviewed `claude-opus-5-5` cards are large. Read each row together with its share of large cards.
 
-## By Model: Reviewer Findings, Rejections, and Deferrals
+### By Model: Reviewer Findings, Rejections, and Deferrals
 
 | Role | Reviewer | Model | Review runs | Runs with must-fix issues | Must-fix issues per run | Dispositions | Rejected | Must-fix rejected | Deferred |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -114,7 +143,7 @@ A send-back is a review round that found at least one must-fix issue in the card
 - Rejections are rare and mostly hit non-blocking items: 6.2% of all dispositions, but only 3.8% of must-fix issues.
 - Only non-blocking items can be deferred, and the executor deferred 47% of them (515 of 1,098). A model that reports more non-blocking items shows a higher deferral rate. The Codex models report almost no non-blocking items, so their deferral rate is near zero.
 
-## Definitions
+### Definitions
 
 - **Cards done**: cards under `kanban/done/`, both directory cards and single-file cards; `archived/` and `trash/` are excluded.
 - **Project scope**: 8 other projects with 1 to 12 cards each (27 cards in total) are not counted.
@@ -131,8 +160,8 @@ A send-back is a review round that found at least one must-fix issue in the card
 - **Reviewer model**: the `model` field of the review run as configured, including aliases such as `opus`.
 - **Dispositions, rejected, deferred**: the latest disposition record of each finding, counted against the review run that reported it. "Rejected" and "Deferred" use all dispositions as the denominator; "Must-fix rejected" uses only blocking / high / medium findings. A rejection needs a factual basis or the user's quoted decision, and also covers findings superseded by a user decision, so the rejection rate is an upper bound for reviewer false positives.
 - **Smaller rows**: the model tables list executor models with at least 10 reviewed cards and reviewer models with at least 20 runs in a role. The "all" rows include every card and run.
-- **Reproducing**: every number except lines of code comes from the scripts in [`scripts/production-stats/`](../scripts/production-stats/README.md).
+- For the historical study, the [production stats scripts](../scripts/production-stats/README.md) generate the figures other than lines of code.
 - **Card counts measure throughput, not value or difficulty.** Task sizes differ by project; do not compare projects directly.
 - **The model tables are not a leaderboard.** Card size, project, role, and period differ between rows, and the model routing changed during the 90 days.
 
-For the earlier analysis, see [Kander in Production](KANDER_PRODUCTION_RETROSPECTIVE.md) (data through 2026-09-18).
+See [Kander in Production](KANDER_PRODUCTION_RETROSPECTIVE.md) for examples of review, integration, and recovery on QuickTUI.

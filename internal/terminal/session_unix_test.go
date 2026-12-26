@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/testassert"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,9 +27,7 @@ func TestMatchAgentSessionSpecialFiles(t *testing.T) {
 	}()
 	select {
 	case got := <-done:
-		if got != SessionUncertain {
-			t.Fatalf("verdict=%v", got)
-		}
+		testassert.Eq(t, got, SessionUncertain, "verdict=%v", got)
 	case <-time.After(5 * time.Second):
 		t.Fatal("FIFO open blocked past the bound")
 	}

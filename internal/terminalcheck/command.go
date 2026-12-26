@@ -4,54 +4,76 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/terminal"
-	_ "github.com/dualface/kander/internal/terminal/builtin"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/terminal"
+	_ "github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
-// Run implements terminal list/test. It never requires or creates a board.
-func Run(args []string) int { return run(args, os.Stdout, os.Stderr) }
+func NewCommand() *cobra.Command { return newCommand(os.Stdout, os.Stderr) }
 
-func run(args []string, out, diagnostics io.Writer) int {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(out, config.CommandUsage("terminal"))
-		return 0
+func newCommand(out, diagnostics io.Writer) *cobra.Command {
+	list := &cobra.Command{
+		Use:  "list",
+		Args: command.Args(0, 0),
+		RunE: func(*cobra.Command, []string) error {
+			if command.JSON() {
+				return command.Exit(listJSON())
+			}
+			return command.Exit(list(out))
+		},
 	}
-	if len(args) == 1 && args[0] == "list" {
-		return list(out)
+	var options Options
+	test := &cobra.Command{
+		Use:  "test <name>",
+		Args: command.Args(1, 1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			backend, err := selectBackend(args[0])
+			if err != nil {
+				return fail(diagnostics, err)
+			}
+			if command.JSON() {
+				return command.Exit(testJSON(args[0], backend, options))
+			}
+			if err = Check(backend, options, out); err != nil {
+				return fail(diagnostics, err)
+			}
+			return nil
+		},
 	}
-	if len(args) < 2 || args[0] != "test" || strings.HasPrefix(args[1], "-") {
-		fmt.Fprintln(diagnostics, config.CommandUsage("terminal"))
-		return 2
-	}
-	options := Options{}
-	for _, arg := range args[2:] {
-		switch arg {
-		case "--keep":
-			options.Keep = true
-		case "--skip-focus":
-			options.SkipFocus = true
-		default:
-			fmt.Fprintln(diagnostics, config.CommandUsage("terminal"))
-			return 2
-		}
-	}
-	backend, err := selectBackend(args[1])
-	if err == nil {
-		err = Check(backend, options, out)
-	}
-	if err != nil {
-		fmt.Fprintln(diagnostics, err)
-		return 1
-	}
-	return 0
+	test.Flags().BoolVar(&options.Keep, "keep", false, "")
+	test.Flags().BoolVar(&options.SkipFocus, "skip-focus", false, "")
+	return command.Group("terminal", list, test)
 }
 
-func list(out io.Writer) int {
+func fail(diagnostics io.Writer, err error) error {
+	if command.JSON() {
+		return command.Exit(command.Fail(err))
+	}
+	fmt.Fprintln(diagnostics, err)
+	return command.Exit(1)
+}
+
+type definitionEntry struct {
+	Status  string `json:"status"`
+	Source  string `json:"source"`
+	Name    string `json:"name"`
+	Path    string `json:"path,omitempty"`
+	Detail  string `json:"detail"`
+	Active  bool   `json:"active"`
+	Invalid bool   `json:"invalid"`
+}
+
+func buildDefinitionEntries() ([]definitionEntry, int) {
+	reports := terminal.DefinitionInventory()
+	entries := make([]definitionEntry, 0, len(reports))
 	code := 0
-	for _, report := range terminal.DefinitionInventory() {
+	for _, report := range reports {
 		status, detail := "pass", config.Text("terminal.definition_loaded", report.Path, strings.Join(report.Launchers, ", "))
 		if report.Err != nil {
 			status, detail = "fail", config.Text("terminal.definition_invalid", report.Err.Error())
@@ -59,32 +81,42 @@ func list(out io.Writer) int {
 		} else if !report.Active {
 			status, detail = "skip", config.Text("terminal.definition_overridden", report.Path, report.Name)
 		}
-		if _, err := fmt.Fprintln(out, config.Text("terminal.list_entry", status, report.Source, report.Name, detail)); err != nil {
+		entries = append(entries, definitionEntry{Status: status, Source: report.Source, Name: report.Name, Path: report.Path, Detail: detail, Active: report.Active, Invalid: report.Err != nil})
+	}
+	return entries, code
+}
+
+func list(out io.Writer) int {
+	entries, code := buildDefinitionEntries()
+	for _, e := range entries {
+		if _, err := fmt.Fprintln(out, config.Text("terminal.list_entry", e.Status, e.Source, e.Name, e.Detail)); err != nil {
 			return 1
 		}
 	}
 	return code
 }
 
+func listJSON() int {
+	entries, code := buildDefinitionEntries()
+	return command.ResultStatus(struct {
+		Definitions []definitionEntry `json:"definitions"`
+	}{entries}, code)
+}
+
 func selectBackend(name string) (terminal.Backend, error) {
 	reports := terminal.DefinitionInventory()
-	// Unlike runtime fallback, a conformance run requires a valid inventory.
-	// A malformed file may not expose its name or launchers, so guessing which
-	// fallback it could override would risk testing a different definition.
 	for _, report := range reports {
 		if report.Err != nil {
 			return nil, report.Err
 		}
 	}
 	for _, report := range reports {
-		if !report.Active || report.Err != nil {
+		if !report.Active {
 			continue
 		}
-		for _, launcher := range report.Launchers {
-			if launcher == name {
-				backend, _ := terminal.Lookup(launcher)
-				return backend, nil
-			}
+		if slices.Contains(report.Launchers, name) {
+			backend, _ := terminal.Lookup(name)
+			return backend, nil
 		}
 		if report.Name == name && len(report.Launchers) > 0 {
 			backend, _ := terminal.Lookup(report.Launchers[0])
@@ -92,4 +124,30 @@ func selectBackend(name string) (terminal.Backend, error) {
 		}
 	}
 	return nil, fmt.Errorf("%s", config.Text("terminal.test_unknown", name))
+}
+
+type testStep struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
+func testJSON(name string, backend terminal.Backend, options Options) int {
+	steps := []testStep{}
+	notes := []string{}
+	options.Step = func(step, status, detail string) { steps = append(steps, testStep{step, status, detail}) }
+	options.Note = func(line string) { notes = append(notes, line) }
+	err := Check(backend, options, io.Discard)
+	result := struct {
+		Launcher string     `json:"launcher"`
+		Passed   bool       `json:"passed"`
+		Error    string     `json:"error,omitempty"`
+		Steps    []testStep `json:"steps"`
+		Notes    []string   `json:"notes"`
+	}{Launcher: name, Passed: err == nil, Steps: steps, Notes: notes}
+	status := 0
+	if err != nil {
+		result.Error, status = err.Error(), 1
+	}
+	return command.ResultStatus(result, status)
 }

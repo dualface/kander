@@ -1,112 +1,146 @@
 package review
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/internal/version"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/statemachine/clientreviewruntime"
+	"github.com/dualface/kander/v2/internal/version"
 )
 
 type archiveOptions struct {
+	cumulative                                                bool
 	tasks                                                     []string
 	runID, batchID, previousID, requirementsFile, advanceFile string
+	decisions                                                 map[string]string
+	authorizeOnly                                             bool
+	cardContext                                               bool
+	advanceReason                                             string
 }
+
+type reviewAuthorizer interface {
+	Authorize(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) error
+}
+
 type archiveExecution struct {
-	root         string
-	run          board.ReviewRun
-	staging      string
-	report       []byte
-	taskSnapshot []byte
-	reason       string
-	// processEvidence is true once this process stored the evidence in staging.
+	store           reviewStore
+	root            string
+	run             board.ReviewRun
+	staging         string
+	report          []byte
+	taskSnapshot    []byte
+	reason          string
 	processEvidence bool
+	partner         *archiveExecution
 }
 
 func archiveError(detail string) error { return newGate(2, "review.archive_invalid", detail) }
 
-func parseArchiveOptions(args []string) (archiveOptions, []string, error) {
-	var options archiveOptions
-	var prefix []string
-	if len(args) > 0 && containsAgent(args[0]) {
-		prefix = append(prefix, args[0])
-		args = args[1:]
-	}
-	seen := map[string]bool{}
-	for len(args) > 0 && strings.HasPrefix(args[0], "--") {
-		flag := args[0]
-		if len(args) < 2 || args[1] == "" {
-			return options, nil, archiveError(flag)
-		}
-		value := args[1]
-		args = args[2:]
-		if flag != "--task" && seen[flag] {
-			return options, nil, archiveError("duplicate " + flag)
-		}
-		seen[flag] = true
-		switch flag {
-		case "--task":
-			id, err := board.NormalizeTaskID(value)
-			if err != nil {
-				return options, nil, err
-			}
-			duplicate := false
-			for _, old := range options.tasks {
-				if old == id {
-					duplicate = true
-				}
-			}
-			if !duplicate {
-				options.tasks = append(options.tasks, id)
-			}
-		case "--run-id":
-			options.runID = value
-		case "--batch-id":
-			options.batchID = value
-		case "--previous-run-id":
-			options.previousID = value
-		case "--requirements-file":
-			options.requirementsFile = value
-		case "--advance-file":
-			options.advanceFile = value
-		default:
-			return options, nil, archiveError(flag)
-		}
-	}
-	if len(options.tasks) == 0 && len(seen) > 0 {
-		return options, nil, archiveError("--task required")
-	}
-	if len(options.tasks) > 0 {
-		if options.batchID == "" {
-			return options, nil, archiveError("--batch-id required")
-		}
-		if options.runID == "" {
-			var err error
-			options.runID, err = board.NewReviewID()
-			if err != nil {
-				return options, nil, err
-			}
-		}
-		for _, id := range []string{options.runID, options.batchID} {
-			if !board.ValidReviewID(id) {
-				return options, nil, archiveError("run/batch ID")
-			}
-		}
-		if options.previousID != "" && !board.ValidReviewID(options.previousID) {
-			return options, nil, archiveError("previous run ID")
-		}
-	}
-	sort.Strings(options.tasks)
-	return options, append(prefix, args...), nil
+type archiveFlags struct {
+	task                                                      string
+	runID, batchID, previousID, requirementsFile, advanceFile string
+	decisions                                                 []string
+	cardContext                                               bool
+	advanceReason                                             string
 }
 
-func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []string, root string, findingsSchema int) (bool, error) {
+func (f *archiveFlags) register(c *cobra.Command) {
+	command.OnceNonEmpty(c.Flags(), &f.task, "task", "")
+	command.OnceNonEmpty(c.Flags(), &f.runID, "run-id", "")
+	command.OnceNonEmpty(c.Flags(), &f.batchID, "batch-id", "")
+	command.OnceNonEmpty(c.Flags(), &f.previousID, "previous-run-id", "")
+	command.OnceNonEmpty(c.Flags(), &f.requirementsFile, "requirements-file", "")
+	command.OnceNonEmpty(c.Flags(), &f.advanceFile, "advance-file", "")
+	command.OnceNonEmpty(c.Flags(), &f.advanceReason, "advance-reason", "")
+	c.Flags().BoolVar(&f.cardContext, "card-context", false, "")
+	c.Flags().StringArrayVar(&f.decisions, "requirement-decision", nil, "")
+}
+
+func requirementDecisions(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	decisions := map[string]string{}
+	for _, value := range values {
+		role, id, ok := strings.Cut(value, "=")
+		switch {
+		case !ok || id == "" || strings.TrimSpace(id) != id:
+			return nil, command.Usage("review.requirement_decision_format", command.Escape(value))
+		case role != "PMQA" && role != "Security":
+			return nil, command.Usage("review.requirement_decision_role", command.Escape(role))
+		case decisions[role] != "":
+			return nil, command.Usage("review.requirement_decision_repeated", role)
+		}
+		decisions[role] = id
+	}
+	return decisions, nil
+}
+
+func (f archiveFlags) options(c *cobra.Command) (archiveOptions, error) {
+	options := archiveOptions{runID: f.runID, batchID: f.batchID, previousID: f.previousID, requirementsFile: f.requirementsFile, advanceFile: f.advanceFile, cardContext: f.cardContext, advanceReason: strings.TrimSpace(f.advanceReason)}
+	if err := command.Exclusive(c, "advance-file", "advance-reason"); err != nil {
+		return options, err
+	}
+	decisions, err := requirementDecisions(f.decisions)
+	if err != nil {
+		return options, err
+	}
+	options.decisions = decisions
+	if decisions != nil && f.requirementsFile == "" {
+		return options, command.Usage("review.requirement_decision_needs_requirements")
+	}
+	if f.task == "" {
+		for _, name := range []string{"run-id", "batch-id", "previous-run-id", "requirements-file", "advance-file", "advance-reason", "card-context", "requirement-decision"} {
+			if c.Flags().Changed(name) {
+				return options, command.UsageText(archiveError("--task required").Error())
+			}
+		}
+		return options, nil
+	}
+	id, err := board.NormalizeTaskID(f.task)
+	if err != nil {
+		return options, command.UsageText(err.Error())
+	}
+	options.tasks = []string{id}
+	if options.batchID == "" {
+		return options, command.UsageText(archiveError("--batch-id required").Error())
+	}
+	if options.runID == "" {
+		var err error
+		if options.runID, err = board.NewReviewID(); err != nil {
+			return options, err
+		}
+	}
+	for _, id := range []string{options.runID, options.batchID} {
+		if !board.ValidReviewID(id) {
+			return options, command.UsageText(archiveError("run/batch ID").Error())
+		}
+	}
+	if options.previousID != "" && !board.ValidReviewID(options.previousID) {
+		return options, command.UsageText(archiveError("previous run ID").Error())
+	}
+	return options, nil
+}
+
+func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []string, root string, findingsSchema int, stores ...reviewStore) (bool, error) {
+	store := selectedReviewStore(root, stores)
+	if options.decisions != nil {
+		decider, ok := store.(interface{ setRequirementDecisions(map[string]string) })
+		if !ok {
+			return false, archiveError("--requirement-decision needs a project on a server")
+		}
+		decider.setRequirementDecisions(options.decisions)
+	}
 	requirements := map[string]string{}
 	if options.requirementsFile != "" {
 		if err := readArchiveJSON(options.requirementsFile, &requirements); err != nil {
@@ -114,14 +148,22 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 		}
 	}
 	var advance *board.ReviewAdvance
+	if options.advanceReason != "" {
+		var err error
+		if advance, err = deriveReviewAdvance(*ctx, store, options); err != nil {
+			return false, err
+		}
+		if err := validateReviewAdvance(*ctx, *advance, options.tasks); err != nil {
+			return false, err
+		}
+	}
 	if options.advanceFile != "" {
 		advance = &board.ReviewAdvance{}
 		if err := readArchiveJSON(options.advanceFile, advance); err != nil {
 			return false, err
 		}
-		// The range may hold a delivery of a member that left the batch since.
 		members := options.tasks
-		if b, err := board.ReadReviewBatch(root, options.batchID); err == nil {
+		if b, err := store.Batch(options.batchID); err == nil {
 			members = b.TaskIDs
 		}
 		if err := validateReviewAdvance(*ctx, *advance, members); err != nil {
@@ -129,53 +171,59 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 		}
 	}
 	task := []byte(arguments[4])
-	if ctx.taskSpec != "" {
+	if ctx.taskSpec != "" && !options.cumulative {
 		var err error
 		task, err = os.ReadFile(ctx.taskSpec)
 		if err != nil {
 			return false, err
 		}
-		// *_RESOLVED records are rewritten by launches and review runs; keeping them
-		// out of the snapshot keeps the batch's frozen task context stable.
-		task = []byte(board.WithoutResolvedRecords(board.NormalizeLegacyCard(string(task))))
+		var frozen string
+		if b, err := store.Batch(options.batchID); err == nil {
+			frozen = b.TaskContextHash
+		}
+		task = taskContextBytes(string(task), frozen)
 	}
 	reviewContext := []byte{}
 	if len(arguments) >= 6 {
 		reviewContext = []byte(arguments[5])
 	}
 	input := board.ReviewInput{FindingsSchema: findingsSchema, RunID: options.runID, BatchID: options.batchID, PreviousRunID: options.previousID, TaskIDs: options.tasks, Role: ctx.role, Reviewer: ctx.agent, Model: ctx.settings.model, Effort: ctx.settings.effort, CWD: ctx.root, Base: ctx.base, Commit: ctx.commit, ReviewedCommit: ctx.reviewed, ReportLanguage: ctx.reportLanguage, Resolved: ctx.resolved}
-	run, fresh, err := board.PrepareReviewRun(root, input, requirements, advance, map[string][]byte{"task-context.md": task, "review-context.md": reviewContext}, version.String())
+	originals := map[string][]byte{"task-context.md": task, "review-context.md": reviewContext}
+	if options.authorizeOnly {
+		if authorizer, ok := store.(reviewAuthorizer); ok {
+			return false, authorizer.Authorize(input, requirements, advance, originals, version.String())
+		}
+		return false, nil
+	}
+	run, fresh, err := store.Prepare(input, requirements, advance, originals, version.String())
 	if err != nil {
 		return false, err
 	}
-	staging, err := board.ReviewStaging(root, run.RunID)
+	if fresh && !archiveAllows(clientreviewruntime.PhasePrepared, clientreviewruntime.Launch{Fresh: fresh, Prepared: run.Phase == "prepared" && run.RunID == input.RunID}) {
+		return false, archiveError("review runtime transition refused")
+	}
+	staging, err := store.Staging(run.RunID)
 	if err != nil {
 		return false, err
 	}
 	ctx.reportLanguage = run.ReportLanguage
-	ctx.archive = &archiveExecution{root: root, run: run, staging: staging, taskSnapshot: task}
-	fmt.Fprintln(os.Stderr, config.Text("review.archive_identity", run.RunID, run.BatchID))
-	if fresh {
-		// The warning is advisory: the intent is already committed, so a read
-		// failure is reported and the run continues.
-		if unlinked, e := board.UnlinkedReviewRuns(root, run); e != nil {
-			fmt.Fprintln(os.Stderr, config.Text("review.unlinked_runs_unchecked", e))
-		} else if warning := board.UnlinkedReviewRunsWarning(run, unlinked); warning != "" {
-			fmt.Fprintln(os.Stderr, warning)
-		}
-	}
+	ctx.archive = &archiveExecution{store: store, root: root, run: run, staging: staging, taskSnapshot: task}
+	recordRun(run)
+	command.Notify("review_archive_identity", config.Text("review.archive_identity", run.RunID, run.BatchID))
 	return fresh, nil
 }
+
 func readArchiveJSON(path string, value any) error {
-	if !filepath.IsAbs(path) {
+	if !command.IsStdinPath(path) && !filepath.IsAbs(path) {
 		return archiveError("absolute JSON file path required")
 	}
-	data, err := os.ReadFile(path)
+	data, err := command.ReadInput(path, command.MaxJSONInputBytes)
 	if err != nil {
 		return err
 	}
 	return board.DecodeReviewJSON(data, value)
 }
+
 func validateReviewAdvance(ctx reviewContext, advance board.ReviewAdvance, tasks []string) error {
 	if advance.Target != ctx.commit || advance.PreviousTarget == "" || strings.TrimSpace(advance.Reason) == "" {
 		return archiveError("advance target/reason")
@@ -227,12 +275,33 @@ func validateReviewAdvance(ctx reviewContext, advance board.ReviewAdvance, tasks
 	}
 	return nil
 }
-func (a *archiveExecution) phase(phase, launch string) error {
-	a.run.Phase = phase
-	a.run.LaunchStatus = launch
-	return board.UpdateReviewRun(a.root, a.run)
+
+func (a *archiveExecution) executions() []*archiveExecution {
+	if a.partner != nil {
+		return []*archiveExecution{a, a.partner}
+	}
+	return []*archiveExecution{a}
 }
+
+func (a *archiveExecution) phase(phase, launch string) error {
+	for _, execution := range a.executions() {
+		execution.run.Phase = phase
+		execution.run.LaunchStatus = launch
+		if err := execution.backend().Update(execution.run); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *archiveExecution) finish(code int) int {
+	if a.partner != nil {
+		return a.finishCombined(code)
+	}
+	return a.finishRun(code)
+}
+
+func (a *archiveExecution) finishRun(code int) int {
 	a.run.ExitCode = code
 	switch {
 	case code == 0:
@@ -251,7 +320,7 @@ func (a *archiveExecution) finish(code int) int {
 		a.run.FailureReason += "; " + note
 		userError(note)
 	}
-	run, err := board.FinalizeReviewRun(a.root, a.run, a.report)
+	run, err := a.backend().Finalize(a.run, a.report)
 	if err != nil {
 		userError(config.Text("review.archive_publish_failed", a.run.RunID, err.Error()))
 		return 2
@@ -262,35 +331,37 @@ func (a *archiveExecution) finish(code int) int {
 	a.run = run
 	return a.publish()
 }
+
 func (a *archiveExecution) recover() int {
-	if a.run.Phase != "finalized" {
+	if archiveAllows(clientreviewruntime.PhasePrepared, clientreviewruntime.Recover{Finalized: a.run.Phase == "finalized"}) {
 		a.run.ExecutionStatus = "interrupted"
 		a.run.ExitCode = 2
 		a.run.FailureReason = config.Text("review.archive_interrupted")
-		// A gate killed after its first evidence write still left the record in staging.
 		if _, err := os.Lstat(filepath.Join(a.staging, board.ReviewProcessEvidence)); err == nil {
 			note := processEvidenceNote(a.run.RunID)
 			a.run.FailureReason += "; " + note
 			userError(note)
 		}
 		var err error
-		a.run, err = board.FinalizeReviewRun(a.root, a.run, nil)
+		a.run, err = a.backend().Finalize(a.run, nil)
 		if err != nil {
 			userError(err.Error())
 			return 2
 		}
 	}
-	// Replay exactly the saved semantic report, or the raw partial output when no
-	// semantic report exists. This path never launches a reviewer.
-	if data, err := board.ReadReviewOriginal(a.root, a.run.RunID, "report.md"); err == nil {
-		_, _ = os.Stdout.Write(data)
-	} else if data, err := board.ReadReviewOriginal(a.root, a.run.RunID, "output.raw"); err == nil {
-		_, _ = os.Stdout.Write(data)
+	if data, err := a.backend().Original(a.run.RunID, "report.md"); err == nil {
+		_, _ = reportStream().Write(data)
+	} else if data, err := a.backend().Original(a.run.RunID, "output.raw"); err == nil {
+		_, _ = reportStream().Write(data)
 	}
 	return a.publish()
 }
+
 func (a *archiveExecution) publish() int {
-	run, failures, err := board.PublishReviewRun(a.root, a.run.RunID)
+	run, failures, err := a.backend().Publish(a.run.RunID)
+	if err == nil {
+		recordRun(run)
+	}
 	if err != nil {
 		userError(config.Text("review.archive_publish_failed", a.run.RunID, err.Error()))
 		return 2
@@ -301,41 +372,72 @@ func (a *archiveExecution) publish() int {
 		if err := failures[id]; err != nil {
 			userError(config.Text("review.archive_card_failed", id, err.Error()))
 		} else {
-			fmt.Fprintln(os.Stderr, config.Text("review.archive_card_published", id, run.RunID, run.ExecutionStatus))
+			command.Notify("review_card_published", config.Text("review.archive_card_published", id, run.RunID, run.ExecutionStatus))
 		}
 	}
-	if len(failures) > 0 {
+	if !archiveAllows(clientreviewruntime.PhaseFinalized, clientreviewruntime.Settle{Finalized: run.Phase == "finalized", AllMembers: allReviewMembersPublished(run), NoFailures: len(failures) == 0}) {
+		if len(failures) == 0 {
+			userError(archiveError("incomplete publication").Error())
+		}
 		return 2
 	}
-	if err = board.ReviewPublicationComplete(a.root, run.RunID); err != nil {
+	markPublished(run.RunID)
+	if err = a.backend().Complete(run.RunID); err != nil {
 		userError(err.Error())
 		return 2
 	}
-	pending, err := board.ReviewNeedsInterpretation(a.root, run.RunID)
+	pending, err := a.backend().NeedsInterpretation(run.RunID)
 	if err != nil {
 		userError(err.Error())
 		return 2
 	}
 	if pending {
-		fmt.Fprintln(os.Stderr, config.Text("review.interpretation_pending", run.RunID))
+		command.Notify("review_interpretation_pending", config.Text("review.interpretation_pending", run.RunID))
 	}
 	return run.ExitCode
 }
-func (a *archiveExecution) snapshotRuntime(runtime string) error {
+
+func (a *archiveExecution) snapshotRuntime(runtime, largestEvidenceSection string) error {
 	for _, name := range []string{"prompt.txt", config.ReviewContractFilename, "evidence.txt"} {
 		data, err := fs.ReadRegularFile(runtime, filepath.Join(runtime, name))
 		if err != nil {
 			return err
 		}
-		if err = board.StoreReviewArtifact(a.root, a.run.RunID, name, data); err != nil {
+		for _, execution := range a.executions() {
+			if err = execution.backend().Artifact(execution.run.RunID, name, data); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			var size *artifactTooLargeError
+			if errors.As(err, &size) {
+				source := ""
+				if name == "evidence.txt" {
+					source = largestEvidenceSection
+				}
+				return newGate(2, "review.artifact_request_too_large", size.name, size.rawBytes, size.requestBytes, size.limit, source)
+			}
 			return err
 		}
 	}
 	return nil
 }
 
-// sameReplayTarget prevents an explicit existing ID from bypassing immutable
-// invocation identity even when the worktree or CLI availability has changed.
 func sameReplayTarget(run board.ReviewRun, options archiveOptions) bool {
 	return run.BatchID == options.batchID && reflect.DeepEqual(run.TaskIDs, options.tasks)
+}
+
+func (a *archiveExecution) backend() reviewStore {
+	if a.store != nil {
+		return a.store
+	}
+	return defaultReviewStore(a.root)
+}
+
+func taskContextBytes(text, frozenHash string) []byte {
+	original := []byte(board.WithoutResolvedRecords(text))
+	if frozenHash != "" && board.ReviewDigest(original) == frozenHash {
+		return original
+	}
+	return []byte(board.WithoutResolvedRecords(board.NormalizeLegacyCard(text)))
 }

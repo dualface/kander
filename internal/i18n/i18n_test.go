@@ -19,20 +19,31 @@ import (
 
 var argumentPattern = regexp.MustCompile(`\.V([0-9]+)`)
 
-// testCatalogFiles mirrors i18n.catalogFiles; every language is the concatenation
-// of its general catalog and its topic catalogs, and duplicates are rejected.
 var testCatalogFiles = []string{
+	"locales/tiers/%s.json",
+	"locales/compact/%s.json",
+	"locales/legacygroup/%s.json",
+	"locales/assessment/%s.json",
+	"locales/project/%s.json",
+	"locales/rebind/%s.json",
+	"locales/git-transport/%s.json",
+	"locales/launchdiagnostics/%s.json",
+	"locales/request/%s.json",
+	"locales/residual/%s.json",
+	"locales/reviewevidence/%s.json",
 	"locales/install/%s.json",
+	"locales/envsnapshot/%s.json",
 	"locales/mouse/%s.json",
 	"locales/doctor/%s.json",
+	"locales/setup/%s.json",
 	"locales/%s.json",
 	"locales/issue/%s.json",
 	"locales/agentlanguage/%s.json",
-	"locales/orchestrate/%s.json",
 	"locales/chat/%s.json",
 	"locales/agentstatus/%s.json",
 	"locales/welcome/%s.json",
 	"locales/terminal/%s.json",
+	"locales/agent/%s.json",
 	"locales/detail/%s.json",
 	"locales/actions/%s.json",
 	"locales/result/%s.json",
@@ -40,7 +51,6 @@ var testCatalogFiles = []string{
 	"locales/check/%s.json",
 	"locales/flow/%s.json",
 	"locales/session/%s.json",
-	"locales/update/%s.json",
 	"locales/reviewinterpretation/%s.json",
 	"locales/reviewschema/%s.json",
 	"locales/reviewbatch/%s.json",
@@ -53,9 +63,34 @@ var testCatalogFiles = []string{
 	"locales/theme/%s.json",
 	"locales/recovery/%s.json",
 	"locales/rulesinjection/%s.json",
+	"locales/uninstall/%s.json",
+	"locales/server/%s.json",
+	"locales/decision/%s.json",
 	"locales/document/%s.json",
+	"locales/handoff/%s.json",
 	"locales/integrationtarget/%s.json",
+	"locales/refusal/%s.json",
+	"locales/jsonoutput/%s.json",
 	"locales/forwardcompat/%s.json",
+	"locales/evidencecleanup/%s.json",
+	"locales/gc/%s.json",
+	"locales/policy/%s.json",
+	"locales/projectrules/%s.json",
+	"locales/service/%s.json",
+	"locales/host/%s.json",
+	"locales/versionrefresh/%s.json",
+	"locales/codemode/%s.json",
+	"locales/reviewmode/%s.json",
+	"locales/launchsignal/%s.json",
+	"locales/hook/%s.json",
+	"locales/events/%s.json",
+	"locales/web/%s.json",
+	"locales/deliver/%s.json",
+	"locales/next/%s.json",
+	"locales/overview/%s.json",
+	"locales/migrate/%s.json",
+	"locales/upgrade/%s.json",
+	"locales/whatsnew/%s.json",
 }
 
 func readCatalog(t *testing.T, name string) map[string]string {
@@ -89,7 +124,6 @@ func arguments(message string) map[string]bool {
 	return out
 }
 
-// Catalog tests protect translation mechanics, not UI wording or appearance.
 func TestCatalogs(t *testing.T) {
 	en, cn, ja := readCatalog(t, "en"), readCatalog(t, "zh-CN"), readCatalog(t, "ja")
 	catalogs := map[string]map[string]string{"en": en, "cn": cn, "ja": ja}
@@ -111,6 +145,45 @@ func TestCatalogs(t *testing.T) {
 			}
 			if _, err := template.New(id).Parse(message); err != nil {
 				t.Errorf("%s/%s: %v", lang, id, err)
+			}
+		}
+	}
+}
+
+func TestReviewEvidenceCatalogKeys(t *testing.T) {
+	for _, lang := range []string{"en", "zh-CN", "ja"} {
+		messages := readCatalog(t, lang)
+		if _, ok := messages["review.evidence_metadata_unavailable"]; ok {
+			t.Errorf("%s retains the removed diff metadata message", lang)
+		}
+		if _, ok := messages["review.git_inspection_unavailable"]; ok {
+			t.Errorf("%s retains the removed reviewer refusal message", lang)
+		}
+	}
+}
+
+func TestBoardDocumentGateMessagesOmitSizeLabels(t *testing.T) {
+	checks := []struct {
+		key  string
+		want string
+	}{
+		{key: "board.cannot_read_large_task_report_md", want: "report.md"},
+		{key: "board.complete_report_md_before_moving_a_large_task_to", want: "report.md"},
+		{key: "board.complete_the_summary_before_moving_a_small_task_to", want: "SUMMARY"},
+		{key: "board.large_task_report_md_is_not_valid_utf_8", want: "report.md"},
+	}
+	forbidden := []string{"large", "Large", "small", "Small", "大任务", "小任务", "大規模", "小規模"}
+	for _, lang := range []string{"en", "zh-CN", "ja"} {
+		messages := readCatalog(t, lang)
+		for _, tc := range checks {
+			msg := messages[tc.key]
+			if !strings.Contains(msg, tc.want) {
+				t.Errorf("%s/%s = %q, want substring %q", lang, tc.key, msg, tc.want)
+			}
+			for _, bad := range forbidden {
+				if strings.Contains(msg, bad) {
+					t.Errorf("%s/%s = %q, must not contain size label %q", lang, tc.key, msg, bad)
+				}
 			}
 		}
 	}
@@ -154,12 +227,12 @@ func TestText(t *testing.T) {
 		args     []any
 		want     string
 	}{
-		{"en", "cli.subcommand_is_not_implemented", []any{"demo"}, "subcommand is not implemented: demo"},
-		{"cn", "cli.subcommand_is_not_implemented", []any{"demo"}, "子命令尚未实现: demo"},
-		{"ja", "cli.subcommand_is_not_implemented", []any{"demo"}, "サブコマンドは未実装です: demo"},
-		{"unknown", "cli.subcommand_is_not_implemented", []any{"demo"}, "子命令尚未实现: demo"},
+		{"en", "cli.error_unknown_command", []any{"demo"}, "unknown command demo"},
+		{"cn", "cli.error_unknown_command", []any{"demo"}, "未知命令 demo"},
+		{"ja", "cli.error_unknown_command", []any{"demo"}, "未知のコマンド demo"},
+		{"unknown", "cli.error_unknown_command", []any{"demo"}, "未知命令 demo"},
 		{"en", "config.unknown_task_scale", []any{"a\"b"}, "unknown task scale: \"a\\\"b\""},
-		{"cn", "install.rule_missing", []any{"{{.V9}} <&>"}, "规则文件缺失: {{.V9}} <&>"},
+		{"cn", "install.rule_replace_missing", []any{"{{.V9}} <&>"}, "规则文件已不存在: {{.V9}} <&>"},
 		{"en", "missing.id", nil, "missing.id"},
 		{"en", "", nil, ""},
 	} {
@@ -169,9 +242,6 @@ func TestText(t *testing.T) {
 	}
 }
 
-// Check literal call sites in every platform's source, including Windows files.
-// This catches missing keys and dropped or duplicated interpolation arguments
-// even for error branches that are hard to trigger in runtime tests.
 func TestCatalogCallSites(t *testing.T) {
 	messages := readCatalog(t, "en")
 	files := token.NewFileSet()
@@ -204,7 +274,7 @@ func TestCatalogCallSites(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if qualifier.Name != "config" && qualifier.Name != "i18n" {
+				if qualifier.Name != "config" && qualifier.Name != "i18n" && qualifier.Name != "command" && !(f.Name.Name == "remote" && fun.Sel.Name == "transportFailure") {
 					return true
 				}
 				name = fun.Sel.Name
@@ -212,14 +282,23 @@ func TestCatalogCallSites(t *testing.T) {
 					offset = 1
 				}
 			}
+			prefixes := []string{""}
 			switch name {
-			case "Text", "t", "text", "launchError", "notifyError", "probeError", "takeoverError", "windowError", "kanbanError", "configErrorf":
-			case "newGate", "wrapFS", "configErrorfWrap", "parsePositiveFloat":
-				offset = 1
-			case "usageFail":
-				if f.Name.Name == "board" || f.Name.Name == "launch" {
-					offset = 1
+			case "transportFailure", "localGitFailure", "integrationFailure", "RefusalText":
+				if f.Name.Name != "remote" {
+					return true
 				}
+				switch name {
+				case "transportFailure":
+					prefixes = []string{"remote.", "remote.local_"}
+				case "localGitFailure":
+					prefixes = []string{"remote.local_"}
+				case "RefusalText":
+					prefixes = []string{"remote.local_execution."}
+				}
+			case "Text", "t", "text", "Usage", "launchError", "launchPaneError", "notifyError", "probeError", "takeoverError", "windowError", "kanbanError", "configErrorf":
+			case "newGate", "wrapFS", "configErrorfWrap":
+				offset = 1
 			default:
 				return true
 			}
@@ -234,15 +313,18 @@ func TestCatalogCallSites(t *testing.T) {
 			if id == "" {
 				return true
 			}
-			message, ok := messages[id]
-			if !ok {
-				t.Errorf("%s: unknown message %q", files.Position(call.Pos()), id)
-				return true
-			}
-			expected := len(arguments(message))
-			actual := len(call.Args) - offset - 1
-			if expected != actual {
-				t.Errorf("%s: %s takes %d arguments, got %d", files.Position(call.Pos()), id, expected, actual)
+			for _, prefix := range prefixes {
+				key := prefix + id
+				message, ok := messages[key]
+				if !ok {
+					t.Errorf("%s: unknown message %q", files.Position(call.Pos()), key)
+					continue
+				}
+				expected := len(arguments(message))
+				actual := len(call.Args) - offset - 1
+				if expected != actual {
+					t.Errorf("%s: %s takes %d arguments, got %d", files.Position(call.Pos()), key, expected, actual)
+				}
 			}
 			return true
 		})
@@ -250,5 +332,28 @@ func TestCatalogCallSites(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCatalogsOnlyRecommendSupportedTaskCommands(t *testing.T) {
+	for _, lang := range []string{"en", "zh-CN", "ja"} {
+		messages := readCatalog(t, lang)
+		for _, retired := range []string{"config.orchestrator_agent", "config.orchestrator_model", "review.schema.extend-plan.add_members", "review.schema.disposition.authorization", "deliver.task_group_member", "remote.rebind_yes_requires_rebind", "remote.rebind_server_old"} {
+			if _, found := messages[retired]; found {
+				t.Errorf("%s retains %s", lang, retired)
+			}
+		}
+		for key, message := range messages {
+			for _, fragment := range []string{"kander coordinator", "kander dispatch", "kander orchestrate", "kander group ", "--kind sync", "--kind wrap-up", "--kind fix", "snippets/execute-group-member.md", "add_members", "kander policy", "kander events", "kander server projects", "--rebind"} {
+				if strings.Contains(message, fragment) {
+					t.Errorf("%s %s still recommends %q", lang, key, fragment)
+				}
+			}
+		}
+		for _, key := range []string{"remote.local_takeover_source_missing", "remote.takeover_source_missing", "launch.start_unfinished_stopped"} {
+			if !strings.Contains(messages[key], "--base") {
+				t.Errorf("%s %s omits the single-task baseline", lang, key)
+			}
+		}
 	}
 }

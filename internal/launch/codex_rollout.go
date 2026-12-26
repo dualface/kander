@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 const (
@@ -19,77 +22,100 @@ const (
 )
 
 type rolloutSession struct {
-	id      string
-	stale   bool
-	bound   bool
-	limited bool
+	id       string
+	stale    bool
+	bound    bool
+	limited  bool
+	complete bool
 }
 
-func readOpenSession(ctx context.Context, root string, observed process.OpenFile, prefixes []string, cwd string) (string, error) {
-	session, err := readRolloutSession(ctx, root, observed, prefixes, cwd, time.Time{})
-	if err != nil || !session.bound {
-		return "", err
-	}
-	return session.id, nil
-}
-
-func readRolloutSession(ctx context.Context, root string, observed process.OpenFile, prefixes []string, cwd string, floor time.Time) (rolloutSession, error) {
+func readRolloutSession(ctx context.Context, root string, observed process.OpenFile, prefixes []string, cwd string, floor time.Time, firstUserOnly bool) (rolloutSession, error) {
 	file, err := fs.OpenRegularFileIfExists(root, observed.Path)
 	if err != nil || file == nil {
-		return rolloutSession{}, repairError("launch.session_repair_binding_missing")
+		return rolloutSession{}, launchError("launch.session_repair_binding_missing")
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || observed.Info == nil || !os.SameFile(info, observed.Info) {
-		return rolloutSession{}, repairError("launch.session_repair_changed")
+		return rolloutSession{}, launchError("launch.session_repair_changed")
 	}
-	return scanRollout(ctx, file, prefixes, cwd, floor)
+	return scanRollout(ctx, file, prefixes, cwd, floor, firstUserOnly)
 }
 
 type rolloutRecord struct {
-	Type      string
-	Timestamp string
+	Type      string `json:"type"`
+	Timestamp string `json:"timestamp"`
 	Payload   struct {
-		ID        string
-		CWD       string
-		Timestamp string
-		Type      string
-		Role      string
-		Message   json.RawMessage
-		Content   json.RawMessage
-	}
+		ID        string          `json:"id"`
+		CWD       string          `json:"cwd"`
+		Timestamp string          `json:"timestamp"`
+		Type      string          `json:"type"`
+		Role      string          `json:"role"`
+		Message   json.RawMessage `json:"message"`
+		Content   json.RawMessage `json:"content"`
+	} `json:"payload"`
 }
 
-func (r *rolloutRecord) matchesPrompt(ctx context.Context, prefixes []string, legacy bool) bool {
+func (r *rolloutRecord) matchUserPrompt(ctx context.Context, prefixes []string, firstUserOnly bool) (bound, stop bool) {
 	if r.Type == "event_msg" && r.Payload.Type == "user_message" {
 		var msg string
-		return json.Unmarshal(r.Payload.Message, &msg) == nil && startsWithAny(msg, prefixes)
+		if len(r.Payload.Message) > 0 && json.Unmarshal(r.Payload.Message, &msg) != nil {
+			return false, firstUserOnly
+		}
+		if startsWithAny(msg, prefixes) {
+			return true, true
+		}
+		return false, firstUserOnly
 	}
 	if r.Type != "response_item" || r.Payload.Role != "user" {
-		return false
+		return false, false
 	}
 	content := json.NewDecoder(bytes.NewReader(r.Payload.Content))
 	if token, err := content.Token(); err != nil || token != json.Delim('[') {
-		return false
+		return false, firstUserOnly
 	}
+	hasItems := false
+	contextOnly := true
 	for content.More() && ctx.Err() == nil {
-		var item struct{ Type, Text string }
-		if err := content.Decode(&item); err != nil {
-			return false
+		hasItems = true
+		var item struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
 		}
-		if (legacy || item.Type == "input_text" || item.Type == "text") && startsWithAny(item.Text, prefixes) {
-			return true
+		if err := content.Decode(&item); err != nil {
+			return false, false
+		}
+		if item.Type == "input_text" || item.Type == "text" {
+			if firstUserOnly && isCodexStartupContext(item.Text) {
+				continue
+			}
+			if startsWithAny(item.Text, prefixes) {
+				return true, true
+			}
+			if firstUserOnly {
+				return false, true
+			}
+		} else {
+			contextOnly = false
 		}
 	}
-	return false
+	if ctx.Err() != nil {
+		return false, false
+	}
+	if firstUserOnly && (!hasItems || !contextOnly) {
+		return false, true
+	}
+	return false, false
 }
 
 type rolloutStream struct {
-	input     *io.LimitedReader
-	decoder   *json.Decoder
-	count     int
-	responded bool
-	limited   bool
+	input      *io.LimitedReader
+	decoder    *json.Decoder
+	count      int
+	responded  bool
+	limited    bool
+	eof        bool
+	incomplete bool
 }
 
 func newRolloutStream(file io.Reader) *rolloutStream {
@@ -98,7 +124,11 @@ func newRolloutStream(file io.Reader) *rolloutStream {
 }
 
 func (s *rolloutStream) next(ctx context.Context, record *rolloutRecord) bool {
-	if ctx.Err() != nil || s.responded && s.count >= codexLegacyRecords {
+	if ctx.Err() != nil {
+		return false
+	}
+	if s.responded && s.count >= codexLegacyRecords {
+		s.eof = true
 		return false
 	}
 	if s.count == codexMaxRecords {
@@ -106,7 +136,13 @@ func (s *rolloutStream) next(ctx context.Context, record *rolloutRecord) bool {
 		return false
 	}
 	if err := s.decoder.Decode(record); err != nil {
-		s.limited = s.input.N == 0 && (err == io.EOF || err == io.ErrUnexpectedEOF)
+		if s.input.N == 0 && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+			s.limited = true
+		} else if errors.Is(err, io.EOF) {
+			s.eof = true
+		} else if s.input.N > 0 {
+			s.incomplete = true
+		}
 		return false
 	}
 	s.count++
@@ -116,35 +152,89 @@ func (s *rolloutStream) next(ctx context.Context, record *rolloutRecord) bool {
 	return ctx.Err() == nil
 }
 
-func scanRollout(ctx context.Context, file io.Reader, prefixes []string, cwd string, floor time.Time) (rolloutSession, error) {
+func (s *rolloutStream) hasIncompleteTail(ctx context.Context) (bool, error) {
+	for {
+		var record rolloutRecord
+		if !s.next(ctx, &record) {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			return s.incomplete, nil
+		}
+	}
+}
+
+func scanRollout(ctx context.Context, file io.Reader, prefixes []string, cwd string, floor time.Time, firstUserOnly bool) (rolloutSession, error) {
 	stream := newRolloutStream(file)
 	var session rolloutSession
 	for {
 		var record rolloutRecord
 		if !stream.next(ctx, &record) {
 			session.limited = stream.limited
+			session.complete = stream.eof || stream.responded
 			return session, ctx.Err()
 		}
 		if stream.count == 1 {
-			if record.Type != "session_meta" || !sessionReferenceRe.MatchString(record.Payload.ID) {
+			if record.Type != "session_meta" || !config.ValidSessionReference(record.Payload.ID) {
 				return rolloutSession{}, nil
 			}
 			session.id = record.Payload.ID
-			if !floor.IsZero() {
-				created := rolloutCreatedAt(record.Payload.Timestamp, record.Timestamp)
-				if created.IsZero() || created.Before(floor) {
-					session.stale = true
-					return session, nil
-				}
+			created := rolloutCreatedAt(record.Payload.Timestamp, record.Timestamp)
+			if created.IsZero() || created.Before(floor) {
+				session.stale = true
+				return session, nil
 			}
 			if !matchesSessionDirectory(record.Payload.CWD, cwd) {
-				return rolloutSession{}, &sessionDirectoryMismatch{repairError("launch.session_repair_directory_mismatch")}
+				return rolloutSession{}, &sessionDirectoryMismatch{launchError("launch.session_repair_directory_mismatch")}
 			}
 			continue
 		}
-		if record.matchesPrompt(ctx, prefixes, false) {
+		if stream.responded {
+			session.complete = true
+			return session, nil
+		}
+		bound, stop := record.matchUserPrompt(ctx, prefixes, firstUserOnly)
+		if err := ctx.Err(); err != nil {
+			return rolloutSession{}, err
+		}
+		if bound {
+			incomplete, err := stream.hasIncompleteTail(ctx)
+			if err != nil {
+				return rolloutSession{}, err
+			}
+			if incomplete {
+				return rolloutSession{}, nil
+			}
 			session.bound = true
-			return session, ctx.Err()
+			return session, nil
+		}
+		if stop {
+			session.complete = true
+			return session, nil
 		}
 	}
+}
+
+func isCodexStartupContext(text string) bool {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "<environment_context>") && strings.HasSuffix(text, "</environment_context>") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(text, "# AGENTS.md instructions")
+	return ok && (strings.HasPrefix(rest, " for ") || strings.HasPrefix(rest, "\n\n")) &&
+		strings.Contains(rest, "\n<INSTRUCTIONS>\n") && strings.HasSuffix(rest, "</INSTRUCTIONS>")
+}
+
+func rolloutCreatedAt(payload, record string) time.Time {
+	for _, value := range []string{payload, record} {
+		if value == "" {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			return time.Time{}
+		}
+		return created
+	}
+	return time.Time{}
 }

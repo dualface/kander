@@ -1,26 +1,27 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/dualface/kander/internal/install/installtest"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/cli"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/focus"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/cli"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/focus"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
+	"github.com/dualface/kander/v2/internal/install/installtest"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// fakeMuxScript is a third-party terminal multiplexer emulated in sh. Panes
-// live as directories under $FAKEMUX_STATE; typing /exit ends the agent.
 const fakeMuxScript = `#!/bin/sh
 state="$FAKEMUX_STATE"
 printf '%s\n' "$*" >> "$state/calls.log"
@@ -34,8 +35,17 @@ case "$1" in
     printf 'w%s\tp%s\n' "$count" "$count" ;;
   run)
     dir=$(pane_dir "$2"); [ -d "$dir" ] || { printf 'no such pane: %s\n' "$2" >&2; exit 1; }
-    command=${3#exec }; command=${command%% *}; command=${command#\'}; command=${command%\'}
-    printf '%s' "${command##*/}" > "$dir/command"; printf '%s' "$3" > "$dir/launched" ;;
+    command=${3#exec }
+    case "$command" in
+      env\ *)
+        command=${command#env }
+        while :; do first=${command%% *}; case "$first" in *=*) command=${command#* } ;; *) break ;; esac; done ;;
+    esac
+    command=${command%% *}; command=${command#\'}; command=${command%\'}
+    printf '%s' "${command##*/}" > "$dir/command"; printf '%s' "$3" > "$dir/launched"
+    if [ -n "$FAKEMUX_RUN" ]; then
+      env -i HOME="$HOME" PATH=/usr/bin:/bin FAKEMUX_PANE="$dir" sh -c "$3" </dev/null >"$dir/agent.out" 2>&1 &
+    fi ;;
   meta-set) printf '%s' "$3" > "$(pane_dir "$2")/marker" ;;
   meta-get)
     dir=$(pane_dir "$2"); [ -d "$dir" ] || { printf 'no such pane: %s\n' "$2" >&2; exit 1; }
@@ -48,7 +58,6 @@ case "$1" in
   type)
     dir=$(pane_dir "$2"); printf '%s' "$3" >> "$dir/output"
     [ "$3" = "/exit" ] && printf '1' > "$dir/dead"
-    # Act as the agent: read the notify message file and output its marker.
     message=$(printf '%s' "$3" | grep -o '/[^ ,]*/message\.txt')
     [ -z "$message" ] || grep -o 'KANDER-NOTIFY-ACK:[0-9a-f]*' "$message" >> "$dir/output" ;;
   key) printf '\n' >> "$(pane_dir "$2")/output" ;;
@@ -141,30 +150,24 @@ type commandResult struct {
 	stderr string
 }
 
-// runKander runs one command of the full binary with captured output.
 func runKander(t *testing.T, args ...string) commandResult {
 	t.Helper()
-	oldOut, oldErr := os.Stdout, os.Stderr
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	return runCLI(t, append([]string{"--lang", "en"}, args...)...)
+}
+
+func runCLI(t *testing.T, args ...string) commandResult {
+	t.Helper()
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil); config.BindConfigLanguage(nil) })
+	help := slices.Contains(args, "--help") || slices.Contains(args, "-h") || slices.Contains(args, "help")
+	if os.Getenv(config.EnvConfig) == "" && !help {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
 	}
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stdout, stderr bytes.Buffer
-	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(&stdout, outR); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(&stderr, errR); done <- struct{}{} }()
-	os.Stdout, os.Stderr = outW, errW
-	code := cli.Run(append([]string{"kander", "--lang", "en"}, args...))
-	os.Stdout, os.Stderr = oldOut, oldErr
-	_ = outW.Close()
-	_ = errW.Close()
-	<-done
-	<-done
-	return commandResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
+	code, stdout, stderr := commandtest.Capture(func() int { return cli.Run(append([]string{"kander"}, args...)) })
+	return commandResult{code: code, stdout: stdout, stderr: stderr}
 }
 
 func (r commandResult) require(t *testing.T, what string) commandResult {
@@ -175,18 +178,132 @@ func (r commandResult) require(t *testing.T, what string) commandResult {
 	return r
 }
 
-func cardField(t *testing.T, root, id, field string) string {
+func cardField(t *testing.T, id, field string) string {
 	t.Helper()
-	snapshot, err := board.ReadSnapshot(root, id)
+	snapshot, err := currentCommandSession(t).Project.Show(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return board.MetadataFrom(snapshot.Text, field)
 }
 
-// A third-party definition placed in the share directory runs the complete
-// lifecycle through the same Backend paths as the built-in launchers.
 func TestTerminalDefinitionLifecycle(t *testing.T) {
+	fixture := fakeMuxFixture(t)
+	service, cfg, state, definitionPath := fixture.service, fixture.cfg, fixture.state, fixture.definitionPath
+
+	var printed struct {
+		Launcher string `json:"launcher"`
+	}
+	configOut := runKander(t, "config", "--json").require(t, "config --json")
+	if err := json.Unmarshal([]byte(configOut.stdout), &printed); err != nil || printed.Launcher != "fakemux" {
+		t.Fatalf("config --json launcher=%q err=%v out=%s", printed.Launcher, err, configOut.stdout)
+	}
+	doctor := runKander(t, "doctor")
+	if want := config.Text("terminal.definition_loaded", definitionPath, "fakemux"); !strings.Contains(doctor.stdout+doctor.stderr, want) {
+		t.Fatalf("doctor does not list the definition:\n%s%s", doctor.stdout, doctor.stderr)
+	}
+	if _, err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	id := readyCard(t, "definition-lifecycle")
+	runKander(t, "start", "--launcher", "fakemux", id).require(t, "start")
+	window := cardField(t, id, board.FieldWindow)
+	if window != "fakemux:w1:p1" {
+		t.Fatalf("WINDOW=%q", window)
+	}
+	if backend, address, ok := terminal.ParseWindow(window); !ok || backend.Name() != "fakemux" || address.Pane != "p1" {
+		t.Fatalf("WINDOW is not parseable: %q", window)
+	}
+	session := strings.TrimPrefix(cardField(t, id, board.FieldSession), "claude ")
+	if marker, _ := os.ReadFile(filepath.Join(state, "panes", "p1", "marker")); string(marker) != session {
+		t.Fatalf("pane marker=%q session=%q", marker, session)
+	}
+
+	waitCommandFact(t, func() bool {
+		task, err := service.Project.Show(t.Context(), id)
+		return err == nil && task.Claim.Observation != nil && task.Claim.Observation.Status == "alive"
+	})
+	check := runKander(t, "check", id)
+	if !strings.Contains(check.stdout, "status=alive") {
+		t.Fatalf("check is not alive:\n%s%s", check.stdout, check.stderr)
+	}
+
+	notify := runKander(t, "notify", "--message", "status please", id).require(t, "notify proposal")
+	if !strings.Contains(notify.stdout, `"status":"open"`) {
+		t.Fatalf("notify did not return an open proposal: %s", notify.stdout)
+	}
+	waitPaneDelivered(t, state, "p1", "kander request show "+id)
+	requests, err := service.Project.Requests(t.Context(), id)
+	if err != nil || len(requests) != 1 || requests[0].Status != api.RequestAccepted {
+		t.Fatalf("holder delivery receipt: %+v %v", requests, err)
+	}
+	if err := os.RemoveAll(filepath.Join(state, "panes", "p1")); err != nil {
+		t.Fatal(err)
+	}
+
+	resume := runKander(t, "resume", "--agent", "claude", "--timeout", "61", "--message", "take over", "--decision", "user explicitly restarts the stopped executor", id).require(t, "resume takeover")
+	if got := cardField(t, id, board.FieldWindow); got != "fakemux:w2:p2" {
+		t.Fatalf("takeover WINDOW=%q\n%s", got, resume.stdout)
+	}
+	if _, err := os.Stat(filepath.Join(state, "panes", "p1")); !os.IsNotExist(err) || !strings.Contains(resume.stdout, "window=w2") {
+		t.Fatalf("takeover did not open a new window or the deleted pane p1 reappeared:\n%s", resume.stdout)
+	}
+
+	if result := focus.Window(context.Background(), "fakemux:w2:p2"); !result.Success {
+		t.Fatalf("focus=%+v", result)
+	}
+	if log, _ := os.ReadFile(filepath.Join(state, "focus.log")); string(log) != "w2 p2\n" {
+		t.Fatalf("focus log=%q", log)
+	}
+
+	if err := os.RemoveAll(filepath.Join(state, "panes", "p2")); err != nil {
+		t.Fatal(err)
+	}
+	waitCommandFact(t, func() bool {
+		task, err := service.Project.Show(t.Context(), id)
+		return err == nil && task.Claim.Observation != nil && task.Claim.Observation.Status == "stopped"
+	})
+	if check := runKander(t, "check", id); !strings.Contains(check.stdout, "status=stopped") {
+		t.Fatalf("check after pane loss:\n%s%s", check.stdout, check.stderr)
+	}
+
+	dismissID := readyCard(t, "definition-dismiss")
+	runKander(t, "start", "--launcher", "fakemux", dismissID).require(t, "start for dismiss")
+	runKander(t, "move", dismissID, "archived", "--result", "cancelled", "--reason", "fixture", "--decision", "test").require(t, "archive")
+	runKander(t, "dismiss", "--timeout", "61", dismissID).require(t, "dismiss")
+	if _, err := os.Stat(filepath.Join(state, "panes", "p3")); !os.IsNotExist(err) {
+		t.Fatal("dismiss did not close the container")
+	}
+	if calls, _ := os.ReadFile(filepath.Join(state, "calls.log")); !strings.Contains(string(calls), "type p3 /exit") {
+		t.Fatalf("dismiss did not deliver the exit command:\n%s", calls)
+	}
+
+	if err := os.WriteFile(definitionPath, []byte(`{"schema_version": 9}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	terminal.ReloadDefinitions()
+	doctor = runKander(t, "doctor")
+	if !strings.Contains(doctor.stdout+doctor.stderr, "unknown schema version 9") || !strings.Contains(doctor.stdout+doctor.stderr, definitionPath) {
+		t.Fatalf("doctor does not report the damaged definition:\n%s%s", doctor.stdout, doctor.stderr)
+	}
+	if _, ok := terminal.Lookup("tmux"); !ok || config.ValidLauncherName("fakemux") {
+		t.Fatal("a damaged definition must drop only its own launcher")
+	}
+	if result := focus.Window(context.Background(), "fakemux:w9:p9"); result.Success || result.Message != config.Text("focus.unsupported") {
+		t.Fatalf("focus without a definition=%+v", result)
+	}
+}
+
+type fakeMux struct {
+	service        *remote.Session
+	cfg            *config.Config
+	state          string
+	definitionPath string
+}
+
+func fakeMuxFixture(t *testing.T) fakeMux {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake terminal is a POSIX shell script")
 	}
@@ -241,130 +358,65 @@ func TestTerminalDefinitionLifecycle(t *testing.T) {
 	cfg.KanbanAgent = "claude"
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
 	cfg.Launcher = "fakemux"
+	overrideGlobalClaudeForTest(t, "")
+	service := commandService(t, cfg)
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
 
-	// config --json accepts and prints the definition launcher; doctor lists
-	// the definition as loaded.
-	var printed struct {
-		Launcher string `json:"launcher"`
-	}
-	configOut := runKander(t, "config", "--json").require(t, "config --json")
-	if err := json.Unmarshal([]byte(configOut.stdout), &printed); err != nil || printed.Launcher != "fakemux" {
-		t.Fatalf("config --json launcher=%q err=%v out=%s", printed.Launcher, err, configOut.stdout)
-	}
-	doctor := runKander(t, "doctor")
-	if want := config.Text("terminal.definition_loaded", definitionPath, "fakemux"); !strings.Contains(doctor.stdout+doctor.stderr, want) {
-		t.Fatalf("doctor does not list the definition:\n%s%s", doctor.stdout, doctor.stderr)
-	}
-	// doctor repairs the configuration around the fake agent; restore it.
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	id := readyCard(t, root, "definition-lifecycle")
-	runKander(t, "start", "--launcher", "fakemux", id).require(t, "start")
-	window := cardField(t, root, id, board.FieldWindow)
-	if window != "fakemux:w1:p1" {
-		t.Fatalf("WINDOW=%q", window)
-	}
-	if backend, address, ok := terminal.ParseWindow(window); !ok || backend.Name() != "fakemux" || address.Pane != "p1" {
-		t.Fatalf("WINDOW is not parseable: %q", window)
-	}
-	session := strings.TrimPrefix(cardField(t, root, id, board.FieldSession), "claude ")
-	if marker, _ := os.ReadFile(filepath.Join(state, "panes", "p1", "marker")); string(marker) != session {
-		t.Fatalf("pane marker=%q session=%q", marker, session)
-	}
-
-	check := runKander(t, "check", id)
-	if !strings.Contains(check.stdout, "status=alive\tchannel=fakemux") {
-		t.Fatalf("check is not alive:\n%s%s", check.stdout, check.stderr)
-	}
-
-	notify := runKander(t, "notify", "--timeout", "61", "--message", "status please", id).require(t, "notify")
-	if output, _ := os.ReadFile(filepath.Join(state, "panes", "p1", "output")); !strings.Contains(notify.stdout, "acknowledgement=confirmed") || !strings.Contains(string(output), "kander-notify:") {
-		t.Fatalf("notify did not deliver directly: %q\n%s", output, notify.stdout)
-	}
-	// The binary differs from the definition name: both the progress line and
-	// the result line name the channel after the definition.
-	if !strings.Contains(notify.stdout, "waiting for acknowledgement: channel=fakemux-direct\n") || !strings.Contains(notify.stdout, "\tchannel=fakemux-direct\t") {
-		t.Fatalf("notify channel is not named after the definition:\n%s", notify.stdout)
-	}
-
-	resume := runKander(t, "resume", "--agent", "claude", "--timeout", "61", "--message", "take over", id).require(t, "resume takeover")
-	if got := cardField(t, root, id, board.FieldWindow); got != "fakemux:w2:p2" {
-		t.Fatalf("takeover WINDOW=%q\n%s", got, resume.stdout)
-	}
-	if _, err := os.Stat(filepath.Join(state, "panes", "p1")); !os.IsNotExist(err) || !strings.Contains(resume.stdout, "window=w2") {
-		t.Fatalf("original container kept after takeover:\n%s", resume.stdout)
-	}
-
-	if result := focus.Window(context.Background(), "fakemux:w2:p2"); !result.Success {
-		t.Fatalf("focus=%+v", result)
-	}
-	if log, _ := os.ReadFile(filepath.Join(state, "focus.log")); string(log) != "w2 p2\n" {
-		t.Fatalf("focus log=%q", log)
-	}
-
-	// Liveness turns stopped once the pane is gone and no pane matches.
-	if err := os.RemoveAll(filepath.Join(state, "panes", "p2")); err != nil {
-		t.Fatal(err)
-	}
-	if check := runKander(t, "check", id); !strings.Contains(check.stdout, "status=stopped\tchannel=fakemux") {
-		t.Fatalf("check after pane loss:\n%s%s", check.stdout, check.stderr)
-	}
-
-	// Dismiss exits the agent and closes a fresh container of an archived card.
-	dismissID := readyCard(t, root, "definition-dismiss")
-	runKander(t, "start", "--launcher", "fakemux", dismissID).require(t, "start for dismiss")
-	runKander(t, "move", dismissID, "archived", "--result", "cancelled", "--reason", "fixture", "--decision", "test").require(t, "archive")
-	runKander(t, "dismiss", "--timeout", "61", dismissID).require(t, "dismiss")
-	if _, err := os.Stat(filepath.Join(state, "panes", "p3")); !os.IsNotExist(err) {
-		t.Fatal("dismiss did not close the container")
-	}
-	if calls, _ := os.ReadFile(filepath.Join(state, "calls.log")); !strings.Contains(string(calls), "type p3 /exit") {
-		t.Fatalf("dismiss did not deliver the exit command:\n%s", calls)
-	}
-
-	// A damaged definition is reported by doctor without affecting built-in launchers.
-	if err := os.WriteFile(definitionPath, []byte(`{"schema_version": 9}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	terminal.ReloadDefinitions()
-	doctor = runKander(t, "doctor")
-	if !strings.Contains(doctor.stdout+doctor.stderr, "unknown schema version 9") || !strings.Contains(doctor.stdout+doctor.stderr, definitionPath) {
-		t.Fatalf("doctor does not report the damaged definition:\n%s%s", doctor.stdout, doctor.stderr)
-	}
-	if _, ok := terminal.Lookup("tmux"); !ok || config.ValidLauncherName("fakemux") {
-		t.Fatal("a damaged definition must drop only its own launcher")
-	}
-	if result := focus.Window(context.Background(), "fakemux:w9:p9"); result.Success || result.Message != config.Text("focus.unsupported") {
-		t.Fatalf("focus without a definition=%+v", result)
-	}
+	return fakeMux{service: service, cfg: cfg, state: state, definitionPath: definitionPath}
 }
 
-func readyCard(t *testing.T, root, slug string) string {
+func overrideGlobalClaudeForTest(t *testing.T, customPath string) {
 	t.Helper()
-	created, err := board.NewTask(root, "chore", slug, "definition "+slug, "en", false)
+	def := config.AgentFor("claude")
+	if customPath != "" {
+		def.Path = customPath
+	}
+	def.RenameCommand = ""
+	def.SchemaVersion = config.AgentSchemaVersion
+	def.Name = "claude"
+	def.DefinitionDir = ""
+	data, err := json.Marshal(def)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := filepath.Join(created, "spec.md")
-	data, err := os.ReadFile(spec)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "claude.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := config.AgentDefinitionDirs
+	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
+		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
+	}
+	config.ReloadAgentDefinitions()
+	t.Cleanup(func() {
+		config.AgentDefinitionDirs = prev
+		config.ReloadAgentDefinitions()
+	})
+}
+
+func waitPaneDelivered(t *testing.T, state, pane, text string) {
+	t.Helper()
+	waitCommandFact(t, func() bool {
+		output, _ := os.ReadFile(filepath.Join(state, "panes", pane, "output"))
+		return strings.Contains(string(output), text) && strings.HasSuffix(string(output), "\n")
+	})
+}
+
+func readyCard(t *testing.T, slug string) string {
+	t.Helper()
+	service := currentCommandSession(t)
+	task, err := service.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Definition " + slug, Language: "en", Difficulty: "standard", Risk: "low", Scale: "S"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(data)
-	for _, replacement := range []string{"goal", "outcome", "criterion", "none"} {
-		text = strings.Replace(text, board.Placeholder, replacement, 1)
-	}
+	text := strings.ReplaceAll(task.Text, board.Placeholder, "filled")
 	discussion := "## " + board.SectionDiscussion + "\n"
 	text = strings.Replace(text, discussion, discussion+"\n"+board.MarkerSelfReview+": pass\n"+board.MarkerCardReview+": pass\n", 1)
-	if err := os.WriteFile(spec, []byte(text), 0o644); err != nil {
+	if _, err := service.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
 		t.Fatal(err)
 	}
-	id := filepath.Base(created)
-	runKander(t, "move", id, "todo").require(t, "move todo")
-	return id
+	runKander(t, "move", task.TaskID, "todo").require(t, "move todo")
+	return task.TaskID
 }

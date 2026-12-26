@@ -4,20 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
-
-	"github.com/dualface/kander/internal/fs"
 )
 
-// dispatchRounds returns every dispatch of a card, oldest first. A schema 2
-// record names its predecessor. A schema 1 record does not, so its place comes
-// from the card revisions of its receipts: they are unique, because only one
-// round owns a card at a time. A round without a receipt takes its place from its
-// creation time. Epoch cannot order rounds, since a release resets it. An order the
-// facts do not fix is an error, never a guess.
 func dispatchRounds(tx *Transaction, s Snapshot) ([]Dispatch, error) {
-	entries, err := fs.ListDirectory(tx.root, filepath.Join(s.Entry.Path, "dispatches"))
+	entries, err := tx.listTaskSubdir(s, "dispatches")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -48,7 +39,7 @@ func dispatchRounds(tx *Transaction, s Snapshot) ([]Dispatch, error) {
 	for len(linked) > 0 {
 		at := slices.IndexFunc(linked, func(d Dispatch) bool { return d.PreviousID == tail })
 		if at < 0 {
-			return nil, coordinatorError("dispatch chain broken: " + task)
+			return nil, recordConflict("dispatch chain broken: " + task)
 		}
 		ordered = append(ordered, linked[at])
 		tail = linked[at].Input.ID
@@ -57,10 +48,6 @@ func dispatchRounds(tx *Transaction, s Snapshot) ([]Dispatch, error) {
 	return ordered, nil
 }
 
-// orderLegacyDispatches sorts records by their first receipt. A cancelled round
-// without receipts can sit anywhere, so its creation time places it among the
-// others. That time counts only when it is known, differs from both neighbors, and
-// agrees with the order the receipts give.
 func orderLegacyDispatches(task string, records []Dispatch) ([]Dispatch, error) {
 	first := func(d Dispatch) uint64 {
 		for _, r := range []*DispatchReceipt{d.Accepted, d.Completed} {
@@ -73,7 +60,7 @@ func orderLegacyDispatches(task string, records []Dispatch) ([]Dispatch, error) 
 		}
 		return 0
 	}
-	unknown := coordinatorError("legacy dispatch order unknown: " + task)
+	unknown := recordConflict("legacy dispatch order unknown: " + task)
 	var receipted, silent []Dispatch
 	for _, d := range records {
 		if first(d) != 0 {

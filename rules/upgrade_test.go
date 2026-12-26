@@ -10,9 +10,9 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/install"
-	"github.com/dualface/kander/rules"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/rules"
 )
 
 // The archive preserves the four changed official rule files byte-for-byte from
@@ -53,7 +53,7 @@ func TestUpgradeUnstampedFourRoleRules(t *testing.T) {
 			name = "locally-edited"
 		}
 		t.Run(name, func(t *testing.T) {
-			paths := config.InstallPaths{Mode: config.ModeGlobal, RulesDir: t.TempDir()}
+			paths := config.InstallPaths{RulesDir: t.TempDir()}
 			for _, name := range rules.Names() {
 				data, err := rules.File(name)
 				if err != nil {

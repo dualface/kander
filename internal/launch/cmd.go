@@ -1,262 +1,302 @@
 package launch
 
 import (
-	"fmt"
-	"io"
-	"math"
+	"context"
 	"os"
-	"strconv"
 	"strings"
 
-	"github.com/dualface/kander/internal/cli"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/issue"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/cli"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 func init() {
-	cli.Commands["start"] = RunStart
-	cli.Commands["resume"] = RunResume
-	cli.Commands["dispatch"] = RunDispatch
-	cli.Commands["coordinator"] = RunCoordinator
-	cli.Commands["orchestrate"] = RunOrchestrate
-	// The issue command front end never imports this package; the takeover
-	// starter is wired here so every binary that can start agents also supports
-	// `kander issue triage` and the TUI's `s` confirmation.
+	cli.Register(NewStartCommand)
+	cli.Register(NewResumeCommand)
+	cli.Register(NewDeliverCommand)
 	issue.SetTriageStarter(StartTriage)
+	issue.SetLauncherGate(RefuseTerminalLauncher)
 }
 
-func fail(err error) int {
-	fmt.Fprintf(os.Stderr, "kander: %s\n", err)
-	return 1
+type StartResult struct {
+	Authorization string
+	executionID   string
+	TaskID        string
+	Size          string
+	Tier          string
+	Agent         string
+	Plan          LaunchPlan
+	Outcome       LaunchOutcome
+	Superseded    bool
+	Warnings      []string
 }
 
-func usage(w io.Writer, cmd string) {
-	fmt.Fprintln(w, config.CommandUsage(cmd))
+type StartPreview struct {
+	Schedule *StartPlan
+	Warnings []string
+	TaskID   string
+	State    string
+	Size     string
+	Tier     string
+	Agent    string
+	Launcher string
 }
 
-func usageFail(cmd, id string, args ...any) int {
-	usage(os.Stderr, cmd)
-	if id != "" {
-		fmt.Fprintln(os.Stderr, t(id, args...))
+func StartProblem(entry board.Entry, text string) error {
+	if problem := board.ValidateTodoContract(entry.Kind, text); problem != nil {
+		return problem
 	}
-	return 2
-}
-
-func takeValue(args []string, i int) (string, int, bool) {
-	if i+1 >= len(args) {
-		return "", i, false
+	if problem := board.ValidateMutable(entry, text); problem != nil {
+		return problem
 	}
-	return args[i+1], i + 1, true
+	return board.CheckLegacyGroupCard(entry.TaskID, text)
 }
 
-func parseAgentLauncher(args []string) (rest []string, agent, launcher string, agentSet bool, message string) {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--agent":
-			val, next, ok := takeValue(args, i)
-			if !ok {
-				return nil, "", "", false, t("launch.missing_agent_value")
+func legacyGroupIDsForTask(taskID, text string) []string {
+	if groups := board.LegacyGroupIDsOf(text); len(groups) > 0 {
+		return groups
+	}
+	return []string{taskID}
+}
+
+func parentDir(p string) string {
+	dir := p
+	if i := lastSlash(dir); i >= 0 {
+		return dir[:i]
+	}
+	return dir
+}
+
+func lastSlash(p string) int {
+	i := strings.LastIndex(p, "/")
+	j := strings.LastIndex(p, `\`)
+	if j > i {
+		return j
+	}
+	return i
+}
+
+func fail(err error) int { return command.Fail(err) }
+
+func AddAgentFlags(c *cobra.Command, agent, launcher *string) {
+	command.Checked(c.Flags(), agent, "agent", "", func(name string) error {
+		if !config.ValidAgentName(name) {
+			return command.Usage("launch.unknown_agent", name)
+		}
+		return nil
+	})
+	command.Checked(c.Flags(), launcher, "launcher", "", func(name string) error {
+		if !config.ValidLauncherName(name) {
+			return command.Usage("launch.unknown_launcher", name)
+		}
+		return nil
+	})
+}
+
+func RequireMessage(c *cobra.Command, name string) error {
+	flags := c.Flags()
+	if flags.Changed("message") == flags.Changed("message-file") {
+		return command.Usage("launch.requires_exactly_one_of_message_or_message_file", name)
+	}
+	if flags.Changed("message") {
+		if text, _ := flags.GetString("message"); strings.TrimSpace(text) == "" {
+			return command.Usage("launch.message_must_not_be_empty", name)
+		}
+		return nil
+	}
+	if path, _ := flags.GetString("message-file"); path == "" {
+		return command.Usage("cli.error_invalid_value", "--message-file", "")
+	}
+	return nil
+}
+
+func NewStartCommand() *cobra.Command {
+	var agent, launcher, host string
+	var timeout float64
+	c := command.RequireProject(&cobra.Command{
+		Use:  "start [task-id]",
+		Args: command.Args(0, 1),
+	})
+	c.PreRunE = func(_ *cobra.Command, args []string) error {
+		if c.Flags().Changed("timeout") && !c.Flags().Changed("host") {
+			return command.Usage("host.timeout_needs_host")
+		}
+		if len(args) == 0 && c.Flags().Changed("host") {
+			return command.Usage("host.start_needs_task")
+		}
+		if len(args) == 0 && command.JSON() {
+			return command.Interactive(t("launch.interactive_select_task"))
+		}
+		return nil
+	}
+	c.RunE = func(_ *cobra.Command, args []string) error {
+		if c.Flags().Changed("host") {
+			return command.Exit(runHostStart(host, agent, launcher, timeout, args[0]))
+		}
+		return command.Exit(runStart(agent, launcher, args))
+	}
+	AddAgentFlags(c, &agent, &launcher)
+	command.Checked(c.Flags(), &host, "host", "", func(name string) error {
+		if !config.ValidHostName(name) {
+			return command.Usage("host.invalid_host_name", command.Escape(name))
+		}
+		return nil
+	})
+	command.Seconds(c.Flags(), &timeout, "timeout", hostStartDefaultTimeout, "", "host.timeout_invalid")
+	addScheduleCommands(c)
+	return c
+}
+
+func NewResumeCommand() *cobra.Command {
+	var o resumeOptions
+	c := command.RequireProject(&cobra.Command{
+		Use:  "resume <task-id>",
+		Args: command.Args(1, 1),
+	})
+	c.PreRunE = func(c *cobra.Command, args []string) error {
+		return o.validate(c, args[0])
+	}
+	c.RunE = func(_ *cobra.Command, args []string) error {
+		return command.Exit(runResume(c, args[0], o))
+	}
+	flags := c.Flags()
+	flags.StringVar(&o.message, "message", "", "")
+	flags.StringVar(&o.messageFile, "message-file", "", "")
+	command.Seconds(flags, &o.timeout, "timeout", notifyDefaultTimeout, "", "launch.resume_timeout_must_be_a_finite_number_greater_than")
+	flags.BoolVar(&o.adopt, "adopt", false, "")
+	flags.BoolVar(&o.release, "release", false, "")
+	command.OnceNonEmpty(flags, &o.base, "base", "")
+	flags.StringVar(&o.decision, "decision", "", "")
+	AddAgentFlags(c, &o.agent, &o.launcher)
+	return c
+}
+
+type resumeOptions struct {
+	message, messageFile, decision, base, agent, launcher string
+	timeout                                               float64
+	adopt, release                                        bool
+}
+
+func (o resumeOptions) validate(c *cobra.Command, task string) error {
+	if o.release && o.adopt {
+		return command.Usage("remote.release_takes_only_a_decision")
+	}
+	if !o.release && !o.adopt {
+		if o.base != "" {
+			if strings.TrimSpace(o.decision) == "" {
+				return command.Usage("remote.takeover_decision_required")
 			}
-			if !config.ValidAgentName(val) {
-				return nil, "", "", false, t("launch.unknown_agent", val)
+			if !api.CommitSHA(o.base) {
+				return command.Usage("remote.git_evidence_sha")
 			}
-			agent, agentSet, i = val, true, next
-		case strings.HasPrefix(arg, "--agent="):
-			val := strings.TrimPrefix(arg, "--agent=")
-			if !config.ValidAgentName(val) {
-				return nil, "", "", false, t("launch.unknown_agent", val)
+		}
+		return RequireMessage(c, "resume")
+	}
+	for _, name := range []string{"agent", "message", "message-file", "launcher", "timeout", "base"} {
+		if c.Flags().Changed(name) {
+			if o.release {
+				return command.Usage("remote.release_takes_only_a_decision")
 			}
-			agent, agentSet = val, true
-		case arg == "--launcher":
-			val, next, ok := takeValue(args, i)
-			if !ok {
-				return nil, "", "", false, t("launch.missing_launcher_value")
-			}
-			if !config.ValidLauncherName(val) {
-				return nil, "", "", false, t("launch.unknown_launcher", val)
-			}
-			launcher, i = val, next
-		case strings.HasPrefix(arg, "--launcher="):
-			val := strings.TrimPrefix(arg, "--launcher=")
-			if !config.ValidLauncherName(val) {
-				return nil, "", "", false, t("launch.unknown_launcher", val)
-			}
-			launcher = val
-		default:
-			rest = append(rest, arg)
+			return command.Usage("launch.adopt_takes_only_a_decision")
 		}
 	}
-	return rest, agent, launcher, agentSet, ""
+	switch {
+	case strings.TrimSpace(o.decision) == "" && o.release:
+		return command.Usage("remote.release_takes_only_a_decision")
+	case strings.TrimSpace(o.decision) == "":
+		return command.Usage("board.adopt_decision_required", task)
+	}
+	return nil
 }
 
-// RunStart implements kander start.
-func RunStart(args []string) int {
-	for _, arg := range args {
-		if arg == "-h" || arg == "--help" {
-			usage(os.Stdout, "start")
-			return 0
-		}
+func runStart(agent, launcher string, rest []string) int {
+	order := takeStartOrder()
+	auth := takeStartAuth()
+	var taskID string
+	if len(rest) == 0 && command.JSON() {
+		return command.FailStatus(2, command.Interactive(t("launch.interactive_select_task")))
 	}
-	rest, agent, launcher, _, message := parseAgentLauncher(args)
-	if message != "" {
-		usage(os.Stderr, "start")
-		fmt.Fprintln(os.Stderr, message)
-		return 2
-	}
-	var task string
-	for _, arg := range rest {
-		if strings.HasPrefix(arg, "-") {
-			return usageFail("start", "board.unknown_option", arg)
-		}
-		if task != "" {
-			return usageFail("start", "board.too_many_arguments")
-		}
-		task = arg
-	}
-	if _, err := config.Load(false); err != nil {
-		return fail(err)
-	}
-	root, err := boardRootFn()
-	if err != nil {
-		return fail(err)
-	}
-	if err := commandStart(root, agent, launcher, task); err != nil {
-		return exitLaunch(err)
-	}
-	return 0
-}
-
-// RunResume implements kander resume.
-func RunResume(args []string) int {
-	for _, arg := range args {
-		if arg == "-h" || arg == "--help" {
-			usage(os.Stdout, "resume")
-			return 0
-		}
-	}
-	args, dispatchOptions, dispatchErr := ParseDispatchOptions(args)
-	if dispatchErr != nil {
-		return fail(dispatchErr)
-	}
-	timeout := notifyDefaultTimeout
-	var message, messageFile, agent, launcher, decision string
-	var messageSet, agentSet, adopt, timeoutSet bool
-	var positional []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--message":
-			val, next, ok := takeValue(args, i)
-			if !ok {
-				return usageFail("resume", "launch.missing_message_value")
-			}
-			message, messageSet, i = val, true, next
-		case strings.HasPrefix(arg, "--message="):
-			message, messageSet = strings.TrimPrefix(arg, "--message="), true
-		case arg == "--message-file":
-			val, next, ok := takeValue(args, i)
-			if !ok {
-				return usageFail("resume", "launch.missing_message_file_value")
-			}
-			messageFile, i = val, next
-		case strings.HasPrefix(arg, "--message-file="):
-			messageFile = strings.TrimPrefix(arg, "--message-file=")
-		case arg == "--timeout":
-			val, next, ok := takeValue(args, i)
-			if !ok {
-				return usageFail("resume", "launch.missing_timeout_value")
-			}
-			n, err := strconv.ParseFloat(val, 64)
-			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-				return fail(launchError("launch.resume_timeout_must_be_a_finite_number_greater_than"))
-			}
-			timeout, timeoutSet, i = n, true, next
-		case strings.HasPrefix(arg, "--timeout="):
-			n, err := strconv.ParseFloat(strings.TrimPrefix(arg, "--timeout="), 64)
-			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-				return fail(launchError("launch.resume_timeout_must_be_a_finite_number_greater_than"))
-			}
-			timeout, timeoutSet = n, true
-		case arg == "--adopt":
-			adopt = true
-		case arg == "--decision":
-			val, next, ok := takeValue(args, i)
-			if !ok {
-				return usageFail("resume", "board.option_requires_a_value", arg)
-			}
-			decision, i = val, next
-		case strings.HasPrefix(arg, "--decision="):
-			decision = strings.TrimPrefix(arg, "--decision=")
-		case arg == "--agent":
-			val, next, ok := takeValue(args, i)
-			if !ok {
-				return usageFail("resume", "launch.missing_agent_value")
-			}
-			if !config.ValidAgentName(val) {
-				return usageFail("resume", "launch.unknown_agent", val)
-			}
-			agent, agentSet, i = val, true, next
-		case strings.HasPrefix(arg, "--agent="):
-			val := strings.TrimPrefix(arg, "--agent=")
-			if !config.ValidAgentName(val) {
-				return usageFail("resume", "launch.unknown_agent", val)
-			}
-			agent, agentSet = val, true
-		case arg == "--launcher":
-			val, next, ok := takeValue(args, i)
-			if !ok {
-				return usageFail("resume", "launch.missing_launcher_value")
-			}
-			if !config.ValidLauncherName(val) {
-				return usageFail("resume", "launch.unknown_launcher", val)
-			}
-			launcher, i = val, next
-		case strings.HasPrefix(arg, "--launcher="):
-			val := strings.TrimPrefix(arg, "--launcher=")
-			if !config.ValidLauncherName(val) {
-				return usageFail("resume", "launch.unknown_launcher", val)
-			}
-			launcher = val
-		default:
-			if strings.HasPrefix(arg, "-") {
-				return usageFail("resume", "board.unknown_option", arg)
-			}
-			positional = append(positional, arg)
-		}
-	}
-	if len(positional) != 1 {
-		return usageFail("resume", "launch.task_id_is_required")
-	}
-	if adopt && (agentSet || messageSet || messageFile != "" || launcher != "" || timeoutSet || dispatchOptions != (DispatchOptions{})) {
-		return usageFail("resume", "launch.adopt_takes_only_a_decision")
-	}
-	if adopt && strings.TrimSpace(decision) == "" {
-		return usageFail("resume", "board.adopt_decision_required", positional[0])
-	}
-	if !adopt && !agentSet && decision != "" {
-		return usageFail("resume", "launch.decision_needs_adopt_or_agent")
-	}
-	dispatchOptions.Decision = decision
-	if _, err := config.Load(false); err != nil {
-		return fail(err)
-	}
-	var agentPtr *string
-	if agentSet {
-		agentPtr = &agent
-	}
-	root, err := boardRootFn()
-	if err != nil {
-		return fail(err)
-	}
-	if adopt {
-		if err := commandAdopt(root, positional[0], decision); err != nil {
+	if len(rest) == 0 {
+		cfg, err := config.Load(false)
+		if err != nil {
 			return fail(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), remoteCall)
+		defer cancel()
+		ctx, session, _, finishOperation, err := openRemoteOperation(ctx, cfg)
+		if err != nil {
+			return fail(err)
+		}
+		defer finishOperation()
+		selected, err := remote.SelectTask(ctx, session, "todo", os.Stdin, os.Stdout)
+		if err != nil {
+			return fail(err)
+		}
+		taskID = selected.TaskID
+	} else {
+		taskID = rest[0]
+	}
+	if order != "" && launcher == "foreground" && !command.JSON() {
+		if err := runSharedOrder(order, taskID, agent); err != nil {
+			return exitLaunch(err)
 		}
 		return 0
 	}
-	if err := commandResume(root, agentPtr, launcher, positional[0], message, messageFile, messageSet, timeout, dispatchOptions); err != nil {
+	interrupt := installLaunchInterrupt()
+	defer interrupt.close()
+	result, err := launchRemote(remoteLaunchInput{Agent: agent, Launcher: launcher, TaskID: taskID, StartOrder: order, StartAuth: auth, Interrupt: interrupt})
+	interrupt.finish()
+	for _, warning := range result.Warnings {
+		command.Notify("launch_warning", warning)
+	}
+	if err != nil {
 		return exitLaunch(err)
+	}
+	if result.Superseded {
+		return supersededExit("start", result.TaskID, result.Plan, result.Outcome)
+	}
+	return startedExit("start", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome)
+}
+
+func runResume(c *cobra.Command, task string, o resumeOptions) int {
+	cfg, err := config.Load(false)
+	if err != nil {
+		return fail(err)
+	}
+	if err := remote.RequireBinding(cfg); err != nil {
+		return fail(err)
+	}
+	if o.release {
+		if err := commandRemoteRelease(cfg, task, o.decision); err != nil {
+			return fail(err)
+		}
+		return resumeActionExit("release", task)
+	}
+	if o.adopt {
+		if err := commandRemoteAdopt(cfg, task, o.decision); err != nil {
+			return fail(err)
+		}
+		return resumeActionExit("adopt", task)
+	}
+	var agentPtr *string
+	if c.Flags().Changed("agent") {
+		agentPtr = &o.agent
+	}
+	return runRemoteResume(cfg, agentPtr, o.launcher, task, o.message, o.messageFile, c.Flags().Changed("message"), o.timeout, o.decision, o.base)
+}
+
+func resumeActionExit(action, task string) int {
+	if command.JSON() {
+		return command.Result(struct {
+			Action string `json:"action"`
+			TaskID string `json:"task_id"`
+		}{action, task})
 	}
 	return 0
 }

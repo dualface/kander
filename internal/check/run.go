@@ -2,97 +2,107 @@ package check
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/liveness"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/cli"
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/liveness"
 )
 
-// Run is the kander check command. delivery and overlap are board-free Git
-// analyzers; every other form delegates to the existing liveness runner.
-func Run(args []string) int {
-	if len(args) == 0 {
-		return liveness.RunCheck(args)
-	}
-	if args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(os.Stdout, config.CommandUsage("check"))
-		return 0
-	}
-	switch args[0] {
-	case checkDelivery, checkOverlap:
-		return runMode(args[0], args[1:])
-	default:
-		return liveness.RunCheck(args)
-	}
+func init() { cli.Register(NewCommand) }
+
+type options struct {
+	base   string
+	commit string
+	source string
+	head   string
 }
 
-func runMode(mode string, args []string) int {
-	opt, parseErr := parseOptions(mode, args)
-	if opt.help && parseErr == nil {
-		fmt.Fprintln(os.Stdout, config.CommandUsage("check"))
-		return 0
+func (opt options) validate(mode string) *CheckError {
+	switch {
+	case mode == checkDelivery && strings.TrimSpace(opt.base) == "":
+		return usageErr(t("check.missing_base"))
+	case mode == checkOverlap && strings.TrimSpace(opt.source) == "":
+		return usageErr(t("check.missing_source"))
+	case mode == checkDelivery && strings.TrimSpace(opt.commit) == "":
+		return usageErr(t("check.missing_flag_value", "--commit"))
+	case mode == checkOverlap && strings.TrimSpace(opt.head) == "":
+		return usageErr(t("check.missing_flag_value", "--head"))
 	}
-	if parseErr != nil {
-		return writeModeError(mode, opt.json, parseErr, exitUsage)
+	return nil
+}
+
+func usageErr(message string) *CheckError {
+	return &CheckError{Code: errCodeUsage, Message: message}
+}
+
+func NewCommand() *cobra.Command {
+	var all bool
+	c := command.RequireProject(&cobra.Command{
+		Use:  "check [task-id...]",
+		Args: cobra.ArbitraryArgs,
+		RunE: func(_ *cobra.Command, tasks []string) error { return command.Exit(liveness.RunCheckRemote(tasks, all)) },
+	})
+	c.Flags().BoolVar(&all, "all", false, "")
+	c.AddCommand(newModeCommand(checkDelivery), newModeCommand(checkOverlap))
+	return c
+}
+
+func newModeCommand(mode string) *cobra.Command {
+	opt := options{commit: "HEAD", head: "HEAD"}
+	c := &cobra.Command{
+		Use:  mode,
+		Args: command.Args(0, 0),
+		RunE: func(*cobra.Command, []string) error {
+			if parseErr := opt.validate(mode); parseErr != nil {
+				return command.UsageText(escapeText(parseErr.Message))
+			}
+			return command.Exit(runMode(mode, opt))
+		},
 	}
+	if mode == checkDelivery {
+		command.Once(c.Flags(), &opt.base, "base", "")
+		command.Once(c.Flags(), &opt.commit, "commit", "")
+	} else {
+		command.Once(c.Flags(), &opt.source, "source", "")
+		command.Once(c.Flags(), &opt.head, "head", "")
+	}
+	return c
+}
+
+func runMode(mode string, opt options) int {
 	ctx, cancel := context.WithTimeout(context.Background(), gitOverallLimit)
 	defer cancel()
 	git := newGitRunner(nil)
 	switch mode {
 	case checkDelivery:
 		result, code := runDelivery(ctx, git, opt.base, opt.commit)
-		return writeDelivery(opt.json, result, code)
+		return writeResult(result, result.Status, result.Error, func() string { return humanDelivery(result) }, code)
 	default:
 		result, code := runOverlap(ctx, git, opt.source, opt.head)
-		return writeOverlap(opt.json, result, code)
+		return writeResult(result, result.Status, result.Error, func() string { return humanOverlap(result) }, code)
 	}
 }
 
-func writeModeError(mode string, jsonMode bool, errInfo *CheckError, code int) int {
-	if jsonMode {
-		var payload any
-		if mode == checkDelivery {
-			payload = deliveryError(errInfo.Code, errInfo.Message)
-		} else {
-			payload = overlapError(errInfo.Code, errInfo.Message)
-		}
-		if writeErr := writeJSON(payload); writeErr != nil {
-			fmt.Fprintln(os.Stderr, "kander: "+t("check.internal"))
-			return exitExec
-		}
-		return code
-	}
-	fmt.Fprintln(os.Stderr, config.CommandUsage("check"))
-	fmt.Fprintln(os.Stderr, "kander: "+escapeText(errInfo.Message))
-	return code
+func failure(info *CheckError) error {
+	code := "check_" + strings.ReplaceAll(info.Code, "-", "_")
+	return command.Coded(code, errors.New(info.Message))
 }
 
-func writeDelivery(jsonMode bool, result DeliveryResult, code int) int {
-	if jsonMode {
-		if writeErr := writeJSON(result); writeErr != nil {
-			return writeJSONOrFallback(deliveryError(errCodeInternal, t("check.internal")), checkDelivery)
+func writeResult(result any, status string, checkErr *CheckError, human func() string, code int) int {
+	if command.JSON() {
+		if status == statusError {
+			return command.FailStatus(code, failure(checkErr))
 		}
-		return code
+		return command.ResultStatus(result, code)
 	}
-	text := humanDelivery(result)
-	if result.Status == statusError {
-		fmt.Fprint(os.Stderr, text)
-		return code
-	}
-	fmt.Fprint(os.Stdout, text)
-	return code
-}
-
-func writeOverlap(jsonMode bool, result OverlapResult, code int) int {
-	if jsonMode {
-		if writeErr := writeJSON(result); writeErr != nil {
-			return writeJSONOrFallback(overlapError(errCodeInternal, t("check.internal")), checkOverlap)
-		}
-		return code
-	}
-	text := humanOverlap(result)
-	if result.Status == statusError {
+	text := human()
+	if status == statusError {
 		fmt.Fprint(os.Stderr, text)
 		return code
 	}

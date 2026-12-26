@@ -2,48 +2,41 @@ package review
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"syscall"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 func executeReview(ctx reviewContext, abort <-chan os.Signal) int {
+	finish := func(code int, reason string) int {
+		if ctx.archive != nil {
+			if reason != "" {
+				ctx.archive.reason = reason
+			}
+			return ctx.archive.finish(code)
+		}
+		return code
+	}
 	runtimeDir, err := fs.CreatePrivateTempDir(ctx.tempRoot, ctx.agent+"-review.")
 	if err != nil {
-		userError(config.Text(
-			"review.could_not_create_the_private_review_runtime", err.Error(),
-		))
-		if ctx.archive != nil {
-			ctx.archive.reason = err.Error()
-			return ctx.archive.finish(1)
-		}
-		return 1
+		userError(config.Text("review.could_not_create_the_private_review_runtime", err.Error()))
+		return finish(1, err.Error())
 	}
 	code := executeInRuntime(ctx, runtimeDir, abort)
 	if cleanup := runtimeDir.Close(); cleanup != nil {
-		userError(config.Text(
-			"review.could_not_safely_clean_the_private_review_runtime", cleanup.Error(),
-		))
-		if ctx.archive != nil {
-			ctx.archive.reason = cleanup.Error()
-			return ctx.archive.finish(2)
-		}
-		return 2
+		userError(config.Text("review.could_not_safely_clean_the_private_review_runtime", cleanup.Error()))
+		return finish(2, cleanup.Error())
 	}
-	if ctx.archive != nil {
-		return ctx.archive.finish(code)
-	}
-	return code
+	return finish(code, "")
 }
 
-// existingDir returns dir when it names an existing directory and "" otherwise,
-// so an argv element built from it is dropped when the directory is missing.
 func existingDir(dir string) string {
 	if info, err := os.Stat(dir); dir != "" && err == nil && info.IsDir() {
 		return dir
@@ -51,8 +44,6 @@ func existingDir(dir string) string {
 	return ""
 }
 
-// reviewReadGroups returns the local groups the embedded definition of agent grants read access to the review
-// runtime. They apply only on Windows; other platforms get nil.
 func reviewReadGroups(agent string) []string {
 	if goruntime.GOOS != "windows" {
 		return nil
@@ -84,15 +75,16 @@ func executeInRuntime(ctx reviewContext, runtimeDir *fs.TempDir, abort <-chan os
 	timedOut := false
 	outputPrinted := false
 
-	fail := func(err error) {
+	fail := func(err error) int {
 		var ge *gateError
 		if errors.As(err, &ge) {
 			failure = ge
 			exitCode = ge.code
-			return
+			return exitCode
 		}
 		failure = newGate(2, "review.review_runtime_i_o_failed", runtime, err.Error())
 		exitCode = 2
+		return exitCode
 	}
 
 	collect := func(recheck bool) (processCollection, error) {
@@ -131,23 +123,20 @@ func executeInRuntime(ctx reviewContext, runtimeDir *fs.TempDir, abort <-chan os
 			}
 			exitCode = 2
 		} else if reviewStarted && !targetIsUnchanged(ctx) {
+			msg := config.Text("review.review_modified_the_target_worktree", ctx.settings.name, ctx.root)
 			if ctx.archive != nil {
-				ctx.archive.reason = config.Text("review.review_modified_the_target_worktree", ctx.settings.name, ctx.root)
+				ctx.archive.reason = msg
 			}
-			userError(config.Text(
-				"review.review_modified_the_target_worktree", ctx.settings.name, ctx.root,
-			))
+			userError(msg)
 			exitCode = 2
 		}
 		if ctx.archive != nil && exitCode != 0 && !outputPrinted {
-			printFile(outputRoot, outputFile, os.Stdout)
+			printFile(outputRoot, outputFile, reportStream())
 		}
 	}()
 
 	readGroups := reviewReadGroups(ctx.agent)
 	taskContext := ctx.taskContext
-	// A reviewer whose sandbox accounts get read access to the runtime cannot read a spec outside it, so the spec
-	// is snapshotted into the runtime for it as well.
 	if (ctx.archive != nil || ctx.settings.snapshotSpec || len(readGroups) > 0) && ctx.taskSpec != "" {
 		snapshot := filepath.Join(runtime, "task-spec.md")
 		var snapshotErr error
@@ -160,34 +149,27 @@ func executeInRuntime(ctx reviewContext, runtimeDir *fs.TempDir, abort <-chan os
 			snapshotErr = copySpecSnapshot(ctx.taskSpec, runtime, snapshot)
 		}
 		if snapshotErr != nil {
-			fail(newGate(2,
-				"review.could_not_snapshot_spec_file_for", ctx.settings.name, ctx.taskSpec,
-			))
-			return exitCode
+			return fail(newGate(2, "review.could_not_snapshot_spec_file_for", ctx.settings.name, ctx.taskSpec))
 		}
 		taskContext = "Authoritative spec file: " + snapshot + ". Read it completely before reviewing."
 	}
-	if err := writeEvidence(ctx, runtime, evidenceFile); err != nil {
-		fail(err)
-		return exitCode
+	largestEvidenceSection, err := writeEvidence(ctx, runtime, evidenceFile)
+	if err != nil {
+		return fail(err)
 	}
 	contract, err := buildReviewContract(ctx)
 	if err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 	if err := fs.WriteTextAtomic(runtime, contractFile, contract, false); err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 	if err := fs.MakeRegularFileReadOnly(runtime, contractFile); err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 	promptBody, err := buildPrompt(ctx, evidenceFile, taskContext)
 	if err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 	paths, err := config.CurrentInstallPaths()
 	if err != nil {
@@ -195,23 +177,19 @@ func executeInRuntime(ctx reviewContext, runtimeDir *fs.TempDir, abort <-chan os
 	}
 	ctx.rulesDir = existingDir(paths.RulesDir)
 	if err := process.WriteTaskFile(runtime, promptFile, promptBody, process.TaskFileTrailerFor(paths.RulesDir)); err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
-	promptOnDisk, readPromptErr := fs.ReadRegularFile(runtime, promptFile)
-	if readPromptErr != nil {
-		fail(readPromptErr)
-		return exitCode
+	promptOnDisk, err := fs.ReadRegularFile(runtime, promptFile)
+	if err != nil {
+		return fail(err)
 	}
 	ctx.instruction, err = reviewInstruction(paths.RulesDir, ctx.role, promptFile)
 	if err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 	if ctx.settings.stdin == config.ReviewStdinInstruction {
 		if err := fs.WriteTextAtomic(runtime, stdinFile, ctx.instruction+"\n", false); err != nil {
-			fail(err)
-			return exitCode
+			return fail(err)
 		}
 	}
 	ctx.promptFilePaths = map[string]string{}
@@ -226,68 +204,51 @@ func executeInRuntime(ctx reviewContext, runtimeDir *fs.TempDir, abort <-chan os
 			"output":          outputFile,
 		}, config.ReviewPromptFilePlaceholders())
 		if expErr != nil {
-			fail(newGateMsg(2, expErr.Error()))
-			return exitCode
+			return fail(newGateMsg(2, expErr.Error()))
 		}
 		dest := filepath.Join(runtime, filepath.FromSlash(file.Path))
 		if err := fs.WriteTextAtomic(runtime, dest, rendered, false); err != nil {
-			fail(err)
-			return exitCode
+			return fail(err)
 		}
 		abs, absErr := filepath.Abs(dest)
 		if absErr != nil {
-			fail(absErr)
-			return exitCode
+			return fail(absErr)
 		}
 		ctx.promptFilePaths[file.Name] = abs
 	}
-	// Every reviewer input is in place: on Windows the embedded definition may name local groups, such as the
-	// codex sandbox accounts, that need read-only access to them. Other platforms and agents change nothing.
 	if err := runtimeDir.GrantLocalGroupRead(readGroups); err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
-	for _, path := range []string{outputFile, stdoutFile, errorFile} {
-		if ctx.archive != nil {
-			continue
-		}
-		if err := fs.WriteTextAtomic(outputRoot, path, "", false); err != nil {
-			fail(err)
-			return exitCode
+	if ctx.archive == nil {
+		for _, path := range []string{outputFile, stdoutFile, errorFile} {
+			if err := fs.WriteTextAtomic(outputRoot, path, "", false); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	inv, processCWD, err := reviewerArguments(ctx, runtime, outputFile, promptFile)
 	if err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 
 	var promptStream *os.File
 	if ctx.settings.stdin == config.ReviewStdinInstruction {
 		promptStream, err = fs.OpenRegularFileIfExists(runtime, stdinFile)
-		if err != nil {
-			fail(err)
-			return exitCode
-		}
-		defer promptStream.Close()
 	} else {
 		promptStream, err = os.OpenFile(os.DevNull, os.O_RDONLY, 0)
-		if err != nil {
-			fail(err)
-			return exitCode
-		}
-		defer promptStream.Close()
 	}
+	if err != nil {
+		return fail(err)
+	}
+	defer promptStream.Close()
 	stdoutStream, err := fs.OpenWritableRegularFile(outputRoot, stdoutFile)
 	if err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 	defer stdoutStream.Close()
 	errorStream, err := fs.OpenWritableRegularFile(outputRoot, errorFile)
 	if err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 	defer errorStream.Close()
 
@@ -295,21 +256,18 @@ func executeInRuntime(ctx reviewContext, runtimeDir *fs.TempDir, abort <-chan os
 	if ctx.settings.output.Source == process.SourceStdout {
 		out, openErr := fs.OpenWritableRegularFile(outputRoot, outputFile)
 		if openErr != nil {
-			fail(openErr)
-			return exitCode
+			return fail(openErr)
 		}
 		defer out.Close()
 		reviewerStdout = out
 	}
 
 	if ctx.archive != nil {
-		if err = ctx.archive.snapshotRuntime(runtime); err != nil {
-			fail(err)
-			return exitCode
+		if err = ctx.archive.snapshotRuntime(runtime, largestEvidenceSection); err != nil {
+			return fail(err)
 		}
 		if err = ctx.archive.phase("launching", "unknown"); err != nil {
-			fail(err)
-			return exitCode
+			return fail(err)
 		}
 	}
 	lp, err = launchProcess(inv, processCWD, promptStream, reviewerStdout, errorStream)
@@ -317,48 +275,35 @@ func executeInRuntime(ctx reviewContext, runtimeDir *fs.TempDir, abort <-chan os
 		if ctx.archive != nil {
 			ctx.archive.run.LaunchStatus = "not_started"
 		}
-		fail(newGate(127,
-			"review.could_not_start_cli", ctx.settings.name, err.Error(),
-		))
-		return exitCode
+		return fail(newGate(127, "review.could_not_start_cli", ctx.settings.name, err.Error()))
 	}
 	reviewStarted = true
 	if ctx.archive != nil {
 		if err = ctx.archive.phase("running", "started"); err != nil {
-			fail(err)
-			return exitCode
+			return fail(err)
 		}
 	}
 	exitCode, timedOut = monitorProcess(ctx, outputRoot, lp, errorFile, abort)
 	collection, collectErr := collect(exitCode == 0 && !timedOut)
 	if collectErr != nil {
-		fail(collectErr)
-		return exitCode
+		return fail(collectErr)
 	}
 	if exitCode == 0 && collection.lingering {
-		fail(processRejection(ctx.settings.name, collection))
-		return exitCode
+		return fail(processRejection(ctx.settings.name, collection))
 	}
 	if timedOut || exitCode != 0 {
 		outputPrinted = true
-		printFile(outputRoot, errorFile, os.Stderr)
-		printFile(outputRoot, stdoutFile, os.Stdout)
-		printFile(outputRoot, outputFile, os.Stdout)
+		printFile(outputRoot, errorFile, remarkStream())
+		printFile(outputRoot, stdoutFile, reportStream())
+		printFile(outputRoot, outputFile, reportStream())
 		return exitCode
 	}
-	errorOutput, readErr := fs.ReadRegularFile(outputRoot, errorFile)
-	if readErr != nil {
-		fail(readErr)
-		return exitCode
-	}
-	if len(errorOutput) > 0 {
-		_, _ = os.Stderr.Write(errorOutput)
-		syncStream(os.Stderr)
+	if err := reportReviewerRemarks(ctx, outputRoot, errorFile); err != nil {
+		return fail(err)
 	}
 	outputPrinted = true
 	if err := parseReviewOutput(ctx, outputRoot, outputFile, stdoutFile); err != nil {
-		fail(err)
-		return exitCode
+		return fail(err)
 	}
 	exitCode = 0
 	return exitCode
@@ -382,27 +327,19 @@ func monitorProcess(ctx reviewContext, runtime string, lp *launchedProcess, erro
 		default:
 		}
 		if time.Since(started) >= time.Duration(ctx.settings.maxRuntime)*time.Second {
-			userError(config.Text(
-				"review.review_exceeded_seconds", ctx.settings.name, itoa(ctx.settings.maxRuntime),
-			))
+			userError(config.Text("review.review_exceeded_seconds", ctx.settings.name, itoa(ctx.settings.maxRuntime)))
 			return 124, true
 		}
 		now := time.Now()
 		if !now.Before(nextCheck) {
 			elapsed := int(now.Sub(started).Seconds())
-			msg := config.Text(
-				"review.review_is_still_running_after_s", ctx.settings.name, itoa(elapsed),
-			)
-			_, _ = os.Stderr.WriteString(msg + "\n")
+			msg := config.Text("review.review_is_still_running_after_s", ctx.settings.name, itoa(elapsed))
+			_, _ = io.WriteString(remarkStream(), msg+"\n")
 			printErrorTail(runtime, errorFile)
 			nextCheck = nextCheck.Add(time.Duration(ctx.settings.checkInterval) * time.Second)
 		}
-		remaining := time.Duration(ctx.settings.maxRuntime)*time.Second - time.Since(started)
-		if remaining < 10*time.Millisecond {
-			remaining = 10 * time.Millisecond
-		}
-		slice := monitorSlice(ctx, remaining)
-		timer := time.NewTimer(slice)
+		remaining := max(time.Duration(ctx.settings.maxRuntime)*time.Second-time.Since(started), 10*time.Millisecond)
+		timer := time.NewTimer(monitorSlice(ctx, remaining))
 		select {
 		case <-lp.waitDone:
 			timer.Stop()
@@ -424,12 +361,6 @@ func signalExitCode(sig os.Signal) int {
 	return 130
 }
 
-// reviewInstruction renders the one-line instruction handed to the reviewer (argv or stdin). It
-// leaves the report language requirement in the review contract.
 func reviewInstruction(rulesDir, role, promptFile string) (string, error) {
-	line, err := process.TaskFileInstruction(rulesDir, "Perform the "+role+" review.", promptFile)
-	if err != nil {
-		return "", err
-	}
-	return line, nil
+	return process.TaskFileInstruction(rulesDir, "Perform the "+role+" review.", promptFile)
 }

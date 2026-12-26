@@ -9,11 +9,81 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/process"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
+
+func prepareAgentLaunch(launcher, projectDir, verb, agent string, cfg *config.Config, warn func(string), check func(LaunchPlan) error) (LaunchPlan, *process.AgentProgram, error) {
+	return prepareAgentLaunchFor(launcher, projectDir, verb, agent, cfg, warn, check, false)
+}
+
+func prepareAgentLaunchFor(launcher, projectDir, verb, agent string, cfg *config.Config, warn func(string), check func(LaunchPlan) error, allowBackground bool) (LaunchPlan, *process.AgentProgram, error) {
+	return prepareAgentLaunchWithOptions(launcher, projectDir, verb, agent, cfg, warn, check, launchPrepareOptions{AllowBackground: allowBackground})
+}
+
+func prepareAgentLaunchWithOptions(launcher, projectDir, verb, agent string, cfg *config.Config, warn func(string), check func(LaunchPlan) error, opts launchPrepareOptions) (LaunchPlan, *process.AgentProgram, error) {
+	plan, err := prepareLaunchWithOptions(launcher, projectDir, verb, opts)
+	if err != nil {
+		return LaunchPlan{}, nil, err
+	}
+	if check != nil {
+		if err := check(plan); err != nil {
+			return LaunchPlan{}, nil, err
+		}
+	}
+	if err := applyAgentDelivery(&plan, cfg, agent); err != nil {
+		return LaunchPlan{}, nil, err
+	}
+	plan.warning = warn
+	program, err := requireAgentProgram(agent, cfg)
+	if err != nil {
+		return LaunchPlan{}, nil, err
+	}
+	return plan, program, nil
+}
+
+var (
+	observeStartedFn = process.ObserveStarted
+	bootIdentityFn   = process.BootIdentity
+)
+
+func bindDirectProcessRecorder(plan *LaunchPlan, onObserved func(process.ProcessFacts), record func(process.ProcessFacts, string) error, warn func(string)) {
+	if plan.capabilities().Container {
+		return
+	}
+	plan.processRecord = func(pid int, running func() bool) <-chan struct{} {
+		done := make(chan struct{})
+		defer close(done)
+		facts, err := observeStartedFn(context.Background(), pid, running)
+		if err == nil {
+			if onObserved != nil {
+				onObserved(facts)
+			}
+			var bootID string
+			bootID, err = bootIdentityFn()
+			if err == nil {
+				err = record(facts, bootID)
+			}
+		}
+		if err != nil && warn != nil {
+			warn(err.Error() + "\n")
+		}
+		return done
+	}
+}
+
+func waitForegroundExit(outcome LaunchOutcome, exitErrKey string) error {
+	code, err := outcome.Wait()
+	if err != nil {
+		return launchError("launch.failed_to_start_agent", err.Error())
+	}
+	if code != 0 {
+		return launchError(exitErrKey, itoa(code))
+	}
+	return nil
+}
 
 func launchAgent(
 	plan LaunchPlan,
@@ -25,6 +95,7 @@ func launchAgent(
 	agentSession *AgentSession,
 	durable ...bool,
 ) (LaunchOutcome, error) {
+	plan.diagnostics.at(phaseContainer)
 	backend := plan.backend()
 	caps := backend.Capabilities()
 	var created terminal.Address
@@ -32,17 +103,22 @@ func launchAgent(
 	stop := func() string { return "" }
 	sendAttempted := false
 	fail := func(err error) error {
-
-		if sendAttempted && len(durable) > 0 && durable[0] && plan.PromptDelivery.Mode != "pane" {
+		plan.diagnostics.capture(plan, running, err)
+		if sendAttempted && len(durable) > 0 && durable[0] && !plan.usesPanePrompt() {
+			if plan.judgeFailure() == verdictSuperseded {
+				return &LaunchFailure{Err: err, Verdict: verdictSuperseded, Outcome: running}
+			}
 			return &LaunchFailure{Err: err, DeliveryUnknown: true, Outcome: running}
 		}
-
 		if verdict := plan.judgeFailure(); verdict != verdictCleanup {
 			return &LaunchFailure{Err: err, Verdict: verdict, Outcome: running}
 		}
 		return &LaunchFailure{Err: err, CloseError: stop(), Outcome: running}
 	}
 	if !caps.Container {
+		if err := plan.agentCommandSending(); err != nil {
+			return LaunchOutcome{}, fail(err)
+		}
 		handle, err := startProcessFn(invocation.Argv, invocation.Env, filepath.Dir(root), caps.Detached)
 		if err != nil {
 			return LaunchOutcome{}, fail(launchError("launch.failed_to_start_agent", err.Error()))
@@ -59,6 +135,7 @@ func launchAgent(
 			}
 			return ""
 		}
+		plan.diagnostics.at(phaseSession)
 		if paneSession != nil {
 			sess, err := paneSession()
 			if err != nil {
@@ -73,6 +150,9 @@ func launchAgent(
 				}
 			}
 		}
+		if plan.rename.command != "" {
+			plan.warn(t("launch.rename_no_pane"))
+		}
 		return running, nil
 	}
 	startupDir := filepath.Dir(root)
@@ -83,7 +163,7 @@ func launchAgent(
 	if err != nil {
 		return LaunchOutcome{}, fail(err)
 	}
-	paneDelivery := plan.PromptDelivery.Mode == "pane"
+	paneDelivery := plan.usesPanePrompt()
 	locateNow := location
 	if paneDelivery {
 		locateNow = nil
@@ -101,49 +181,72 @@ func launchAgent(
 		}
 		return ""
 	}
-
+	if err := plan.interruption(); err != nil {
+		return LaunchOutcome{}, fail(err)
+	}
 	if placer, ok := backend.(terminal.ContainerPlacer); ok {
 		if note := placer.PlaceContainer(conn, address, plan.Target, name); note != "" {
 			plan.warn(t("launch.warning_container_placement", note))
+		}
+		if err := plan.interruption(); err != nil {
+			return LaunchOutcome{}, fail(err)
 		}
 	}
 	readyTimeout := plan.launchTimeout(terminal.DefaultReadyTimeout)
 	if err := backend.WaitReady(conn, address.Pane, int(readyTimeout/time.Millisecond)); err != nil {
 		return LaunchOutcome{}, fail(err)
 	}
+	if err := plan.interruption(); err != nil {
+		return LaunchOutcome{}, fail(err)
+	}
 	outcome := LaunchOutcome{Container: address.Container, Pane: address.Pane}
 	if locateNow != nil {
+		plan.diagnostics.at(phaseLocation)
 		if err := locateNow(outcome); err != nil {
 			return LaunchOutcome{}, fail(err)
 		}
+		if err := plan.interruption(); err != nil {
+			return LaunchOutcome{}, fail(err)
+		}
+	}
+	plan.diagnostics.at(phaseContainer)
+	if err := plan.agentCommandSending(); err != nil {
+		return LaunchOutcome{}, fail(err)
 	}
 	sendAttempted = true
 	if err := backend.RunCommand(conn, address.Pane, quotedPaneCwd(startupDir), command, !runtimeWindows()); err != nil {
 		return LaunchOutcome{}, fail(err)
 	}
-	switch watchPaneEntry(plan, address.Pane, startupDir) {
+	entry, err := watchPaneEntry(plan, address.Pane, startupDir)
+	if err != nil {
+		return LaunchOutcome{}, fail(err)
+	}
+	switch entry {
 	case paneUnconfirmed:
-
 		return LaunchOutcome{}, fail(launchError("launch.agent_start_unconfirmed", startupDir))
 	case paneGone:
-
 		stop = func() string { return "" }
 		fallthrough
 	case paneDead:
-
 		sendAttempted = false
 		return LaunchOutcome{}, fail(launchError("launch.pane_ended_before_agent_started", startupDir))
 	}
 	if paneDelivery {
-		if err := completePaneDelivery(plan, outcome); err != nil {
+		if err := completePaneDelivery(plan, outcome, name); err != nil {
 			return LaunchOutcome{}, fail(err)
 		}
 		if location != nil {
+			plan.diagnostics.at(phaseLocation)
 			if err := location(outcome); err != nil {
 				return LaunchOutcome{}, fail(err)
 			}
 		}
+	} else if plan.rename.command != "" {
+		if err := renameAgentSession(plan, outcome, name); err != nil {
+			return LaunchOutcome{}, fail(err)
+		}
 	}
+	plan.diagnostics.at(phaseSession)
 	if paneSession != nil {
 		sess, err := paneSession()
 		if err != nil {
@@ -152,7 +255,7 @@ func launchAgent(
 		if agentSession != nil {
 			*agentSession = sess
 		}
-		if caps.PaneMetadata {
+		if !plan.skipSessionMarker && caps.PaneMetadata {
 			if err := backend.SetSessionMarker(conn, address.Pane, sess.Reference); err != nil {
 				return LaunchOutcome{}, fail(err)
 			}
@@ -170,10 +273,14 @@ func launchAgent(
 	return outcome, nil
 }
 
-// reportAgentSession reports the session identity out of band within a short
-// budget. A failure only warns: it never fails the launch or closes the pane.
-func reportAgentSession(plan LaunchPlan, pane string, session AgentSession, warn func(string)) {
+func (plan LaunchPlan) agentCommandSending() error {
+	if plan.beforeAgentCommand == nil {
+		return nil
+	}
+	return plan.beforeAgentCommand()
+}
 
+func reportAgentSession(plan LaunchPlan, pane string, session AgentSession, warn func(string)) {
 	if session.Reference == "" || plan.sessionFileDeclared {
 		return
 	}
@@ -194,11 +301,7 @@ func reportAgentSession(plan LaunchPlan, pane string, session AgentSession, warn
 		last = err
 		remaining := report.Deadline.Sub(nowFn())
 		if remaining > 0 {
-			d := notifyPollInterval
-			if remaining < d {
-				d = remaining
-			}
-			sleepFn(d)
+			sleepFn(min(notifyPollInterval, remaining))
 		}
 	}
 	warn(t(
@@ -213,64 +316,29 @@ func trimNL(s string) string {
 	return s
 }
 
-func rollbackLaunch(root string, moved board.Entry, originalState string, failure *LaunchFailure, originalText *string) error {
-	var rollbackErrors []string
-	if originalText != nil {
-		if err := board.RollbackDocument(root, moved, *originalText, originalState); err != nil {
-			rollbackErrors = append(rollbackErrors, t("launch.failed_to_restore_document", err.Error()))
-		}
-	}
-	primary := failure.Err
-	if len(rollbackErrors) > 0 {
-		msg := t(
-			"launch.start_and_rollback_both_failed_task_remains_in", moved.State, primary.Error(),
-		)
-		extras := []string{}
-		if failure.CloseError != "" {
-			extras = append(extras, failure.CloseError)
-		}
-		extras = append(extras, rollbackErrors...)
-		return launchError(msg+joinSemi(extras), msg+joinSemi(extras))
-	}
-	if failure.CloseError != "" {
-		return launchError("launch.value", primary.Error(), failure.CloseError)
-	}
-	return primary
-}
-
-func joinSemi(items []string) string {
-	out := ""
-	for i, item := range items {
-		if i > 0 {
-			out += "; "
-		}
-		out += item
-	}
-	return out
-}
-
-func reportLaunch(verb string, entry board.Entry, agentName string, plan LaunchPlan, outcome LaunchOutcome) error {
+func reportLaunch(verb string, entry board.Entry, tier, agentName string, plan LaunchPlan, outcome LaunchOutcome) error {
 	scale := entry.Kind
 	if id, ok := map[string]string{"large": "launch.large_task", "small": "launch.small_task"}[entry.Kind]; ok {
 		scale = t(id)
 	}
+	if tier == "" && entry.Kind != "" {
+		tier = config.LegacyExecutionTierForSize(entry.Kind)
+	}
+	if outcome.Replayed {
+		fmt.Println(t("remote.launch_already_confirmed", entry.TaskID))
+		if entry.Kind != "" || tier != "" || agentName != "" {
+			fmt.Println(t("launch.scale_agent", verb, entry.TaskID, scale, tier, agentName))
+		}
+		return nil
+	}
 	head := t(
-		"launch.scale_agent", verb, entry.TaskID, scale, agentName,
+		"launch.scale_agent", verb, entry.TaskID, scale, tier, agentName,
 	)
 	caps := plan.capabilities()
 	switch {
 	case !caps.Container && !caps.Detached:
 		fmt.Println(t("launch.launcher_foreground", head))
-		code, err := outcome.Wait()
-		if err != nil {
-			return launchError("launch.failed_to_start_agent", err.Error())
-		}
-		if code != 0 {
-			return launchError(
-				"launch.agent_started_but_exited_with_status_task_remains_in", itoa(code),
-			)
-		}
-		return nil
+		return waitForegroundExit(outcome, "launch.agent_started_but_exited_with_status_task_remains_in")
 	case caps.Detached:
 		pid := 0
 		if outcome.Process != nil {
@@ -307,83 +375,6 @@ func validateLivenessTimeout(timeout float64, command string) error {
 	return nil
 }
 
-func validateResumedAgent(plan LaunchPlan, outcome LaunchOutcome, session AgentSession, timeout float64) error {
-	return validateResumedAgentReceipt(plan, outcome, session, timeout, nil)
-}
-
-func validateResumedAgentReceipt(plan LaunchPlan, outcome LaunchOutcome, session AgentSession, timeout float64, receipt func() (bool, error)) error {
-	deadline := nowFn().Add(time.Duration(timeout * float64(time.Second)))
-	for {
-		if receipt != nil {
-			consumed, err := receipt()
-			if err != nil {
-				return err
-			}
-			if consumed {
-				return nil
-			}
-		}
-		if !plan.capabilities().Container {
-			if outcome.Poll != nil {
-				if code := outcome.Poll(); code != nil {
-					return launchError(
-						"launch.resumed_agent_exited_during_the_liveness_observation_period_exit", itoa(*code),
-					)
-				}
-			}
-			if !nowFn().Before(deadline) {
-				return nil
-			}
-			remaining := deadline.Sub(nowFn())
-			d := notifyPollInterval
-			if remaining < d {
-				d = remaining
-			}
-			sleepFn(d)
-			continue
-		}
-		remaining := deadline.Sub(nowFn())
-		if remaining <= 0 {
-			return launchError("launch.resumed_agent_liveness_check_timed_out")
-		}
-		ok := false
-		if plan.capabilities().AgentIdentity {
-			ctx, cancel := probe.TimeoutContext(remaining)
-			pane, err := plan.backend().PaneFacts(ctx, probeConn(plan), outcome.Pane)
-			verdict := terminal.SessionUncertain
-			if err == nil && !pane.Gone {
-				verdict, _ = terminal.MatchAgentSession(ctx, session.Agent, pane.AgentSessionKind, pane.AgentSession, session.Reference)
-			}
-			cancel()
-			if err == nil && !pane.Gone {
-				ref := pane.AgentSession
-				status := pane.AgentStatus
-				match := pane.MatchAgent(session.Agent)
-				if (match == terminal.AgentMatches &&
-					(session.Reference == "" || ref == "" || verdict == terminal.SessionMatches) &&
-					(status == "idle" || status == "working" || status == "blocked")) ||
-					(match == terminal.AgentUnreported && session.Reference != "" && verdict == terminal.SessionMatches) {
-					ok = true
-				}
-			}
-		} else if processNotifyTarget(plan, outcome.Pane, session, remaining) == nil {
-			ok = true
-		}
-		if ok {
-			return nil
-		}
-		if !nowFn().Before(deadline) {
-			return launchError("launch.resumed_agent_liveness_check_timed_out")
-		}
-		remaining = deadline.Sub(nowFn())
-		d := notifyPollInterval
-		if remaining < d {
-			d = remaining
-		}
-		sleepFn(d)
-	}
-}
-
 func resumedAgentFailureOutput(plan LaunchPlan, outcome LaunchOutcome) string {
 	if !plan.capabilities().Container || outcome.Pane == "" {
 		return ""
@@ -397,39 +388,4 @@ func resumedAgentFailureOutput(plan LaunchPlan, outcome LaunchOutcome) string {
 		output = output[len(output)-resumeOutputLimit:]
 	}
 	return output
-}
-
-func cleanupFailedResume(plan LaunchPlan, outcome LaunchOutcome) error {
-	var cleanup string
-	if plan.capabilities().Container {
-		if outcome.Container != "" {
-			if err := plan.backend().CloseContainer(context.Background(), boundedSpawnConn(plan), plan.address(outcome)); err != nil {
-				cleanup = err.Error()
-			}
-		}
-	} else if outcome.Process != nil && outcome.Poll != nil && outcome.Poll() == nil {
-		_ = terminateProcess(outcome.Process)
-		waited := make(chan struct{})
-		go func() {
-			if outcome.Wait != nil {
-				_, _ = outcome.Wait()
-			}
-			close(waited)
-		}()
-		select {
-		case <-waited:
-		case <-time.After(5 * time.Second):
-			_ = killProcess(outcome.Process)
-		}
-	}
-	if cleanup != "" {
-		return launchError(
-			"launch.cleanup_after_failed_resume_failed_the_new_agent_may", cleanup,
-		)
-	}
-	return nil
-}
-
-func naCleanup() CleanupResult {
-	return CleanupResult{Cleaned: true, OldWindow: "N/A", Channel: "N/A", Container: "N/A"}
 }

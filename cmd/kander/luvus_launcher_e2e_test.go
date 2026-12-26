@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 // fakeLuvusScript answers the luvus CLI commands of the embedded definition.
@@ -82,6 +82,9 @@ func TestLuvusLauncherStart(t *testing.T) {
 	cfg.KanbanAgent = "claude"
 	cfg.KanbanAgents = map[string]string{"large": "claude", "small": "claude"}
 	cfg.Launcher = "auto"
+	// The fixture exercises pane placement with a shell, not an agent editor.
+	overrideGlobalClaudeForTest(t, "")
+	service := commandService(t, cfg)
 	if _, err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +95,7 @@ func TestLuvusLauncherStart(t *testing.T) {
 	}
 
 	t.Setenv("FAKELUVUS_IGNORE_CWD", "1")
-	rejected := readyCard(t, root, "luvus-old")
+	rejected := readyCard(t, "luvus-old")
 	result := runKander(t, "start", rejected)
 	if result.code == 0 {
 		t.Fatalf("start accepted a pane in the wrong directory:\n%s", result.stdout)
@@ -100,8 +103,8 @@ func TestLuvusLauncherStart(t *testing.T) {
 	if !strings.Contains(result.stdout+result.stderr, "restart the luvus server") {
 		t.Fatalf("start does not ask to upgrade luvus:\n%s%s", result.stdout, result.stderr)
 	}
-	if snapshot, err := board.ReadSnapshot(root, rejected); err != nil || snapshot.Entry.State != "todo" {
-		t.Fatalf("card entry=%+v err=%v", snapshot.Entry, err)
+	if snapshot, err := service.Project.Show(t.Context(), rejected); err != nil || snapshot.State != "todo" {
+		t.Fatalf("card entry=%+v err=%v", snapshot.State, err)
 	}
 	log := calls()
 	if !strings.Contains(log, "pane close 7") || strings.Contains(log, "pane run") || strings.Contains(log, "pane move") {
@@ -109,9 +112,20 @@ func TestLuvusLauncherStart(t *testing.T) {
 	}
 
 	t.Setenv("FAKELUVUS_IGNORE_CWD", "")
-	started := readyCard(t, root, "luvus-new")
-	runKander(t, "start", started).require(t, "start")
-	if window := cardField(t, root, started, board.FieldWindow); window != "luvus:7:7" {
+	// Keep the picker independent of creation-time ordering across a minute
+	// boundary. The rollback above is already verified before this withdrawal.
+	runKander(t, "move", rejected, "backlog").require(t, "withdraw rejected fixture")
+	started := readyCard(t, "luvus-new")
+	list, err := service.Project.List(t.Context(), "todo")
+	if err != nil || len(list.Tasks) != 1 || list.Tasks[0].TaskID != started {
+		t.Fatalf("interactive start requires one eligible fixture: %+v %v", list.Tasks, err)
+	}
+	result = runKanderInput(t, "invalid\n2\n1\n", "start")
+	result.require(t, "interactive service start")
+	if !strings.Contains(result.stdout, "1. "+started) || strings.Count(result.stdout, config.Text("board.enter_a_number_from_1_to", "1")) != 2 {
+		t.Fatalf("picker must reject invalid and out-of-range input:\n%s", result.stdout)
+	}
+	if window := cardField(t, started, board.FieldWindow); window != "luvus:7:7" {
 		t.Fatalf("WINDOW=%q", window)
 	}
 	log = calls()

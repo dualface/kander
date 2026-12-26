@@ -9,10 +9,11 @@ import { temporaryDirectory } from './helpers.mjs'
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'ignore' })
 
 /** A Git repository with a kanban/ directory and a second worktree. */
-function repository() {
+function repository(withLocalBoard = true) {
   const root = temporaryDirectory()
   const main = join(root, 'main')
-  mkdirSync(join(main, 'kanban'), { recursive: true })
+  mkdirSync(main, { recursive: true })
+  if (withLocalBoard) mkdirSync(join(main, 'kanban'))
   git(root, 'init', '-q', '-b', 'main', main)
   git(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init')
   const worktree = join(root, 'wt')
@@ -30,7 +31,7 @@ function fakeKander(directory, name = 'kander') {
   writeFileSync(path, `#!/bin/sh
 printf '%s|%s|%s\\n' "$PWD" "$*" "$KANBAN_DIR" >> "${directory}/calls"
 case "$FAKE_MODE" in
-  fail) echo "kander: boom" >&2; exit 1 ;;
+  fail) case "$*" in *--json*) echo '{"error":{"code":"failed","message":"boom"}}' >&2 ;; *) echo "kander: boom" >&2 ;; esac; exit 1 ;;
   garbage) echo "not json" ;;
   slow) sleep 0.3; echo started ;;
   *) echo '{"schema_version":1,"change_token":"t","tasks":[]}' ;;
@@ -41,6 +42,12 @@ esac
 }
 
 describe('board resolution', () => {
+  test('a remote-bound clone and worktree need no local kanban directory', async () => {
+    const { main, worktree } = repository(false)
+    const boards = new Boards()
+    assert.equal(await boards.projectOf(worktree), main)
+    assert.equal(await boards.validProject(main), main)
+  })
   test('a worktree and a subdirectory resolve to the main worktree', async () => {
     const { main, worktree } = repository()
     const boards = new Boards()
@@ -49,11 +56,18 @@ describe('board resolution', () => {
     assert.equal(await boards.projectOf(main), main)
   })
 
-  test('outside Git the nearest ancestor with kanban/ wins', async () => {
+  test('outside Git the nearest ancestor with project config wins', async () => {
     const root = temporaryDirectory()
-    mkdirSync(join(root, 'kanban'))
+    writeFileSync(join(root, '.kander-config.json'), '{}')
     mkdirSync(join(root, 'a', 'b'), { recursive: true })
     assert.equal(await new Boards().projectOf(join(root, 'a', 'b')), root)
+  })
+
+  test('a retired project install config does not mark a project', async () => {
+    const root = temporaryDirectory()
+    mkdirSync(join(root, '.kander'), { recursive: true })
+    writeFileSync(join(root, '.kander', 'config.json'), '{}')
+    assert.equal(await new Boards().projectOf(root), null)
   })
 
   test('no board, a relative path, or a missing directory resolve to null', async () => {
@@ -83,16 +97,16 @@ describe('kander lookup', () => {
     await assert.rejects(new Boards({ kander: 'kander', env: { PATH: root } }).executable(root), { code: 'kander-not-found' })
   })
 
-  test('the project install comes before PATH', async () => {
+  test('a binary a retired project install left is never used', async () => {
     const root = temporaryDirectory()
     const onPath = join(root, 'path')
     mkdirSync(onPath)
     fakeKander(onPath)
     const project = join(root, 'project')
     mkdirSync(join(project, '.kander', 'bin'), { recursive: true })
-    const installed = fakeKander(join(project, '.kander', 'bin'))
+    fakeKander(join(project, '.kander', 'bin'))
     const boards = new Boards({ env: { PATH: onPath } })
-    assert.equal(await boards.executable(project), installed)
+    assert.equal(await boards.executable(project), join(onPath, 'kander'))
     assert.equal(await boards.executable(root), join(onPath, 'kander'))
   })
 
@@ -100,7 +114,7 @@ describe('kander lookup', () => {
     const root = temporaryDirectory()
     const error = await new Boards({ env: { PATH: `relative:${root}` } }).executable(root).catch((failure) => failure)
     assert.equal(error.code, 'kander-not-found')
-    assert.deepEqual(error.details.searched, [join(root, '.kander', 'bin', 'kander'), join(root, 'kander')])
+    assert.deepEqual(error.details.searched, [join(root, 'kander')])
   })
 })
 
@@ -119,7 +133,7 @@ describe('kander commands', () => {
     const { kander, snapshot } = await boards.list(root)
     assert.equal(kander, join(root, 'kander'))
     assert.equal(snapshot.change_token, 't')
-    assert.deepEqual(calls(), [`${root}|list --json --agent-status|${join(root, 'kanban')}`])
+    assert.deepEqual(calls(), [`${root}|list --json --agent-status|`])
   })
 
   test('a KANBAN_DIR of the dsh host never redirects list or start to another board', async () => {
@@ -127,20 +141,19 @@ describe('kander commands', () => {
     const { root, calls, boards } = setup('list', { KANBAN_DIR: other })
     await boards.list(root)
     await boards.start(root, '20261103-alpha-task')
-    const board = join(root, 'kanban')
-    assert.deepEqual(calls(), [`${root}|list --json --agent-status|${board}`, `${root}|start --launcher dsh 20261103-alpha-task|${board}`])
+    assert.deepEqual(calls(), [`${root}|list --json --agent-status|`, `${root}|start --launcher dsh 20261103-alpha-task|`])
     assert.equal(boards.env.KANBAN_DIR, other)
   })
 
   test('a failed or unreadable list is an error with the kander output', async () => {
     const failed = setup('fail')
-    await assert.rejects(failed.boards.list(failed.root), (error) => error.code === 'kander-failed' && error.details.stderr.includes('kander: boom'))
+    await assert.rejects(failed.boards.list(failed.root), (error) => error.code === 'kander-failed' && error.message === 'boom' && error.details.stderr.includes('"code":"failed"'))
     const garbage = setup('garbage')
     await assert.rejects(garbage.boards.list(garbage.root), { code: 'bad-output' })
   })
 
-  test('a project without kanban/ is refused before kander runs', async () => {
-    const root = temporaryDirectory()
+  test('missing and relative project directories are refused before kander runs', async () => {
+    const root = join(temporaryDirectory(), 'missing')
     await assert.rejects(new Boards({ env: { PATH: root } }).list(root), { code: 'no-board' })
     await assert.rejects(new Boards().list('relative'), { code: 'no-board' })
   })
@@ -149,7 +162,7 @@ describe('kander commands', () => {
     const { root, calls, boards } = setup('list')
     const result = await boards.start(root, '20261103-alpha-task')
     assert.equal(result.ok, true)
-    assert.deepEqual(calls(), [`${root}|start --launcher dsh 20261103-alpha-task|${join(root, 'kanban')}`])
+    assert.deepEqual(calls(), [`${root}|start --launcher dsh 20261103-alpha-task|`])
     for (const task of ['--help', '20261103-a--b', 'x; rm -rf /', '', 7]) {
       await assert.rejects(boards.start(root, task), { code: 'bad-request' })
     }

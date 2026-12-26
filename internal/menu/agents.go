@@ -4,15 +4,12 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/install"
-	"github.com/dualface/kander/internal/probe"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 type agentState struct {
@@ -29,8 +26,9 @@ func versionFailedText() string {
 }
 
 func agentLabels() map[string]string {
-	labels := make(map[string]string, len(config.ExecutionAgents))
-	for _, name := range config.ExecutionAgents {
+	names := config.AgentNames()
+	labels := make(map[string]string, len(names))
+	for _, name := range names {
 		labels[name] = config.AgentDisplayName(name)
 	}
 	return labels
@@ -38,10 +36,6 @@ func agentLabels() map[string]string {
 
 func currentPaths() (config.InstallPaths, error) {
 	return config.CurrentInstallPaths()
-}
-
-func rulesEntry(paths config.InstallPaths) string {
-	return install.RulesEntry(paths)
 }
 
 func lookPath(name string) string {
@@ -57,41 +51,11 @@ func fileExists(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func findCommands(paths config.InstallPaths) map[string]string {
-	found := map[string]string{}
-	if paths.Mode == config.ModeProject {
-		command := projectCommandPath(paths.BinDir, "kander")
-		found["kander"] = command
-		return found
-	}
-	found["kander"] = lookPath("kander")
-	return found
+func findCommands() map[string]string {
+	return map[string]string{"kander": lookPath("kander")}
 }
 
-func projectCommandPath(binDir, name string) string {
-	candidates := []string{name}
-	if isWindowsOS() {
-		candidates = []string{name + ".exe", name}
-	}
-	for _, candidate := range candidates {
-		path := filepath.Join(binDir, candidate)
-		if fileExists(path) {
-			return path
-		}
-	}
-	return ""
-}
-
-func commandMissingMessage(name string, paths config.InstallPaths) string {
-	if paths.Mode == config.ModeProject {
-		expected := filepath.Join(paths.BinDir, name)
-		if isWindowsOS() && name == "kander" {
-			expected = filepath.Join(paths.BinDir, name+".exe")
-		}
-		return config.Text(
-			"menu.is_not_in_the_project_command_root", name, expected,
-		)
-	}
+func commandMissingMessage(name string) string {
 	return config.Text(
 		"menu.is_not_in_path_add_local_bin_to_path", name,
 	)
@@ -101,28 +65,13 @@ func agentVersion(program *process.AgentProgram) string {
 	if program == nil {
 		return versionFailedText()
 	}
-	inv, err := process.NewProcessInvocation(*program, []string{"--version"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	version, err := probe.AgentVersion(ctx, *program)
 	if err != nil {
 		return versionFailedText()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var env []string
-	if inv.Env != nil {
-		for k, v := range inv.Env {
-			env = append(env, k+"="+v)
-		}
-	}
-	result, err := probe.CaptureWithEnv(ctx, inv.Argv[0], inv.Argv[1:], env)
-	if err != nil || result.Code != 0 {
-		return versionFailedText()
-	}
-	out := result.Stdout + result.Stderr
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 0 || lines[0] == "" {
-		return versionFailedText()
-	}
-	return lines[0]
+	return version
 }
 
 func agentUsable(state agentState) bool {
@@ -131,24 +80,17 @@ func agentUsable(state agentState) bool {
 }
 
 func findAgents(configs ...*config.Config) map[string]agentState {
-	var cfg *config.Config
-	if len(configs) > 0 {
-		cfg = configs[0]
-	}
 	reviewSet := map[string]struct{}{}
-	for _, name := range config.ReviewAgentNames(cfg) {
+	for _, name := range config.ReviewAgentNames() {
 		reviewSet[name] = struct{}{}
 	}
-	// Each probe runs a `--version` subprocess with its own timeout, so the
-	// agents are probed concurrently: one slow CLI no longer serializes the
-	// wait. The fan-out is bounded by config.AgentNames, and each goroutine
-	// writes only its own slot, so no mutex is needed.
-	names := config.AgentNames(cfg)
+
+	names := config.AgentNames()
 	states := make([]agentState, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Go(func() {
-			states[i] = probeAgent(cfg, name, reviewSet)
+			states[i] = probeAgent(name, reviewSet)
 		})
 	}
 	wg.Wait()
@@ -159,11 +101,9 @@ func findAgents(configs ...*config.Config) map[string]agentState {
 	return agents
 }
 
-// probeAgent resolves one agent's executables and versions it. It only reads
-// cfg, so callers may run it concurrently.
-func probeAgent(cfg *config.Config, name string, reviewSet map[string]struct{}) agentState {
-	executable := config.AgentPath(cfg, name)
-	program := process.ResolveAgentProgram(executable)
+func probeAgent(name string, reviewSet map[string]struct{}) agentState {
+	def := config.AgentFor(name)
+	program, _ := config.ResolveAgentProgram(def)
 	state := agentState{
 		Execution: true,
 		Review:    false,
@@ -177,10 +117,10 @@ func probeAgent(cfg *config.Config, name string, reviewSet map[string]struct{}) 
 		state.Batch = program.Batch
 	}
 	if state.Review {
-		reviewPath := config.ReviewExecutable(cfg, name)
-		if reviewPath != executable {
+		reviewPath := config.ReviewExecutable(name)
+		if reviewPath != def.Path {
 			reviewer := agentState{Review: true}
-			if program := process.ResolveAgentProgram(reviewPath); program != nil {
+			if program, err := config.ResolveReviewProgram(def); err == nil && program != nil {
 				reviewer.Path = program.Path
 				reviewer.Version = agentVersion(program)
 				reviewer.Batch = program.Batch
@@ -191,18 +131,7 @@ func probeAgent(cfg *config.Config, name string, reviewSet map[string]struct{}) 
 	return state
 }
 
-func reviewGatePresent(paths config.InstallPaths) (bool, string) {
-	if paths.Mode == config.ModeProject {
-		command := projectCommandPath(paths.BinDir, "kander")
-		if command != "" {
-			return true, command
-		}
-		expected := filepath.Join(paths.BinDir, "kander")
-		if isWindowsOS() {
-			expected = filepath.Join(paths.BinDir, "kander.exe")
-		}
-		return false, config.Text("menu.review_entrypoint_is_missing", expected)
-	}
+func reviewGatePresent() (bool, string) {
 	if found := lookPath("kander"); found != "" {
 		return true, found
 	}
@@ -211,7 +140,6 @@ func reviewGatePresent(paths config.InstallPaths) (bool, string) {
 	)
 }
 
-// reviewerState keeps execution wrappers out of reviewer availability decisions.
 func reviewerState(state agentState) agentState {
 	if state.reviewer != nil {
 		return *state.reviewer

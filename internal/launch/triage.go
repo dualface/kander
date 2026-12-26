@@ -1,47 +1,41 @@
 package launch
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/fs"
-	"github.com/dualface/kander/internal/issue"
-	"github.com/dualface/kander/internal/process"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
-// TriagePreview contains the configured execution agent and launcher an
-// unstarted takeover would use. The TUI resolves it before confirming a
-// session, so it can point the user at the CLI for launchers that need the
-// terminal of the caller.
 type TriagePreview struct {
 	Agent    string
 	Launcher string
 }
 
-// PreviewTriage resolves the configured small-tier agent and launcher without
-// allocating a session or creating a container. A card does not exist yet, so
-// the small tier is the documented default of the takeover entry.
 func PreviewTriage(agentOverride, launcherOverride string) (TriagePreview, error) {
 	cfg, err := loadEffective()
 	if err != nil {
 		return TriagePreview{}, err
 	}
-	agent, launcher, err := sessionDefaults(cfg, "small", agentOverride, launcherOverride)
+	agent, launcher, err := sessionDefaults(cfg, "standard", agentOverride, launcherOverride)
 	if err != nil {
 		return TriagePreview{}, err
 	}
 	return TriagePreview{Agent: agent, Launcher: launcher}, nil
 }
 
-// StartTriage starts a prepared issue session without writing board state.
-// Refinement reads the existing backlog card for its language and state. The
-// selected prompt defines investigation, refinement, or result authority. A
-// failed start closes its container and removes its temporary task file.
 func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err error) {
-	var warnings board.WarningLog
-	defer func() { result.Warnings = append(warnings.Messages(), result.Warnings...) }()
+	if journal := request.Action; journal != nil && journal.Value.Phase != "prepared" && journal.Value.Phase != "starting" && journal.Value.Phase != "session-ready" {
+		if journal.Value.Phase == "complete" && json.Unmarshal(journal.Value.Result, &result) == nil {
+			return result, nil
+		}
+		return result, launchError("remote.launch_reconciliation_required", journal.Path)
+	}
 
 	if err := request.Repository.Validate(); err != nil {
 		return result, err
@@ -59,26 +53,45 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	if err != nil {
 		return result, err
 	}
-	agent, launcher, err := sessionDefaults(cfg, "small", request.Agent, request.Launcher)
+	agent, launcher, err := sessionDefaults(cfg, "standard", request.Agent, request.Launcher)
 	if err != nil {
 		return result, err
 	}
-	plan, err := prepareLaunch(launcher, parentDir(request.Root), "triage")
+	projectDir := request.ProjectDir
+	if projectDir == "" {
+		projectDir = parentDir(request.Root)
+	}
+	warn := func(message string) { result.Warnings = append(result.Warnings, message) }
+	plan, program, err := prepareAgentLaunch(launcher, projectDir, "triage", agent, cfg, warn, func(p LaunchPlan) error {
+		if request.RefineCard && p.OccupiesTerminal() {
+			return launchError("launch.refinement_requires_container")
+		}
+		return nil
+	})
 	if err != nil {
 		return result, err
 	}
-	if request.RefineCard && plan.OccupiesTerminal() {
-		return result, launchError("launch.refinement_requires_container")
+	triageModels := cfg.Models.Kanban[agent]
+	modelID := config.KanbanModelFor(triageModels, "standard")
+	effort := config.KanbanEffortFor(triageModels, "standard")
+	agentDef := config.AgentFor(agent)
+	sessionVal := agentDef.Session
+	launchFacts := sessionLaunch{
+		AgentName:  agent,
+		AgentDef:   agentDef,
+		Kind:       launchKindTriage,
+		Model:      modelID,
+		Effort:     effort,
+		CWD:        projectDir,
+		Program:    program,
+		Definition: &sessionVal,
+		Budget:     plan.launchTimeout,
 	}
-	if err := applyAgentDelivery(&plan, cfg, agent); err != nil {
-		return result, err
-	}
-	plan.warning = func(message string) { result.Warnings = append(result.Warnings, message) }
-	program, err := requireAgentProgram(agent, cfg)
+	session, err := journalAgentSession(request.Action, launchFacts, cfg)
 	if err != nil {
 		return result, err
 	}
-	session, err := newAgentSession(agent, program, cfg)
+	discovered, err := snapshotDiscoveredSession(cfg, launchFacts, session)
 	if err != nil {
 		return result, err
 	}
@@ -111,28 +124,61 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	if err != nil {
 		return result, err
 	}
-	args, err := agentArguments(agent, cfg.Models.Kanban[agent], "small", session, false, cfg)
+	launchRoot := filepath.Join(projectDir, "task-context")
+	window := triageWindowName(request.Repository, request.Number)
+	prepared, inv, err := buildAgentLaunchInvocation(&plan, *program, agent, modelID, effort, launchKindTriage, session, false, cfg, sessionSettingsSpec{
+		LaunchDir:        filepath.Dir(launchRoot),
+		Prefix:           window,
+		Prompt:           prompt,
+		MovePromptToPane: plan.renameMovesPrompt(),
+	})
 	if err != nil {
 		return result, err
 	}
-	inv, err := launchInvocation(plan, *program, attachPrompt(&plan, args, prompt))
-	if err != nil {
-		return result, err
+	keepSessionSettings := false
+	defer func() {
+		if !keepSessionSettings {
+			prepared.removeFiles()
+		}
+	}()
+	var location func(LaunchOutcome) error
+	if request.Action != nil {
+		location = func(outcome LaunchOutcome) error {
+			request.Action.Value.Window, request.Action.Value.Phase = locationOf(plan, outcome), "scene-created"
+			return request.Action.Save()
+		}
+		bindDirectProcessRecorder(&plan, nil, func(facts process.ProcessFacts, bootID string) error {
+			request.Action.Value.AgentPID, request.Action.Value.AgentStart, request.Action.Value.BootID = facts.PID, facts.Start, bootID
+			return request.Action.Save()
+		}, plan.warning)
+		request.Action.Value.TaskFile, request.Action.Value.Phase = taskFile, "launching"
+		if err := request.Action.Save(); err != nil {
+			return result, err
+		}
+		inv = withExecutionIdentity(plan, inv, request.Action.Value.ExecutionID)
+		bindLaunchPromptReceipt(&plan, request.Action)
 	}
-	// A takeover session owns no card, so it records no pane session marker and
-	// reports no Herdr agent session; those identities belong to card launches.
-	outcome, err := launchAgent(plan, request.Root, triageWindowName(request.Repository, request.Number), inv, nil, nil, nil)
+	paneSession := discovered.paneSession(prompt, prepared.PromptFile)
+	plan.skipSessionMarker = true
+	outcome, err := launchAgent(plan, launchRoot, window, inv, location, paneSession, nil)
 	if err != nil {
+		keepSessionSettings = !shouldRemoveSessionSettings(err)
+		if request.Action != nil {
+			handedOff, err = recordLaunchPromptFailure(plan, request.Action, err)
+		}
 		return result, err
 	}
 	handedOff = true
-	if plan.OccupiesTerminal() {
-		code, waitErr := outcome.Wait()
-		if waitErr != nil {
-			return result, launchError("launch.failed_to_start_agent", waitErr.Error())
+	keepSessionSettings = true
+	if request.Action != nil {
+		request.Action.Value.Window, request.Action.Value.Phase = OpaqueAddress(plan, outcome), "launched"
+		if err := request.Action.Save(); err != nil {
+			return result, err
 		}
-		if code != 0 {
-			return result, launchError("launch.triage_agent_exited_with_status", itoa(code))
+	}
+	if plan.OccupiesTerminal() {
+		if err := waitForegroundExit(outcome, "launch.triage_agent_exited_with_status"); err != nil {
+			return result, err
 		}
 	}
 	result.Agent, result.Launcher = agent, plan.Launcher
@@ -140,19 +186,16 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 	return result, nil
 }
 
-// sessionDefaults resolves the agent and launcher of a session that owns no
-// card. Overrides win over the configuration; the caller names the agent tier:
-// a takeover uses small because no card exists yet.
-func sessionDefaults(cfg *config.Config, scale, agentOverride, launcherOverride string) (string, string, error) {
+func sessionDefaults(cfg *config.Config, tier, agentOverride, launcherOverride string) (string, string, error) {
 	agent := strings.TrimSpace(agentOverride)
 	if agent == "" {
 		var err error
-		agent, err = config.KanbanAgentFor(cfg, scale)
+		agent, err = config.KanbanAgentFor(cfg, tier)
 		if err != nil {
 			return "", "", err
 		}
 	}
-	if !config.HasAgent(cfg, agent) {
+	if !config.HasAgent(agent) {
 		return "", "", unavailableAgentError(cfg, agent)
 	}
 	resolved, err := sessionLauncher(cfg, launcherOverride)
@@ -162,8 +205,6 @@ func sessionDefaults(cfg *config.Config, scale, agentOverride, launcherOverride 
 	return agent, resolved, nil
 }
 
-// sessionLauncher resolves the launcher of a session that owns no card; an
-// override wins over the configuration.
 func sessionLauncher(cfg *config.Config, launcherOverride string) (string, error) {
 	launcher := strings.TrimSpace(launcherOverride)
 	if launcher == "" {
@@ -172,11 +213,9 @@ func sessionLauncher(cfg *config.Config, launcherOverride string) (string, error
 	if !config.ValidLauncherName(launcher) {
 		return "", launchError("launch.unknown_launcher", launcher)
 	}
-	return resolveStartLauncher(launcher)
+	return resolveStartLauncher(launcher, false)
 }
 
-// validateTriageEvidence refuses to start a session whose prompt would point at
-// evidence files that are missing or empty.
 func validateTriageEvidence(request issue.TriageLaunch) error {
 	for _, path := range []string{request.JSONPath, request.MarkdownPath} {
 		if strings.TrimSpace(path) == "" {
@@ -190,9 +229,6 @@ func validateTriageEvidence(request issue.TriageLaunch) error {
 	return nil
 }
 
-// triageAgentPrompt builds the takeover prompt from local paths and the
-// confirmed identity only. The remote title, body and comments never enter the
-// prompt; the agent reads them from the evidence files as untrusted data.
 func triageAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (string, error) {
 	if request.ResultSync {
 		return resultAgentPrompt(request, paths)
@@ -200,16 +236,10 @@ func triageAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (s
 	if request.RefineCard {
 		return refinementAgentPrompt(request, paths)
 	}
-	if paths.Mode == config.ModeProject && paths.ProjectRoot == "" {
-		return "", launchError("config.project_install_paths_are_missing_the_main_worktree")
-	}
 	lang, err := resolvePromptLanguage("", paths)
 	if err != nil {
 		return "", err
 	}
-	// The import instruction belongs to the unbound branch only: a session
-	// started for a bound card continues that card and must never be told to
-	// import the issue again.
 	f := &fragments{paths: paths}
 	head := f.render("head.md", map[string]any{"Kind": "triage", "TaskID": "", "Target": triageTarget(request.Repository, request.Number), "Count": 0})
 	preamble, err := rulesAndLanguage(paths, lang)
@@ -230,23 +260,17 @@ func triageAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (s
 		"JSONPath":     process.AgentPath(request.JSONPath),
 		"MarkdownPath": process.AgentPath(request.MarkdownPath),
 		"CardID":       request.CardID,
-		"Command":      commandName(paths),
+		"Command":      commandName,
 		"Number":       request.Number,
 		"Agents":       agents,
 	})
 	return body, err
 }
 
-// triageTarget renders the confirmed identity of one issue from the validated
-// repository fields and the issue number.
 func triageTarget(repository issue.Repository, number int) string {
 	return repository.Owner + "/" + repository.Name + "#" + strconv.Itoa(number)
 }
 
-// triageWindowName builds the container name of a takeover session:
-// issue-<owner>-<repo>-<number>. The name is reduced to the task-ID alphabet
-// and capped at 50 runes with the issue number kept visible, so a very long
-// identity can never create an oversized or ambiguous window name.
 func triageWindowName(repository issue.Repository, number int) string {
 	name := issue.TriageDirectoryName(repository, number)
 	suffix := "-" + strconv.Itoa(number)

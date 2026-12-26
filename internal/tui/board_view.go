@@ -6,8 +6,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// boardLayout is the geometry of one state panel in a render. Rendering, paging,
-// and mouse hit testing all consume this same two-dimensional layout.
 type boardLayout struct {
 	State        string
 	X, Y         int
@@ -21,7 +19,6 @@ type boardLayout struct {
 	LastVisual   bool
 }
 
-// Rounded border characters of a column panel.
 const (
 	borderTopLeft     = "╭"
 	borderTopRight    = "╮"
@@ -31,10 +28,8 @@ const (
 	borderVertical    = "│"
 )
 
-// panelChrome is the total number of columns a column panel takes on both sides: 1 border and 1 padding column per side.
 const panelChrome = 4
 
-// panelDetailChrome equals panelChrome; the detail panel has to subtract it too when it spans the full screen width.
 const panelDetailChrome = 4
 
 func (a *App) columnStripVisible() bool {
@@ -44,14 +39,9 @@ func (a *App) columnStripVisible() bool {
 
 func (a *App) boardBodyHeight() int {
 	h, _ := a.size()
-	n := h - bodyTop - 2
-	if n < 1 {
-		return 1
-	}
-	return n
+	return max(1, h-bodyTop-2)
 }
 
-// renderBoardView assembles the board with Lip Gloss: header, blank line, the column panels, and the bottom status bar.
 func (a *App) renderBoardView() string {
 	h, w := a.size()
 	p := themePalette(a.themeName())
@@ -91,7 +81,7 @@ func (a *App) renderBoardView() string {
 	board := lipgloss.JoinHorizontal(lipgloss.Top, blocks...)
 	parts := []string{
 		header,
-		// Leave one blank line between the header and the column panels so they are not cramped together.
+
 		p.fillLine(w),
 	}
 	if tabs {
@@ -101,30 +91,25 @@ func (a *App) renderBoardView() string {
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
-// renderHeader is the single top line: title and search on the left, column count and update time on the right.
 func (a *App) renderHeader(p palette, w int) string {
-	// The search box uses a text label rather than a magnifier emoji: emoji display widths differ across terminals
-	// and would skew the whole line, which is laid out by columns.
-	left := " " + a.Context.Title + "   " + a.Context.Search + ": " + a.Model.Query
+	title := a.Context.Title
+	if a.projectName != "" {
+		title += " · " + sanitizeOverviewText(a.projectName)
+	}
+	left := " " + title + "   " + a.Context.Search + ": " + a.Model.Query
 	if a.Searching {
 		left += "▏"
 	}
 	stamp := compactStamp(a.Model.GeneratedAt)
 	right := a.Context.Columns + " " + itoa(a.Columns) + "   " + a.Context.Updated + " " + stamp + " "
-	leftWidth := displayWidth(left)
-	rightWidth := displayWidth(right)
+	leftWidth, rightWidth := displayWidth(left), displayWidth(right)
 	if leftWidth+rightWidth > w {
 		right = clipText(right, max(0, w-leftWidth))
 		rightWidth = displayWidth(right)
 	}
-	gap := w - leftWidth - rightWidth
-	if gap < 0 {
-		gap = 0
-	}
-	return styleFor("title", p).Render(padLine(clipText(left, w)+strings.Repeat(" ", gap)+right, w))
+	return styleFor("title", p).Render(padLine(clipText(left, w)+strings.Repeat(" ", max(0, w-leftWidth-rightWidth))+right, w))
 }
 
-// compactStamp keeps only the time part; the header need not repeat today's date.
 func compactStamp(value string) string {
 	if value == "" {
 		return "-"
@@ -135,32 +120,58 @@ func compactStamp(value string) string {
 	return value
 }
 
-// renderStatusBar is the bottom status bar: segmented information on the left, the most used keys on the right.
-// The full key table belongs to the ? help overlay, so the status bar no longer carries a long truncated hint.
 func (a *App) renderStatusBar(p palette, w, visible int) string {
 	a.statusHits = nil
 	if notice := a.transientNotice(); notice != "" {
 		return styleFor("footer", p).Render(padLine(" "+clipText(notice, max(0, w-1)), w))
 	}
+	brand := "KANDER"
+	if a.Model.Stale {
+		brand += " · " + t("remote.stale_label")
+	}
 	segments := []string{
-		"KANDER",
+		brand,
 		itoa(visible) + "/" + itoa(len(a.Model.States())) + " " + a.Context.ColumnUnit,
 		itoa(a.visibleTaskCount()) + " " + a.Context.CardUnit,
 	}
 	left := " " + strings.Join(segments, "  "+a.Glyphs["vbar"]+"  ")
-	entries := []struct {
+	type statusEntry struct {
 		label  string
 		action statusAction
-	}{
+	}
+	baseEntries := []statusEntry{
 		{a.Context.StatusChat, statusActionChat},
 		{a.Context.StatusOptions, statusActionOptions},
 		{a.Context.StatusHelp, statusActionHelp},
 	}
-	labels := make([]string, len(entries))
-	for index, entry := range entries {
-		labels[index] = entry.label
+	entries := baseEntries
+	if a.UpgradeReminder != nil {
+		entries = append([]statusEntry{{t("upgrade.status_entry", "v"+a.UpgradeReminder.Target), statusActionUpgrade}}, baseEntries...)
 	}
-	right := strings.Join(labels, " | ") + " "
+	formatRight := func(items []statusEntry) string {
+		labels := make([]string, len(items))
+		for index, entry := range items {
+			labels[index] = entry.label
+		}
+		return strings.Join(labels, " | ") + " "
+	}
+	right := formatRight(entries)
+	if displayWidth(right) > w && a.UpgradeReminder != nil {
+		shortLabel := "u v" + a.UpgradeReminder.Target
+		entries[0].label = shortLabel
+		right = formatRight(entries)
+		if displayWidth(right) > w {
+			baseRight := formatRight(baseEntries)
+			budget := w - displayWidth(baseRight) - 3
+			if budget >= 3 {
+				entries[0].label = clipText(shortLabel, budget)
+				right = formatRight(entries)
+			} else {
+				entries = baseEntries
+				right = baseRight
+			}
+		}
+	}
 	gap := w - displayWidth(left) - displayWidth(right)
 	if gap < 1 {
 		left = clipText(left, max(0, w-displayWidth(right)-1))
@@ -178,7 +189,6 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 	return styleFor("footer", p).Render(padLine(left+strings.Repeat(" ", gap)+right, w))
 }
 
-// transientNotice covers the whole status bar while showing temporary messages such as copy results and errors.
 func (a *App) transientNotice() string {
 	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
 		return a.displayNotice()
@@ -200,12 +210,10 @@ func (a *App) visibleTaskCount() int {
 	return total
 }
 
-// renderColumnPanel draws one column as a rounded panel with a title.
 func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) string {
 	width := col.Width
 	focused := col.State == a.Model.CurrentState()
-	rows, scroll := columnWindow(a.Model, col.State, col.BodyHeight)
-	tasks := a.Model.TasksFor(col.State)
+	tasks, scroll := columnWindow(a.Model, col.State, col.BodyHeight)
 
 	label := a.Context.stateLabel(col.State)
 	single := a.Model.Single || (col.FirstVisual && col.LastVisual && len(a.Model.States()) > 1)
@@ -221,10 +229,7 @@ func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) s
 	if !col.SkipTop {
 		lines = append(lines, a.panelTop(p, col.State, label, a.countBadge(tasks), width, focused, showLeft, showRight))
 	}
-	contentWidth := width - panelChrome
-	if contentWidth < 1 {
-		contentWidth = 1
-	}
+	contentWidth := max(1, width-panelChrome)
 	body := make([]string, 0, col.BodyHeight)
 	if len(tasks) == 0 {
 		if col.BodyHeight > 1 {
@@ -232,35 +237,24 @@ func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) s
 		}
 		body = append(body, styleFor("dim", p).Render(centerText(a.Context.Empty, width-2)))
 	} else {
-		end := scroll + col.BodyHeight
-		if end > len(rows) {
-			end = len(rows)
-		}
-		if scroll > end {
-			scroll = end
-		}
-		rails := columnGroupRails(tasks, themeIsDark(a.themeName()))
-		cards := map[int][]string{}
-		for _, line := range rows[scroll:end] {
-			switch line.kind {
-			case "header":
-				body = append(body, a.renderGroupHeader(p, col.State, line.group, clusterSize(tasks, line.group), contentWidth, focused))
-			case "card":
-				rendered, ok := cards[line.task]
-				if !ok {
-					rendered = a.renderCard(p, col.State, tasks[line.task], contentWidth, focused, rails[line.task])
-					cards[line.task] = rendered
-				}
-				if line.cardLine >= 0 && line.cardLine < len(rendered) {
-					body = append(body, rendered[line.cardLine])
-				}
-			default:
-				gap := ""
-				if line.rail {
-					gap = p.fillLine(1) + p.ink(rails[line.task].color).Render(borderVertical) + p.fillLine(1)
-				}
-				body = append(body, gap)
+		total := columnTotalRows(tasks)
+		end := min(scroll+col.BodyHeight, total)
+		base := 0
+		for _, task := range tasks {
+			slot := cardLineCount(task) + 1
+			if base >= end {
+				break
 			}
+			if base+slot > scroll {
+				card := a.renderCard(p, col.State, task, contentWidth, focused)
+				card = append(card, "")
+				from := max(0, scroll-base)
+				to := min(end-base, len(card))
+				if from < to {
+					body = append(body, card[from:to]...)
+				}
+			}
+			base += slot
 		}
 	}
 	for i := 0; i < col.BodyHeight; i++ {
@@ -281,12 +275,9 @@ type columnTabCell struct {
 	selected bool
 }
 
-// columnTabSegment renders one state tab; badge is the count badge of that
-// state, the same one its panel title shows.
 func columnTabSegment(label string, selected bool, index int, prevSelected bool, count int, badge string) string {
 	text := label
-	// Selected tabs always keep the count (including zero). Idle tabs only
-	// show it when the column has cards, so empty states stay compact.
+
 	if selected || count > 0 {
 		text = label + " " + badge
 	}
@@ -316,8 +307,7 @@ func longestIdleLabel(states, labels []string, current string) int {
 		if state == current {
 			continue
 		}
-		// CJK single-rune names still have display width 2, but trimLastRune
-		// cannot shorten them. Skip any label that would not actually shrink.
+
 		if displayWidth(trimLastRune(labels[i])) >= displayWidth(labels[i]) {
 			continue
 		}
@@ -405,22 +395,8 @@ func (a *App) renderColumnTabs(p palette, width int) string {
 	return padLineFill(strings.Join(parts, ""), width, p)
 }
 
-// groupCardInset reserves the rail and its following space after the left pad.
-const groupCardInset = 2
-
-func boardCardContentWidth(contentWidth int, grouped bool) int {
-	if grouped {
-		return max(0, contentWidth-groupCardInset)
-	}
-	return max(0, contentWidth)
-}
-
-// renderCard keeps an ungrouped selected card in one solid block. A cluster
-// member has one space before its colored rail and one before the body.
-// Rendering and mouse selection use the same reduced content width.
-func (a *App) renderCard(p palette, state string, task Task, contentWidth int, focused bool, rail groupRail) []string {
-	selected := focused && a.Model.cardHighlighted(state, task.TaskID)
-	contentWidth = boardCardContentWidth(contentWidth, rail.member)
+func (a *App) renderCard(p palette, state string, task Task, contentWidth int, focused bool) []string {
+	selected := focused && task.TaskID != "" && a.Model.SelectedIDs[state] == task.TaskID
 	card := a.boardCardLines(task, contentWidth)
 	out := make([]string, 0, len(card))
 	for offset, text := range card {
@@ -440,31 +416,11 @@ func (a *App) renderCard(p palette, state string, task Task, contentWidth int, f
 				rendered = style.Render(" ") + marked
 			}
 		}
-		if !rail.member {
-			out = append(out, rendered)
-			continue
-		}
-		out = append(out, p.fillLine(1)+p.ink(rail.color).Render(borderVertical)+rendered)
+		out = append(out, rendered)
 	}
 	return out
 }
 
-// renderGroupHeader draws a rail-free title. Expanded is ▾ and collapsed is ▸.
-// A focused header uses the card selection style including both padding spaces.
-func (a *App) renderGroupHeader(p palette, state, group string, count, contentWidth int, focused bool) string {
-	collapsed := a.Model.groupCollapsed(group)
-	text := groupHeaderText(compactGroup(group), count, contentWidth, collapsed)
-	body := padLine(text, contentWidth) + " "
-	selected := focused && a.Model.focusedHeaderGroup(state) == group
-	style := p.ink(p.Base)
-	if selected {
-		style = cardStyle(p, state, 0, true)
-	}
-	return style.Render(" " + body)
-}
-
-// panelTop draws the panel top border with the title and the count badge embedded in it: ╭─ Todo 3 ────╮
-// When more columns exist to either side, arrows at the ends of the border hint at them without taking the title's place.
 func (a *App) panelTop(p palette, state, label, badge string, width int, focused, moreLeft, moreRight bool) string {
 	border := panelBorderStyle(p, state, focused)
 	if width < 6 {
@@ -478,7 +434,7 @@ func (a *App) panelTop(p palette, state, label, badge string, width int, focused
 	if moreRight {
 		tail = a.Glyphs["right"] + borderTopRight
 	}
-	// With a badge the title keeps no trailing space; the badge brings one space on each side itself, forming a complete little block.
+
 	title := " " + label + " "
 	chip := ""
 	if badge != "" {
@@ -512,20 +468,11 @@ func (a *App) panelBottom(p palette, state string, width int, focused bool) stri
 	return border.Render(borderBottomLeft + strings.Repeat(borderHorizontal, width-2) + borderBottomRight)
 }
 
-// panelRow wraps one line of content in the left and right panel borders.
 func (a *App) panelRow(p palette, state, content string, width int, focused bool) string {
 	border := panelBorderStyle(p, state, focused)
-	inner := width - 2
-	if inner < 0 {
-		inner = 0
-	}
-	return border.Render(borderVertical) + padLineFill(content, inner, p) + border.Render(borderVertical)
+	return border.Render(borderVertical) + padLineFill(content, max(0, width-2), p) + border.Render(borderVertical)
 }
 
 func centerText(text string, width int) string {
-	pad := (width - displayWidth(text)) / 2
-	if pad < 0 {
-		pad = 0
-	}
-	return padLine(strings.Repeat(" ", pad)+text, width)
+	return padLine(strings.Repeat(" ", max(0, (width-displayWidth(text))/2))+text, width)
 }

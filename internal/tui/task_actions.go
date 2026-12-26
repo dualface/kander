@@ -1,14 +1,18 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/launch"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 type taskAction string
@@ -24,15 +28,15 @@ const (
 )
 
 type taskActionSource struct {
+	service  *remote.Session
 	root     string
 	snapshot board.Snapshot
-	warnings *board.WarningLog
-	// startProblem is the first start check a backlog card fails; nil when the
-	// card can start or the check could not finish.
-	startProblem error
+	warnings []string
+
+	startProblem   error
+	localExecution bool
 }
 
-// checkStartProblem is replaced by tests that need a failing check.
 var checkStartProblem = launch.StartProblem
 
 type taskActions struct {
@@ -42,12 +46,9 @@ type taskActions struct {
 	items            []taskAction
 	cursor           int
 	loading, running bool
-	form             *huh.Form
-	// formTheme is the *huh.Theme handed to the form; applyThemeSwitch mutates
-	// it in place so an "auto" background flip repaints an open form.
-	formTheme *huh.Theme
-	action    taskAction
-	options   board.MoveOptions
+	form             *taskActionForm
+	action           taskAction
+	options          board.MoveOptions
 }
 
 type taskActionsLoaded struct {
@@ -66,45 +67,16 @@ type taskActionResult struct {
 	warnings        []string
 }
 
-// availableTaskActions offers talk in place of start for a backlog card that
-// cannot start, so the user can ask an agent why instead of failing the start.
 func availableTaskActions(state, window string, startBlocked bool) []taskAction {
 	var actions []taskAction
-	switch state {
-	case "backlog":
-		first := actionStart
-		if startBlocked {
-			first = actionTalk
-		}
-		actions = []taskAction{first, actionPick, actionArchive, actionTrash}
-	case "todo":
-		actions = []taskAction{actionStart, actionBacklog, actionArchive, actionTrash}
-	case "done":
-		actions = []taskAction{actionArchive}
-	}
-	if strings.TrimSpace(window) != "" {
-		actions = append(actions, actionFocus)
+	for _, name := range board.AvailableTaskActions(state, window, startBlocked) {
+		actions = append(actions, taskAction(name))
 	}
 	return actions
 }
 
-func loadTaskActionSource(id string) (taskActionSource, error) {
-	root, err := board.BoardRoot()
-	if err != nil {
-		return taskActionSource{}, err
-	}
-	warnings := &board.WarningLog{}
-	snapshot, err := board.ReadSnapshotWithWarnings(root, id, warnings)
-	source := taskActionSource{root: root, snapshot: snapshot, warnings: warnings}
-	if err != nil || snapshot.Entry.State != "backlog" {
-		return source, err
-	}
-	// A check that cannot finish keeps start: the start preview then reports
-	// the same failure through the existing dialog.
-	if problem, checkErr := checkStartProblem(snapshot.Entry, snapshot.Text); checkErr == nil {
-		source.startProblem = problem
-	}
-	return source, nil
+func loadTaskActionSource(_ string) (taskActionSource, error) {
+	return taskActionSource{}, fmt.Errorf("%s", t("actions.none"))
 }
 
 func (a *App) openTaskActions() {
@@ -118,6 +90,9 @@ func (a *App) openTaskActions() {
 	}
 	a.actionSequence++
 	id, sequence, load := selected.TaskID, a.actionSequence, a.LoadTaskActions
+	if load == nil {
+		load = loadTaskActionSource
+	}
 	a.TaskActions = &taskActions{id: id, sequence: sequence, loading: true}
 	a.resetMouseSelection()
 	a.pendingWork = func() any {
@@ -140,7 +115,11 @@ func (a *App) applyTaskActionsLoaded(result taskActionsLoaded) {
 	if warnings := result.source.warningMessages(); len(warnings) > 0 {
 		a.showFocusNotice(strings.Join(warnings, "\n"))
 	}
-	dialog.items = availableTaskActions(result.source.snapshot.Entry.State, board.MetadataFrom(result.source.snapshot.Text, board.FieldWindow), result.source.startProblem != nil)
+	window := board.MetadataFrom(result.source.snapshot.Text, board.FieldWindow)
+	if result.source.service != nil && !result.source.localExecution {
+		window = ""
+	}
+	dialog.items = availableTaskActions(result.source.snapshot.Entry.State, window, result.source.startProblem != nil)
 	if len(dialog.items) == 0 {
 		a.TaskActions = nil
 		a.showFocusNotice(strings.Join(append([]string{t("actions.none")}, result.source.warningMessages()...), "\n"))
@@ -190,16 +169,21 @@ func (a *App) handleTaskActionKey(key string) tea.Cmd {
 	return nil
 }
 
-// talkAboutStartProblem opens the chat box with a prompt that asks an agent
-// why the card cannot start; the prompt replaces the kept draft.
 func (a *App) talkAboutStartProblem(source taskActionSource) {
 	entry := source.snapshot.Entry
+	if board.IsLegacyGroupCard(source.snapshot.Text) {
+		groupIDs := board.LegacyGroupIDsOf(source.snapshot.Text)
+		if len(groupIDs) == 0 {
+			groupIDs = []string{entry.TaskID}
+		}
+		a.chatDraft = config.LegacyGroupConversionPrompt("", a.projectName, groupIDs)
+		a.openChat()
+		return
+	}
 	a.chatDraft = t("actions.talk_prompt", entry.TaskID, entry.Path, source.startProblem.Error())
 	a.openChat()
 }
 
-// runTaskAction also returns the archive cleanup summary, which the result
-// notice shows next to the move.
 func runTaskAction(source taskActionSource, action taskAction, options board.MoveOptions) (string, []string, error) {
 	target := string(action)
 	switch action {
@@ -208,20 +192,13 @@ func runTaskAction(source taskActionSource, action taskAction, options board.Mov
 	case actionArchive:
 		target = "archived"
 	}
-	var err error
-	switch action {
-	case actionPick, actionBacklog:
-		_, err = board.MoveEntry(source.snapshot.Entry, source.root, target)
-	case actionArchive, actionTrash:
-		var pruned board.PruneReport
-		options.Pruned = &pruned
-		_, err = board.MoveWithOptions(source.snapshot.Entry, source.root, target, options)
-		if err == nil && action == actionArchive {
-			return target, board.PruneSummary(pruned), nil
-		}
-	default:
-		err = fmt.Errorf("%s", t("actions.none"))
+	if source.service == nil {
+		return target, nil, fmt.Errorf("%s", t("actions.none"))
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	revision := source.snapshot.Revision
+	_, err := source.service.MoveTask(ctx, source.snapshot.Entry.TaskID, api.Move{State: target, ExpectedRevision: &revision, Result: options.Result, Reason: options.Reason, Decision: options.Decision, DuplicateOf: options.DuplicateOf})
 	return target, nil, err
 }
 
@@ -233,14 +210,9 @@ func (a *App) queueTaskAction() {
 	dialog.running = true
 	a.invalidateBoardReads()
 	id, sequence, source, action, options := dialog.id, dialog.sequence, dialog.source, dialog.action, dialog.options
-	a.invalidateSummaries(id)
-	index := a.summaries
 	getBoard := a.GetBoard
 	a.pendingWork = func() any {
 		target, cleanup, err := runTaskAction(source, action, options)
-		if index != nil {
-			index.Invalidate(id)
-		}
 		payload, refreshErr := getBoard()
 		return taskActionResult{id: id, sequence: sequence, target: target, payload: payload, err: err, refreshErr: refreshErr, warnings: append(source.warningMessages(), cleanup...)}
 	}
@@ -299,7 +271,7 @@ func (a *App) renderTaskActions() (popupBox, string) {
 			}
 			rows[i] = line
 		}
-		// Keep the selected row visible on short terminals.
+
 		height := max(1, h-frame.chrome())
 		first := max(0, dialog.cursor-height+1)
 		body = strings.Join(rows[first:min(len(rows), first+height)], "\n")
@@ -308,10 +280,6 @@ func (a *App) renderTaskActions() (popupBox, string) {
 	return box, out
 }
 
-// warningMessages is safe for injected sources without a collector.
 func (source taskActionSource) warningMessages() []string {
-	if source.warnings == nil {
-		return nil
-	}
-	return source.warnings.Messages()
+	return source.warnings
 }

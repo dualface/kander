@@ -1,14 +1,16 @@
 package issue
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 type showOptions struct {
@@ -16,55 +18,22 @@ type showOptions struct {
 	hasRepo    bool
 	number     int
 	comments   bool
-	json       bool
+}
+
+func newShowCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.Command {
+	var options showOptions
+	c := &cobra.Command{Use: "show NUMBER", Args: numberArgs}
+	c.RunE = func(_ *cobra.Command, args []string) error {
+		options.hasRepo, options.number = c.Flags().Changed("repo"), issueNumber(args)
+		return command.Exit(runShow(factory, options, stdout, stderr))
+	}
+	addRepoFlag(c, &options.repository)
+	c.Flags().BoolVar(&options.comments, "comments", false, "")
+	return c
 }
 
 // runShow implements `kander issue show NUMBER`.
-func runShow(factory func() IssueProvider, args []string, stdout, stderr io.Writer) int {
-	var options showOptions
-	positional := 0
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		switch {
-		case arg == "-h" || arg == "--help":
-			fmt.Fprintln(stdout, usageText())
-			return 0
-		case arg == "--json":
-			options.json = true
-		case arg == "--comments":
-			options.comments = true
-		case matchesLongOption(arg, "--repo"):
-			value, next, ok := optionValue(args, index, "--repo", stderr)
-			if !ok {
-				return 2
-			}
-			index = next
-			options.repository = value
-			options.hasRepo = true
-		case strings.HasPrefix(arg, "-"):
-			fmt.Fprintln(stderr, config.Text("issue.error_unknown_argument", arg))
-			fmt.Fprintln(stderr, usageText())
-			return 2
-		default:
-			positional++
-			if positional > 1 {
-				fmt.Fprintln(stderr, config.Text("issue.error_unknown_argument", arg))
-				fmt.Fprintln(stderr, usageText())
-				return 2
-			}
-			number, err := strconv.Atoi(strings.TrimSpace(arg))
-			if err != nil || number <= 0 {
-				fmt.Fprintln(stderr, config.Text("issue.error_invalid_value", "NUMBER", arg))
-				return 2
-			}
-			options.number = number
-		}
-	}
-	if positional == 0 {
-		fmt.Fprintln(stderr, config.Text("issue.error_missing_value", "NUMBER"))
-		fmt.Fprintln(stderr, usageText())
-		return 2
-	}
+func runShow(factory func() IssueProvider, options showOptions, stdout, stderr io.Writer) int {
 	provider := factory()
 	repository, code := resolveRepository(provider, options.repository, options.hasRepo, stderr)
 	if code != 0 {
@@ -74,15 +43,10 @@ func runShow(factory func() IssueProvider, args []string, stdout, stderr io.Writ
 	defer cancel()
 	snapshot, err := provider.GetIssue(ctx, repository, options.number, options.comments)
 	if err != nil {
-		fmt.Fprintln(stderr, formatError(err))
-		return 1
+		return fail(stderr, err, 1)
 	}
-	if options.json {
-		if err := writeIssueSnapshotJSON(stdout, snapshot); err != nil {
-			fmt.Fprintln(stderr, formatError(err))
-			return 1
-		}
-		return 0
+	if command.JSON() {
+		return command.Result(showView(snapshot))
 	}
 	writeIssueSnapshotText(stdout, snapshot)
 	return 0
@@ -152,7 +116,8 @@ type issueSnapshotJSON struct {
 	Comments       []issueCommentJSON `json:"comments,omitempty"`
 }
 
-func writeIssueSnapshotJSON(w io.Writer, snapshot IssueSnapshot) error {
+// showView is the result object of kander issue show.
+func showView(snapshot IssueSnapshot) issueShowJSON {
 	labels := snapshot.Labels
 	if labels == nil {
 		labels = []string{}
@@ -187,15 +152,7 @@ func writeIssueSnapshotJSON(w io.Writer, snapshot IssueSnapshot) error {
 		}
 		view.Comments = comments
 	}
-	encoded, err := json.Marshal(issueShowJSON{
-		Repository: repositoryView(snapshot.Repository),
-		Issue:      view,
-	})
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(w, "%s\n", encoded)
-	return err
+	return issueShowJSON{Repository: repositoryView(snapshot.Repository), Issue: view}
 }
 
 func orDash(value string) string {

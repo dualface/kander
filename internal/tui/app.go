@@ -9,14 +9,15 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
-	"github.com/dualface/kander/internal/focus"
-	"github.com/dualface/kander/internal/install"
-	"github.com/dualface/kander/internal/issue"
-	"github.com/dualface/kander/internal/launch"
-	"github.com/dualface/kander/internal/liveness"
-	"github.com/dualface/kander/internal/menu"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/focus"
+	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/liveness"
+	"github.com/dualface/kander/v2/internal/menu"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 type copyFn func(string) (bool, string)
@@ -34,83 +35,87 @@ type boardHit struct {
 	State    string
 	Index    int
 	Delta    int
-	Group    string
 	CardLine int
 }
 
 type App struct {
-	UpdateDialog      *updateDialog
-	pendingUpdate     *install.UpdateInfo
-	updateCheck       func(context.Context) (*install.UpdateInfo, error)
-	updateApply       func(context.Context, install.UpdateInfo) (install.UpdateResult, error)
-	updateCheckCancel context.CancelFunc
-	updateApplyCancel context.CancelFunc
-	RestartPath       string
-	TaskActions       *taskActions
-	LoadTaskActions   func(string) (taskActionSource, error)
-	actionSequence    uint64
-	Width, Height     int
-	Model             *BoardModel
-	RefreshSecs       int
-	Theme             string
-	AutoThemes        autoThemes
-	Compact           bool
-	Columns           int
-	MinColumnWidth    int
-	Context           pageContext
-	GetBoard          func() (BoardPayload, error)
-	GetTask           func(string) (Task, error)
-	GetBoardCtx       func(context.Context) (BoardPayload, error)
-	GetTaskCtx        func(context.Context, string) (Task, error)
-	CopyFn            copyFn
-	FocusWindow       focusFn
-	PrepareStart      func(string) (startRequest, error)
-	StartTask         func(startRequest) (launch.StartResult, error)
-	StartConfirmation *startDialog
-	startSequence     uint64
-	startNotice       *startNotice
-	focusRunning      bool
-	PersistColumns    persistFn
-	Now               func() time.Time
-	// PrepareTriage resolves the configured agent and launcher of an unstarted
-	// takeover session; TriageIssue prepares the evidence and starts it through
-	// the shared issue.StartTriage path, the same one `kander issue triage`
-	// uses. RefineIssue completes an existing backlog contract from its saved
-	// attachments. cmd.go binds these callbacks and tests inject fakes.
+	boardEvents        boardEventWatch
+	policy             policyWatch
+	TaskActions        *taskActions
+	LoadTaskActions    func(string) (taskActionSource, error)
+	actionSequence     uint64
+	Width, Height      int
+	Model              *BoardModel
+	RefreshSecs        int
+	Theme              string
+	AutoThemes         autoThemes
+	Compact            bool
+	Columns            int
+	MinColumnWidth     int
+	Context            pageContext
+	GetBoard           func() (BoardPayload, error)
+	GetTask            func(string) (Task, error)
+	GetBoardCtx        func(context.Context) (BoardPayload, error)
+	GetTaskCtx         func(context.Context, string) (Task, error)
+	GetOverviewCtx     func(context.Context) (OverviewSnapshot, error)
+	OpenProjectSession func(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error)
+	ChangeWorkDir      func(string) error
+	CopyFn             copyFn
+	FocusWindow        focusFn
+	PrepareStart       func(string) (startRequest, error)
+	StartTask          func(startRequest) (launch.StartResult, error)
+	StartConfirmation  *startDialog
+	startSequence      uint64
+	startNotice        *startNotice
+	focusRunning       bool
+	PersistColumns     persistFn
+	Now                func() time.Time
+
 	PrepareTriage func() (launch.TriagePreview, error)
 	ResultIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
 	RefineIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
 	TriageIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
-	// PrepareChat resolves the agent and launcher of the chat box; StartChat
-	// starts one card-less session for a typed message. cmd.go binds StartChat
-	// when a board exists. A missing board offers kander init instead of
-	// leaving StartChat nil for the whole process.
+
 	PrepareChat func() (launch.ChatPreview, error)
 	StartChat   func(message string) (launch.ChatResult, error)
-	// ObserveAgents classifies the executing agents of in-flight cards; Run
-	// binds liveness.ObserveAgentStatus and tests inject fakes. Nil disables
-	// the observation.
+
 	ObserveAgents func(context.Context, []liveness.AgentStatusInput) []liveness.Report
 	agents        agentStatusTracker
-	// missingBoard is set when startup could not locate kanban/. Board-requiring
-	// actions then confirm creating it through InitBoard, the same path as
-	// kander init. AttachBoard rebinds board-backed operations after success.
-	missingBoard     bool
-	boardRoot        string
-	summaries        *board.SummaryIndex
-	BoardInit        *boardInitState
-	boardInitSeq     uint64
-	PreviewBoardInit func() (string, error)
-	InitBoard        func() (string, error)
-	AttachBoard      func(root string)
-	// While Chat is non-nil the chat box covers the board and owns the input;
-	// chatDraft keeps the text of a closed chat box for the next open.
+	boardRoot     string
+	projectName   string
+	remoteSession *remote.Session
+
 	Chat      *chatBox
 	chatSeq   uint64
 	chatDraft string
-	// While Takeover is non-nil it covers the issues overlay and owns the input.
+
 	Takeover    *takeoverState
 	takeoverSeq uint64
+
+	ImportPrompt        *importPromptDialog
+	importPromptSeq     uint64
+	importInspectSeq    uint64
+	importInspectQueued bool
+	importInspectDir    string
+	importInspectCancel context.CancelFunc
+	importRunCancel     context.CancelFunc
+	importFeed          *importFeed
+	importExitMessage   string
+	importLaunchWizard  bool
+
+	CheckUpgrade       func(context.Context) (*install.UpgradeReminder, error)
+	UpgradeReminder    *install.UpgradeReminder
+	UpgradeDialog      *upgradeDialog
+	upgradeCheckQueued bool
+	upgradeCheckSeq    uint64
+	upgradeCheckCancel context.CancelFunc
+
+	WhatsNew           *whatsNewDialog
+	whatsNewAutoArmed  bool
+	whatsNewAutoDone   bool
+	whatsNewSuppressed bool
+	ReadHostRecord     func() (remote.HostRecord, error)
+	DismissWhatsNew    func(string) error
 
 	Searching        bool
 	Detail           *Task
@@ -143,49 +148,44 @@ type App struct {
 	ShowCursor       bool
 	mouse            mouseTracker
 
-	// While Options is non-nil the options popup covers the board and takes over input.
 	Options *optionsPanel
-	// Session is the editable options config session, replaced from disk each time Options opens.
+
 	Session *menu.Session
-	// While Help is true the key reference overlay covers the board.
+
 	Help       bool
 	helpView   viewport.Model
 	helpBox    popupBox
 	statusHits []statusActionHit
-	// welcomeDismissed hides the empty-board welcome overlay for this process.
+
 	welcomeDismissed bool
-	// While Issues is non-nil the GitHub issues overlay covers the board; it
-	// owns its own filters, selection and scrolling and never touches the board
-	// model, so closing it leaves the board exactly as it was.
+
 	Issues *issuesState
-	// IssueProvider builds the read-only issue provider; cmd.go binds it from
-	// internal/cli, while tests inject a fake.
+
 	IssueProvider func() issue.IssueProvider
-	// ImportIssue runs one issue import through the shared service; cmd.go
-	// binds it from internal/cli and tests inject a fake.
+
 	ImportIssue func(ctx context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error)
-	// ImportIndex reads the board cards that already carry an imported source.
+
 	ImportIndex func() (issue.Index, error)
-	// LoadIssueCache returns the cached snapshot of one issue; ok=false is a
-	// miss. cmd.go binds it to the machine-local cache below the board.
+
 	LoadIssueCache func(repository issue.Repository, number int) (issue.IssueSnapshot, bool)
-	// SaveIssueCache stores one fetched snapshot in the machine-local cache. The
-	// cache is best effort; a failed write never blocks the view.
+
 	SaveIssueCache func(snapshot issue.IssueSnapshot) error
-	// OpenBrowser hands one validated issue URL to the platform opener.
+
 	OpenBrowser     func(string) error
 	issuesRepo      *issue.Repository
 	issuesListSeq   uint64
 	issuesDetailSeq uint64
 	issuesImportSeq uint64
-	// Survives closing the overlay until import and launch have both settled.
+
 	issuesImporting bool
 	issuesIndexSeq  uint64
-	// pendingShell is an action that must hand the terminal back; pendingWork is a background task.
+
 	pendingShell func()
 	pendingWork  func() any
-	// board/detail snapshot reads use a dedicated scheduler so they do not occupy
-	// pendingWork (start, Issues, chat, task actions) and cannot block Update.
+	workInFlight int
+
+	pendingCmd tea.Cmd
+
 	boardReadSeq      uint64
 	boardInFlightSeq  uint64
 	boardReadQueued   bool
@@ -194,45 +194,59 @@ type App struct {
 	detailInFlightSeq uint64
 	detailQueuedID    string
 	detailReadCancel  context.CancelFunc
-	// optionsLoadSeq identifies the in-flight Options config reload so a stale result cannot land on a newer panel.
+
+	Overview             *overviewState
+	overviewInstance     uint64
+	overviewReadSeq      uint64
+	overviewInFlightSeq  uint64
+	overviewInFlightInst uint64
+	overviewReadQueued   bool
+	overviewReadCancel   context.CancelFunc
+	overviewSwitchSeq    uint64
+	overviewSwitchCancel context.CancelFunc
+
 	optionsLoadSeq uint64
 
 	detailView  viewport.Model
 	detailCache detailRender
 
-	// probe drives the runtime terminal background query behind the "auto"
-	// theme; nil outside runTUI. resolvedTheme is the last theme name
-	// themeName produced, so probeTick can spot a palette switch.
 	probe         *backgroundProbe
 	resolvedTheme string
 }
 
-// Update routes messages to the active popup, board, or detail view.
 func (a *App) Update(msg tea.Msg) tea.Cmd {
 	if event, ok := msg.(tea.KeyMsg); ok && mapKey(event) == "ctrl-c" && !a.confirmCapturesKeys() && (a.TaskActions == nil || !a.TaskActions.running) && (a.Chat == nil || a.Chat.phase != chatRunning) {
 		a.requestQuit()
 		return nil
 	}
-	if a.UpdateDialog != nil {
+	if a.ImportPrompt != nil {
 		switch event := msg.(type) {
 		case tea.KeyMsg:
-			return a.handleUpdateKey(mapKey(event))
+			a.HandleKey(mapKey(event))
 		case tea.MouseMsg:
 			a.HandleMouse(event.X, event.Y, a.mouse.mapButtons(event.X, event.Y, neutralButtons(event), time.Now()))
 		}
 		return nil
 	}
 	if a.TaskActions != nil {
-		return a.updateTaskActions(msg)
+		cmd := a.updateTaskActions(msg)
+		a.maybeOpenWhatsNew()
+		return cmd
 	}
 	if a.Chat != nil {
-		return a.updateChat(msg)
+		cmd := a.updateChat(msg)
+		a.maybeOpenWhatsNew()
+		return cmd
 	}
 	if a.Options != nil {
+		var cmd tea.Cmd
 		if event, ok := msg.(tea.MouseMsg); ok {
-			return a.Options.HandleMouse(event.X, event.Y, a.mouse.mapButtons(event.X, event.Y, neutralButtons(event), time.Now()))
+			cmd = a.Options.HandleMouse(event.X, event.Y, a.mouse.mapButtons(event.X, event.Y, neutralButtons(event), time.Now()))
+		} else {
+			cmd = a.Options.Update(msg)
 		}
-		return a.Options.Update(msg)
+		a.maybeOpenWhatsNew()
+		return cmd
 	}
 	switch event := msg.(type) {
 	case tea.KeyMsg:
@@ -249,10 +263,12 @@ func (a *App) Update(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// View renders the board or detail view with the active popup on top.
 func (a *App) View() string {
 	var base string
 	switch {
+	case a.Overview != nil && a.Options == nil:
+		a.ShowCursor = false
+		base = a.renderOverviewView()
 	case a.Detail != nil && a.Options == nil:
 		a.ShowCursor = a.DetailSearching
 		base = a.renderDetailView()
@@ -269,9 +285,13 @@ func (a *App) View() string {
 	h, w := a.size()
 	p := themePalette(a.themeName())
 	switch {
-	case a.UpdateDialog != nil:
+	case a.ImportPrompt != nil:
 		a.ShowCursor = false
-		box, popup := a.renderUpdate()
+		box, popup := a.renderImportPrompt()
+		base = overlay(base, popup, box.X, box.Y, p)
+	case a.WhatsNew != nil:
+		a.ShowCursor = false
+		box, popup := a.renderWhatsNew()
 		base = overlay(base, popup, box.X, box.Y, p)
 	case a.TaskActions != nil:
 		a.ShowCursor = false
@@ -292,13 +312,6 @@ func (a *App) View() string {
 	case a.StartConfirmation != nil:
 		box, popup := a.renderStartConfirmation()
 		base = overlay(base, popup, box.X, box.Y, p)
-	case a.BoardInit != nil:
-		if a.Issues != nil {
-			issuesBox, issuesPopup := a.renderIssues()
-			base = overlay(base, issuesPopup, issuesBox.X, issuesBox.Y, p)
-		}
-		box, popup := a.renderBoardInit()
-		base = overlay(base, popup, box.X, box.Y, p)
 	case a.Takeover != nil:
 		if a.Issues != nil {
 			issuesBox, issuesPopup := a.renderIssues()
@@ -317,6 +330,10 @@ func (a *App) View() string {
 			helpBox, helpPopup := a.renderHelp()
 			base = overlay(base, helpPopup, helpBox.X, helpBox.Y, p)
 		}
+	case a.UpgradeDialog != nil:
+		a.ShowCursor = false
+		box, popup := a.renderUpgradeDialog()
+		base = overlay(base, popup, box.X, box.Y, p)
 	case a.Help:
 		box, popup := a.renderHelp()
 		base = overlay(base, popup, box.X, box.Y, p)
@@ -324,7 +341,7 @@ func (a *App) View() string {
 		box, popup := a.renderWelcome()
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
-	if a.TaskActions == nil && a.Chat == nil && a.Options == nil && !a.Help && a.StartConfirmation == nil && a.BoardInit == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
+	if a.ImportPrompt == nil && a.WhatsNew == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && a.UpgradeDialog == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
 		box, popup := a.renderStartPopup([]string{a.startNotice.full})
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
@@ -339,27 +356,25 @@ func newApp(single bool, refresh int, ctx pageContext, getBoard func() (BoardPay
 		persist = saveColumns
 	}
 	return &App{
-		Model:           newBoardModel(single),
-		RefreshSecs:     refresh,
-		Theme:           theme,
-		AutoThemes:      defaultAutoThemes(),
-		Columns:         clampColumns(columns),
-		MinColumnWidth:  minColumnWidth,
-		Context:         ctx,
-		GetBoard:        getBoard,
-		GetTask:         getTask,
-		CopyFn:          copy,
-		LoadTaskActions: loadTaskActionSource,
-		FocusWindow:     focus.Window,
-		PrepareStart:    prepareTaskStart,
-		StartTask:       runTaskStart,
-		PersistColumns:  persist,
-		Now:             time.Now,
-		Running:         true,
-		Glyphs:          map[string]string{"vbar": "│", "bar": "▎", "hbar": "─", "dot": "·", "left": "‹", "right": "›"},
-		LastRefresh:     time.Now(),
-		detailView:      newDetailViewport(),
-		resolvedTheme:   resolveTheme(theme),
+		Model:          newBoardModel(single),
+		RefreshSecs:    refresh,
+		Theme:          theme,
+		AutoThemes:     defaultAutoThemes(),
+		Columns:        clampColumns(columns),
+		MinColumnWidth: minColumnWidth,
+		Context:        ctx,
+		GetBoard:       getBoard,
+		GetTask:        getTask,
+		CopyFn:         copy,
+		FocusWindow:    focus.Window,
+		StartTask:      runTaskStart,
+		PersistColumns: persist,
+		Now:            time.Now,
+		Running:        true,
+		Glyphs:         map[string]string{"vbar": "│", "bar": "▎", "hbar": "─", "dot": "·", "left": "‹", "right": "›"},
+		LastRefresh:    time.Now(),
+		detailView:     newDetailViewport(),
+		resolvedTheme:  resolveTheme(theme),
 	}
 }
 
@@ -374,31 +389,17 @@ func (a *App) size() (h, w int) {
 }
 
 func (a *App) resetDetailSearch() {
-	a.DetailSearching = false
-	a.DetailQuery = ""
-	a.DetailMatchIndex = 0
+	a.DetailSearching, a.DetailQuery, a.DetailMatchIndex, a.ShowCursor = false, "", 0, false
 	a.resetDetailPending()
 	a.resetDetailSelection()
-	a.ShowCursor = false
 }
 
-func (a *App) resetDetailSelection() {
-	a.DetailSelectMode = ""
-	a.DetailAnchor = nil
-}
-
+func (a *App) resetDetailSelection() { a.DetailSelectMode, a.DetailAnchor = "", nil }
 func (a *App) resetMouseSelection() {
-	a.MouseSelecting = false
-	a.MouseAnchor = nil
-	a.MouseCursor = nil
-	a.SuppressClick = false
+	a.MouseSelecting, a.MouseAnchor, a.MouseCursor, a.SuppressClick = false, nil, nil, false
 }
-
 func (a *App) mouseSelectionMoved() bool {
-	if a.MouseAnchor == nil || a.MouseCursor == nil {
-		return false
-	}
-	return *a.MouseAnchor != *a.MouseCursor
+	return a.MouseAnchor != nil && a.MouseCursor != nil && *a.MouseAnchor != *a.MouseCursor
 }
 
 func (a *App) notifyCopy(text string, success bool, err string) {
@@ -428,23 +429,102 @@ func (a *App) copySelectedTaskID() {
 	a.copyText(selected.TaskID)
 }
 
-func (a *App) cardMetaLine(task Task) string {
-	var groupOrType string
-	if task.TaskGroup != "" {
-		groupOrType = compactGroup(task.TaskGroup)
-	} else {
-		parts := []string{}
-		if task.Type != "" {
-			parts = append(parts, task.Type)
+func (c pageContext) assessmentLabel(task Task) string {
+	if !board.ValidDifficulty(task.Difficulty) || !board.ValidRisk(task.Risk) || !board.ValidScale(task.Scale) {
+		return c.sizeLabel(task.Kind)
+	}
+
+	title := func(value string) string { return strings.ToUpper(value[:1]) + value[1:] }
+	return t("tui.assessment", title(task.Difficulty), title(task.Risk), task.Scale)
+}
+
+func shortTypeLabel(value string) string {
+	switch value {
+	case "Feature":
+		return "Fe"
+	case "Bug":
+		return "Bu"
+	case "Chore":
+		return "Ch"
+	case "Research":
+		return "Re"
+	default:
+		return value
+	}
+}
+
+func shortDifficultyLabel(value string) string {
+	switch value {
+	case "routine":
+		return "Ro"
+	case "standard":
+		return "St"
+	case "hard":
+		return "Ha"
+	case "frontier":
+		return "Fr"
+	default:
+		return ""
+	}
+}
+
+func shortRiskLabel(value string) string {
+	switch value {
+	case "low":
+		return "Lo"
+	case "medium":
+		return "Me"
+	case "high":
+		return "Hi"
+	case "critical":
+		return "Cr"
+	default:
+		return ""
+	}
+}
+
+func (c pageContext) shortAssessmentLabel(task Task) string {
+	if !board.ValidDifficulty(task.Difficulty) || !board.ValidRisk(task.Risk) || !board.ValidScale(task.Scale) {
+		return c.sizeLabel(task.Kind)
+	}
+	return shortDifficultyLabel(task.Difficulty) + "/" + shortRiskLabel(task.Risk) + "/" + task.Scale
+}
+
+func joinDot(dot string, parts ...string) string {
+	var out []string
+	for _, part := range parts {
+		if part != "" {
+			out = append(out, part)
 		}
-		parts = append(parts, a.Context.sizeLabel(task.Kind))
-		groupOrType = strings.Join(parts, " / ")
 	}
-	assignee := task.Assignee
-	if assignee == "" {
-		assignee = a.Context.Unassigned
+	return strings.Join(out, dot)
+}
+
+func (a *App) cardMetaLine(task Task, width int) string {
+	label := a.Context.shortAssessmentLabel(task)
+	suffix := label
+	if prefix := shortTypeLabel(task.Type); prefix != "" {
+		suffix = prefix + "/" + label
 	}
-	return compactTime(orDash(task.Time)) + " " + a.Glyphs["dot"] + " " + assignee + " " + a.Glyphs["dot"] + " " + groupOrType
+	dot := " " + a.Glyphs["dot"] + " "
+	stamp := compactTime(orDash(task.Time))
+	owner := a.executionLabel(task)
+	full := joinDot(dot, stamp, owner, suffix)
+	if displayWidth(full) <= width {
+		return full
+	}
+	noType := joinDot(dot, stamp, owner, label)
+	if displayWidth(noType) <= width {
+		return noType
+	}
+	if owner == "" {
+		return label
+	}
+	noTime := label + dot + owner
+	if displayWidth(noTime) <= width || width >= displayWidth(label+dot)+4 {
+		return noTime
+	}
+	return label
 }
 
 func orDash(value string) string {
@@ -454,27 +534,61 @@ func orDash(value string) string {
 	return value
 }
 
+func cardHasStatusLine(task Task) bool {
+	f := task.Flow
+	if f == nil {
+		return false
+	}
+	if f.Role != board.HandoffRoleStandalone {
+		return true
+	}
+	if f.Reason != "" {
+		return true
+	}
+	return f.Start != nil && f.Start.State != board.ScheduleConfirmed
+}
+
+func cardFlowStatusText(f *board.TaskFlow) string {
+	status := f.Status
+	if status == "" {
+		status = t("handoff.not_authorized")
+	}
+	if f.Start != nil {
+		status += " · " + f.Start.State
+	}
+	if f.Finish != "" {
+		status = f.Outcome + " · " + f.Finish
+	}
+	if f.Reason != "" {
+		status = "! " + f.Reason + " · " + status
+	}
+	if f.Next != "" {
+		status += " → " + f.Next
+	} else if f.Previous != "" {
+		status += " ← " + f.Previous
+	}
+	return sanitizeOverviewText(status)
+}
+
 func (a *App) boardCardLines(task Task, contentWidth int) []string {
 	title := task.Title
 	if title == "" {
 		title = task.TaskID
 	}
-	return []string{
+	lines := []string{
 		clipText(a.agentMarkText(task)+title, contentWidth),
 		clipText(task.TaskID, contentWidth),
-		clipText(a.cardMetaLine(task), contentWidth),
+		clipText(a.cardMetaLine(task, contentWidth), contentWidth),
 	}
+	if cardHasStatusLine(task) {
+		lines = append(lines, clipText(cardFlowStatusText(task.Flow), contentWidth))
+	}
+	return lines
 }
 
-// detailBodyHeight is the number of body lines visible in the detail panel:
-// the header, the blank line, the panel top border, the metadata, the separator, the panel bottom border and the status bar are all subtracted.
 func (a *App) detailBodyHeight() int {
 	h, _ := a.size()
-	n := h - detailBodyTop - 2
-	if n < 1 {
-		return 1
-	}
-	return n
+	return max(1, h-detailBodyTop-2)
 }
 
 func (a *App) detailMatches(lines []string) []int {
@@ -485,82 +599,31 @@ func (a *App) detailMatches(lines []string) []int {
 }
 
 func (a *App) clampDetailCursor() {
-	lines := a.detailLines()
-	if len(lines) == 0 {
-		a.DetailCursor = [2]int{0, 0}
-		return
-	}
-	line, col := a.DetailCursor[0], a.DetailCursor[1]
-	if line > len(lines)-1 {
-		line = len(lines) - 1
-	}
-	if line < 0 {
-		line = 0
-	}
-	n := runeCount(lines[line])
-	if col > n {
-		col = n
-	}
-	if col < 0 {
-		col = 0
-	}
-	a.DetailCursor = [2]int{line, col}
+	a.DetailCursor = clampDetailPos(a.detailLines(), posFrom(a.DetailCursor)).coords()
 }
 
 func (a *App) scrollDetailBy(delta int) {
-	lines := a.detailLines()
-	body := a.detailBodyHeight()
-	maxScroll := len(lines) - body
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	a.DetailScroll += delta
-	if a.DetailScroll < 0 {
-		a.DetailScroll = 0
-	}
-	if a.DetailScroll > maxScroll {
-		a.DetailScroll = maxScroll
-	}
-	line, col := a.DetailCursor[0], a.DetailCursor[1]
-	if line < a.DetailScroll {
-		line = a.DetailScroll
-	}
-	if line >= a.DetailScroll+body {
-		line = a.DetailScroll + body - 1
-	}
-	if line < 0 {
-		line = 0
-	}
-	if len(lines) > 0 && line > len(lines)-1 {
-		line = len(lines) - 1
-	}
+	lines, body := a.detailLines(), a.detailBodyHeight()
+	a.DetailScroll = min(max(a.DetailScroll+delta, 0), max(0, len(lines)-body))
+	line := min(max(a.DetailCursor[0], a.DetailScroll), a.DetailScroll+body-1)
+	col := a.DetailCursor[1]
 	if len(lines) > 0 {
-		n := runeCount(lines[line])
-		if col > n {
-			col = n
-		}
+		line = min(max(line, 0), len(lines)-1)
+		col = min(col, runeCount(lines[line]))
+	} else {
+		line = max(0, line)
 	}
 	a.DetailCursor = [2]int{line, col}
 }
 
 func (a *App) ensureDetailCursorVisible(lines []string) {
-	body := a.detailBodyHeight()
-	line := a.DetailCursor[0]
+	body, line := a.detailBodyHeight(), a.DetailCursor[0]
 	if line < a.DetailScroll {
 		a.DetailScroll = line
 	} else if line >= a.DetailScroll+body {
 		a.DetailScroll = line - body + 1
 	}
-	maxScroll := len(lines) - body
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if a.DetailScroll < 0 {
-		a.DetailScroll = 0
-	}
-	if a.DetailScroll > maxScroll {
-		a.DetailScroll = maxScroll
-	}
+	a.DetailScroll = min(max(a.DetailScroll, 0), max(0, len(lines)-body))
 }
 
 func (a *App) jumpDetailMatch(direction int) {
@@ -568,30 +631,20 @@ func (a *App) jumpDetailMatch(direction int) {
 	if len(matches) == 0 {
 		return
 	}
-	a.DetailMatchIndex = (a.DetailMatchIndex + direction) % len(matches)
-	if a.DetailMatchIndex < 0 {
-		a.DetailMatchIndex += len(matches)
-	}
-	line := matches[a.DetailMatchIndex]
-	a.DetailCursor = [2]int{line, 0}
+	a.DetailMatchIndex = ((a.DetailMatchIndex+direction)%len(matches) + len(matches)) % len(matches)
+	a.DetailCursor = [2]int{matches[a.DetailMatchIndex], 0}
 	a.ensureDetailCursorVisible(a.detailLines())
 }
 
 func (a *App) applyDetailSearch() {
-	a.DetailSearching = false
-	a.ShowCursor = false
-	matches := a.detailMatches(nil)
-	if len(matches) == 0 {
-		return
+	a.DetailSearching, a.ShowCursor = false, false
+	if matches := a.detailMatches(nil); len(matches) > 0 {
+		a.DetailMatchIndex, a.DetailCursor = 0, [2]int{matches[0], 0}
+		a.ensureDetailCursorVisible(a.detailLines())
 	}
-	a.DetailMatchIndex = 0
-	a.DetailCursor = [2]int{matches[0], 0}
-	a.ensureDetailCursorVisible(a.detailLines())
 }
 
-func (a *App) page(direction int) {
-	a.pageFocus(direction)
-}
+func (a *App) page(direction int) { a.pageFocus(direction) }
 
 func (a *App) visibleColumnLayout() []boardLayout {
 	_, width := a.size()
@@ -604,10 +657,6 @@ func (a *App) visibleColumnLayout() []boardLayout {
 		return a.buildColumnLayout(visible, visualCount, false)
 	}
 
-	// Start at the leftmost state whose stacked layout still shows the
-	// focused panel. Reusing the previous offset would keep states on the
-	// left hidden after the focus moves back, although they fit beside it.
-	// Starting at the focused state always shows it, so the loop returns.
 	current := a.Model.CurrentState()
 	currentIndex := max(0, slices.Index(states, current))
 	for offset := 0; ; offset++ {
@@ -691,8 +740,6 @@ func (a *App) buildColumnLayout(states []string, visualCount int, compact bool) 
 	return layout
 }
 
-// adjustColumns changes how many columns the user wants on screen. How many are actually shown also depends on the terminal width
-// and is settled by visibleColumnCount.
 func (a *App) adjustColumns(delta int) {
 	next := clampColumns(a.Columns + delta)
 	if next == a.Columns {
@@ -708,7 +755,7 @@ func (a *App) adjustColumns(delta int) {
 		a.PrefsError = err.Error()
 		return
 	}
-	// The preference already reached disk, so the cached baseline of the options session is synced, otherwise the next save would blame another process for the change.
+
 	if a.Session != nil {
 		a.Session.SyncTUI(written, true)
 	}
@@ -754,37 +801,24 @@ func (a *App) handleBoardKey(key string) {
 	case "?":
 		a.openHelp()
 	case "y":
-		if group := a.Model.focusedHeaderGroup(a.Model.CurrentState()); group != "" {
-			a.copyText(group)
-			return
-		}
 		a.copySelectedTaskID()
 	case "m":
-		if a.Model.focusedHeaderGroup(a.Model.CurrentState()) != "" {
-			return
-		}
 		a.openTaskActions()
-	case "z":
-		a.toggleFocusedGroup()
-	case " ", "enter":
-		if group := a.Model.focusedHeaderGroup(a.Model.CurrentState()); group != "" {
-			a.Model.ToggleCollapsed(group)
-			return
-		}
-		if key == "enter" {
-			a.openDetail()
-		}
+	case "enter":
+		a.openDetail()
 	case "g":
 		a.openIssues()
+	case "p", "P":
+		a.openOverview()
 	case "c":
 		a.openChat()
+	case "u":
+		a.openUpgradeDialog()
+	case "w":
+		a.openWhatsNew()
 	}
 }
 
-// moveTask moves the focus one stop. In compact mode, once the focused panel
-// has no stop left in that direction, the focus continues into the nearest
-// non-empty panel stacked in the same visual column, never into another
-// column and never wrapping around.
 func (a *App) moveTask(delta int) {
 	state := a.Model.CurrentState()
 	if a.atPanelEdge(state, delta) {
@@ -797,20 +831,13 @@ func (a *App) moveTask(delta int) {
 	a.Model.MoveTask(delta)
 }
 
-// atPanelEdge reports whether moving delta stops would leave the panel.
 func (a *App) atPanelEdge(state string, delta int) bool {
-	lines := columnRows(a.Model, state)
-	stops := focusStops(lines)
-	if len(stops) == 0 {
-		return true
-	}
-	a.Model.ensureColumnFocus(state, lines)
-	next := a.Model.focusStopIndex(state, stops) + delta
-	return next < 0 || next >= len(stops)
+	tasks := a.Model.TasksFor(state)
+	a.Model.ensureColumnFocus(state, tasks)
+	next := a.Model.SelectedIndexes[state] + delta
+	return next < 0 || next >= len(tasks)
 }
 
-// stackedNeighbor returns the nearest panel in the delta direction that is
-// stacked in the same visual column as state and has a focus stop.
 func (a *App) stackedNeighbor(state string, delta int) string {
 	layout := a.visibleColumnLayout()
 	current := slices.IndexFunc(layout, func(panel boardLayout) bool {
@@ -824,27 +851,11 @@ func (a *App) stackedNeighbor(state string, delta int) string {
 		if layout[index].VisualColumn != column {
 			return ""
 		}
-		if len(focusStops(columnRows(a.Model, layout[index].State))) > 0 {
+		if len(a.Model.TasksFor(layout[index].State)) > 0 {
 			return layout[index].State
 		}
 	}
 	return ""
-}
-
-func (a *App) toggleFocusedGroup() {
-	state := a.Model.CurrentState()
-	if group := a.Model.focusedHeaderGroup(state); group != "" {
-		a.Model.ToggleCollapsed(group)
-		return
-	}
-	task := a.Model.SelectedTask()
-	if task == nil || task.TaskGroup == "" {
-		return
-	}
-	if !clusterInColumn(a.Model.TasksFor(state), task.TaskGroup) {
-		return
-	}
-	a.Model.ToggleCollapsed(task.TaskGroup)
 }
 
 func (a *App) handleSearchKey(key string) {
@@ -872,52 +883,38 @@ func (a *App) handleSearchKey(key string) {
 }
 
 func (a *App) HandleKey(key string) {
-	if a.UpdateDialog != nil {
-		a.handleUpdateKey(key)
-		return
-	}
-	if a.StartConfirmation != nil {
+	switch {
+	case a.ImportPrompt != nil:
+		a.handleImportPromptKey(key)
+	case a.StartConfirmation != nil:
 		a.handleStartConfirmation(key)
-		return
-	}
-	if a.BoardInit != nil {
-		a.handleBoardInitKey(key)
-		return
-	}
-	if a.Takeover != nil {
+	case a.Takeover != nil:
 		a.handleTakeoverKey(key)
-		return
-	}
-	if key == "ctrl-c" {
+	case key == "ctrl-c":
 		a.requestQuit()
-		return
-	}
-	// The help overlay is read-only and any key closes it.
-	if a.Help {
+	case a.WhatsNew != nil:
+		a.handleWhatsNewKey(key)
+	case a.UpgradeDialog != nil:
+		a.handleUpgradeDialogKey(key)
+	case a.Help:
 		a.Help = false
-		return
-	}
-	if a.shouldShowWelcome() {
+	case a.Overview != nil:
+		a.handleOverviewKey(key)
+	case a.shouldShowWelcome():
 		switch key {
 		case "esc":
 			a.dismissWelcome()
-			return
-		case "q", "Q", "c", "g", "?", "o", "O", "r", "R":
-		default:
-			return
+		case "q", "Q", "c", "g", "?", "o", "O", "r", "R", "p", "P", "w":
+			a.handleBoardKey(key)
 		}
-	}
-	if a.Issues != nil {
+	case a.Issues != nil:
 		a.handleIssuesKey(key)
-		return
-	}
-	if a.Detail != nil {
+	case a.Detail != nil:
 		a.handleDetailKey(key)
-		return
-	}
-	if a.Searching {
+	case a.Searching:
 		a.handleSearchKey(key)
-		return
+	default:
+		a.handleBoardKey(key)
 	}
-	a.handleBoardKey(key)
+	a.maybeOpenWhatsNew()
 }

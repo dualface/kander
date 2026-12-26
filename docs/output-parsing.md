@@ -1,13 +1,13 @@
 # Declarative Output Parsing
 
 This document is the published contract for the output parser and placeholder
-rules in `internal/process`. Review templates and terminal definitions link
-here; they do not restate the field set.
+rules in `internal/process`. Review templates, agent definitions, and terminal
+definitions link here; they do not restate the field set.
 
-The contract is not expandable on these points: there are exactly three parse
-primitives; `format` / `select` / `join` describe stream shape, not a fourth
-primitive; placeholders are replaced per element or per text template; there
-is no shell interpolation.
+The contract is not expandable on these points: there are exactly four parse
+primitives; `format` / `select` / `join` describe stream shape, not an
+additional primitive; placeholders are replaced per element or per text
+template; there is no shell interpolation.
 
 ## Structure
 
@@ -16,7 +16,7 @@ is no shell interpolation.
   "source":  "stdout" | "stderr" | "file",
   "format":  "json" | "ndjson",
   "select":  [<line condition>, ...],
-  "parse":   "raw" | "json_field:<dotted.path>" | "regex:<pattern>",
+  "parse":   "raw" | "last_line" | "json_field:<dotted.path>" | "regex:<pattern>",
   "join":    "<string>",
   "success": [<line condition>, ...]
 }
@@ -28,9 +28,12 @@ is no shell interpolation.
 - `format` defaults to `json`. `json` treats the whole buffer as one document
   and evaluates `parse` once. `select` (including an empty array) or `join`
   on `json` is rejected.
-- `parse` is one of three primitives: the raw buffer, a dotted JSON object
-  path that must yield a string, or a regular expression with exactly one
-  capturing group. The regex is compiled at validation time.
+- `parse` is one of four primitives: the raw buffer (`raw`), the last trimmed
+  non-empty line (`last_line`, normalizing `\r\n` and `\r` to `\n` and failing
+  when no non-empty line exists), a dotted JSON object path
+  (`json_field:<dotted.path>`) that must yield a string, or a regular
+  expression (`regex:<pattern>`) with exactly one capturing group. The regex is
+  compiled at validation time.
 - A dotted path splits at every `.`. Inside one key, `\.` is a literal dot and
   `\\` a literal backslash; a `\` followed by any other character, a trailing
   single `\`, and an empty key are validation errors. A path without a
@@ -38,14 +41,18 @@ is no shell interpolation.
   rule: `json_field` in `parse` and in conditions, and, in terminal
   definitions, `json_regex:<path>:<pattern>`, `json_array:<path>`, `poll.until`
   and the `stdout_json`/`stderr_json` error rules. Terminal definitions and
-  executing-agent definitions (the embedded ones and a user's `agents.<name>`
-  overrides) use the same splitter. In a JSON definition file the backslash is
+  executing-agent definitions (embedded and user Schema v2 definitions under
+  `~/.local/share/kander/agents/<name>.json`) use the same splitter. In a JSON definition file the backslash is
   itself escaped, so the path `labels.kander\.session`, which selects the key
   `kander.session` inside `labels`, is written
   `"json_field:labels.kander\\.session"`.
-- Callers restrict `source` through dedicated entries: review accepts
-  `stdout` | `file` and rejects `stderr`; terminal accepts `stdout` | `stderr`
-  and rejects `file`.
+- Callers restrict `source` through dedicated entries: review
+  (`ValidateReviewOutput` / `ParseReviewOutput`) accepts `stdout` | `file` and
+  rejects `stderr`; terminal (`ValidateTerminalOutput` / `ParseTerminalOutput`)
+  accepts `stdout` | `stderr` and rejects `file`; agent session allocation
+  (`ValidateAllocateOutput` / `ParseAllocateOutput`, used for
+  `session.allocate.output`) accepts `stdout` only and rejects `stderr` and
+  `file`.
 
 ## Line conditions
 
@@ -90,8 +97,8 @@ Order is split, then select, then extract, then join:
    A missing separator is not the contract: an ndjson line is usually a whole
    message, and gluing them breaks Markdown structure.
 
-`parse: raw` with `ndjson` is rejected. Joining raw lines would replay the
-input and make `select` meaningless.
+`parse: raw` and `parse: last_line` with `ndjson` are rejected. Joining raw or
+whole lines would replay the input and make `select` meaningless.
 
 `success` on ndjson is existential conjunction: some one line satisfies every
 condition. Conditions split across lines fail. `success` sees every JSON

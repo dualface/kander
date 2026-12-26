@@ -1,16 +1,3 @@
-// Package rules embeds the published Kander markdown rule files, prompt templates, and
-// phase snippets.
-//
-// Three kinds of files live here, all English only:
-//
-//   - rule files at the top level (`KANDER-*.md`), which an agent reads itself;
-//   - `templates/`, Go text/template sources that Kander renders and hands to an agent;
-//   - `snippets/`, static rule excerpts that an agent reads when Kander names them.
-//
-// Every file is addressed by its slash-separated path relative to this directory, the same
-// relative path the installer uses below the rules root. The language an agent uses to talk to
-// the user is the agent_language config value, which the rules themselves instruct the agent to
-// honor, so no per-language copies exist.
 package rules
 
 import (
@@ -29,26 +16,22 @@ import (
 	"text/template"
 )
 
-//go:embed *.md templates snippets
+//go:embed *.md snippets/*.md snippets/commands/[a-z]*.md snippets/commands/INDEX.md templates/prompt templates/report templates/review leader
 var content embed.FS
 
-// TemplatesDir and SnippetsDir are the relative directories below the rules root.
 const (
 	TemplatesDir = "templates"
 	SnippetsDir  = "snippets"
+	LeaderDir    = "leader"
 )
 
-// Source tells where Installed found a file.
 type Source string
 
 const (
-	// SourceInstalled means the file was read from the installed rules root.
 	SourceInstalled Source = "installed"
-	// SourceEmbedded means the installed copy is missing and the embedded copy was used.
-	SourceEmbedded Source = "embedded"
+	SourceEmbedded  Source = "embedded"
 )
 
-// Names returns the slash-separated relative paths of every embedded markdown file, sorted.
 func Names() []string {
 	var names []string
 	err := fs.WalkDir(content, ".", func(p string, d fs.DirEntry, err error) error {
@@ -68,7 +51,6 @@ func Names() []string {
 	return names
 }
 
-// File returns the bytes of the embedded file at the relative path name.
 func File(name string) ([]byte, error) {
 	if err := validateName(name); err != nil {
 		return nil, err
@@ -80,7 +62,6 @@ func File(name string) ([]byte, error) {
 	return data, nil
 }
 
-// Hash returns the SHA-256 hex digest of the embedded file at the relative path name.
 func Hash(name string) (string, error) {
 	data, err := File(name)
 	if err != nil {
@@ -90,10 +71,6 @@ func Hash(name string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// Installed returns the file at the relative path name below rulesDir, falling back to the
-// embedded copy when the installed file does not exist. The returned Source says which copy
-// was used, so the caller can tell the user that the installation is incomplete. Any other
-// read error, and an invalid name, are returned as errors. Nothing is written.
 func Installed(rulesDir, name string) ([]byte, Source, error) {
 	if err := validateName(name); err != nil {
 		return nil, "", err
@@ -114,10 +91,6 @@ func Installed(rulesDir, name string) ([]byte, Source, error) {
 	return data, SourceEmbedded, nil
 }
 
-// Render executes the template at the relative path name (which must lie under templates/)
-// with data, reading the installed copy per Installed. Missing data keys and template errors
-// fail the whole render; no partial text is returned. Data values are never parsed as
-// template text.
 func Render(rulesDir, name string, data any) (string, Source, error) {
 	if !strings.HasPrefix(name, TemplatesDir+"/") {
 		return "", "", fmt.Errorf("rules: %q is not a template path", name)
@@ -137,10 +110,6 @@ func Render(rulesDir, name string, data any) (string, Source, error) {
 	return out.String(), source, nil
 }
 
-// RenderSet executes the template named name from the set of every embedded file below dir
-// (a relative directory such as "templates/review"), each read per Installed and registered
-// under its base name, so templates may include each other with {{template "x.md" .}}. The
-// Source is SourceEmbedded when any file of the set fell back to the embedded copy.
 func RenderSet(rulesDir, dir, name string, data any) (string, Source, error) {
 	if !strings.HasPrefix(dir, TemplatesDir+"/") && dir != TemplatesDir {
 		return "", "", fmt.Errorf("rules: %q is not a template directory", dir)
@@ -174,8 +143,6 @@ func RenderSet(rulesDir, dir, name string, data any) (string, Source, error) {
 	return out.String(), source, nil
 }
 
-// validateName accepts only clean, slash-separated relative paths to markdown files below
-// this directory: no absolute paths, no backslashes, no "." or ".." segments.
 func validateName(name string) error {
 	if name == "" || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") || path.Clean(name) != name {
 		return fmt.Errorf("rules: invalid name %q", name)

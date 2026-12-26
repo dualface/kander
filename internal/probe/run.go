@@ -46,12 +46,17 @@ func TimeoutContext(timeout time.Duration) (context.Context, context.CancelFunc)
 // CaptureContext runs an external program within the caller deadline, or the
 // default budget, and joins an expired deadline into the result error.
 func CaptureContext(ctx context.Context, program string, args []string) (Result, error) {
+	return CaptureContextEnv(ctx, program, args, nil)
+}
+
+// CaptureContextEnv is CaptureContext with an explicit environment; a nil environment inherits.
+func CaptureContextEnv(ctx context.Context, program string, args, env []string) (Result, error) {
 	ctx, cancel := WithDefaultTimeout(ctx)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	res, err := captureWithEnv(ctx, program, args, nil)
+	res, err := captureWithEnv(ctx, program, args, env)
 	if contextErr := ctx.Err(); contextErr != nil && !errors.Is(err, contextErr) {
 		return res, errors.Join(contextErr, err)
 	}
@@ -61,9 +66,14 @@ func CaptureContext(ctx context.Context, program string, args []string) (Result,
 // CaptureInput sends finite input and closes stdin, bounding the command and
 // both output streams while retaining the usual process-tree ownership.
 func CaptureInput(ctx context.Context, program string, args []string, input string, limit int64) (Result, error) {
+	return CaptureInputEnv(ctx, program, args, nil, input, limit)
+}
+
+// CaptureInputEnv is CaptureInput with an explicit environment; a nil environment inherits.
+func CaptureInputEnv(ctx context.Context, program string, args, env []string, input string, limit int64) (Result, error) {
 	ctx, cancel := WithDefaultTimeout(ctx)
 	defer cancel()
-	return captureWithInput(ctx, program, args, nil, "", limit, strings.NewReader(input))
+	return captureWithInput(ctx, program, args, env, "", limit, strings.NewReader(input))
 }
 
 // CaptureWithEnv runs an argv command with explicit environment and the same

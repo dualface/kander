@@ -9,10 +9,10 @@ import (
 	glamstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// detailRender caches one Markdown render. A task card body is Markdown rendered by Glamour;
-// selection and cursor math are all done on the plain text with ANSI stripped.
 type detailRender struct {
 	key    string
 	styled []string
@@ -21,18 +21,19 @@ type detailRender struct {
 
 func (a *App) detailRenderWidth() int {
 	_, w := a.size()
-	width := w - 1
-	if width < 20 {
-		width = 20
-	}
-	return width
+	return max(20, w-1)
 }
 
-// renderedDetail returns the styled body lines, re-rendering when needed.
 func (a *App) renderedDetail() []string {
 	doc := ""
 	if a.Detail != nil {
 		doc = a.Detail.Document
+		if a.Detail.HandoffReport != "" {
+			doc = printableText(ansi.Strip(a.Detail.HandoffReport)) + "\n\n" + doc
+		}
+		if a.Detail.Flow != nil {
+			doc = remote.FlowText(a.Detail.Flow) + "\n\n" + doc
+		}
 	}
 	width := a.detailRenderWidth()
 	theme := a.themeName()
@@ -49,7 +50,6 @@ func (a *App) renderedDetail() []string {
 	return styled
 }
 
-// detailLines are the plain-text body lines used by search, the cursor and selection copying.
 func (a *App) detailLines() []string {
 	a.renderedDetail()
 	return a.detailCache.plain
@@ -82,8 +82,6 @@ func renderMarkdown(doc string, width int, theme string) []string {
 	return lines
 }
 
-// markdownCanvasStyle adds the same document background as the board to the standard Glamour light/dark styles,
-// so the detail body does not punch a patch of the raw terminal color through the screen background.
 func markdownCanvasStyle(theme string) glamansi.StyleConfig {
 	name := resolveTheme(theme)
 	key := glamstyles.LightStyle
@@ -100,8 +98,6 @@ func markdownCanvasStyle(theme string) glamansi.StyleConfig {
 	return style
 }
 
-// detailBody assembles the visible body: lines hit by search, selection or the cursor switch to plain text plus styling,
-// while the remaining lines keep Glamour's original colors.
 func (a *App) detailBody(p palette) string {
 	styled := a.renderedDetail()
 	plain := a.detailLines()
@@ -132,8 +128,6 @@ func (a *App) detailBody(p palette) string {
 	return strings.Join(out, "\n")
 }
 
-// panelPad puts one filled column on each side of a panel row. The spaces have to carry the theme
-// background: a bare space would punch the raw terminal color through the panel.
 func panelPad(p palette, content string) string {
 	return p.fillLine(1) + content + p.fillLine(1)
 }
@@ -142,41 +136,26 @@ func renderSpans(text string, spans [][2]int, style lipgloss.Style) string {
 	if len(spans) == 0 {
 		return text
 	}
-	span := spans[0]
 	n := runeCount(text)
-	start, end := span[0], span[1]
-	if start < 0 {
-		start = 0
-	}
-	if end > n {
-		end = n
-	}
+	start, end := max(0, spans[0][0]), min(n, spans[0][1])
 	if start >= end {
 		return text
 	}
 	return sliceRunes(text, 0, start) + style.Render(sliceRunes(text, start, end)) + sliceRunes(text, end, n)
 }
 
-// renderCaret draws a block cursor on a plain-text line. It is not added on top of an already inverted selection.
 func renderCaret(text string, col int, style lipgloss.Style, fallback string, selected bool) string {
 	if selected {
 		return fallback
 	}
 	n := runeCount(text)
-	if col < 0 {
-		col = 0
-	}
-	if col > n {
-		col = n
-	}
+	col = min(max(col, 0), n)
 	if col == n {
 		return text + style.Render(" ")
 	}
 	return sliceRunes(text, 0, col) + style.Render(sliceRunes(text, col, col+1)) + sliceRunes(text, col+1, n)
 }
 
-// renderDetailView is the whole task card detail screen: header, blank line, one rounded panel styled like a board column
-// (title embedded in the top border, holding the metadata, a separator and the Glamour body), and the bottom status bar.
 func (a *App) renderDetailView() string {
 	h, w := a.size()
 	p := themePalette(a.themeName())
@@ -191,17 +170,16 @@ func (a *App) renderDetailView() string {
 	if title == "" {
 		title = task.TaskID
 	}
-	state := task.State
-	inner := w - 2
-	if inner < 1 {
-		inner = 1
-	}
-	contentWidth := w - panelDetailChrome
-	if contentWidth < 1 {
-		contentWidth = 1
-	}
+	state, inner, contentWidth := task.State, max(1, w-2), max(1, w-panelDetailChrome)
 
-	meta := joinNonEmpty(task.TaskID, a.Context.stateLabel(task.State), a.Context.sizeLabel(task.Kind), task.Type, orUnassigned(task.Assignee, a.Context.Unassigned))
+	label := a.Context.assessmentLabel(task)
+	meta := joinNonEmpty(task.TaskID, a.Context.stateLabel(task.State), label, task.Type, a.executionLabel(task))
+	if displayWidth(meta) > contentWidth {
+		meta = joinNonEmpty(label, a.executionLabel(task), a.Context.stateLabel(task.State), task.TaskID, task.Type)
+		if contentWidth < displayWidth(label)+7 {
+			meta = label
+		}
+	}
 	metaRow := a.panelRow(p, state, panelPad(p, styleFor("dim", p).Render(padLine(clipText(meta, contentWidth), contentWidth))), w, true)
 
 	var ruleRow string
@@ -219,8 +197,7 @@ func (a *App) renderDetailView() string {
 	a.detailView.SetYOffset(a.DetailScroll)
 	view := strings.Split(a.detailView.View(), "\n")
 	for i, line := range view {
-		// Glamour emits its document margins and the viewport its line padding outside any style,
-		// so a bare space would punch the raw terminal color through the panel.
+
 		view[i] = withDefaultColors(line, p.ink(p.Base))
 	}
 	bodyLines := strings.Split(padBlock(strings.Join(view, "\n"), contentWidth, bodyHeight, p), "\n")
@@ -243,7 +220,6 @@ func (a *App) renderDetailView() string {
 	)
 }
 
-// renderDetailStatusBar is the status bar of the detail screen: the task identity on the left, the back hint on the right.
 func (a *App) renderDetailStatusBar(p palette, w int, task Task) string {
 	if notice := a.transientNotice(); notice != "" {
 		return styleFor("footer", p).Render(padLine(" "+clipText(notice, max(0, w-1)), w))
@@ -268,8 +244,6 @@ func newDetailViewport() viewport.Model {
 	return viewport.New(1, 1)
 }
 
-// detailRule is the separator under the metadata row. An observed executing
-// agent embeds its status there, so the body geometry stays unchanged.
 func (a *App) detailRule(p palette, task Task, inner int) string {
 	separator := styleFor("separator", p)
 	line := a.agentStatusLine(task)

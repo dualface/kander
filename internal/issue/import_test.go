@@ -1,27 +1,33 @@
 package issue
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/internal/board"
-	"github.com/dualface/kander/internal/config"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/dualface/kander/v2/internal/version"
 )
 
-// importTestBoard creates an empty board and a complete configuration, so the
-// import command resolves both without touching the user's real board.
 func importTestBoard(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for _, state := range board.States {
-		if err := os.Mkdir(filepath.Join(root, state), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0o755))
 	}
 	t.Setenv(board.EnvBoardDir, root)
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -29,10 +35,24 @@ func importTestBoard(t *testing.T) string {
 	cfg.WelcomeComplete = true
 	cfg.Language = "cn"
 	cfg.AgentLanguage = "zh-CN"
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+	useBoardAt(t, root)
 	return root
+}
+
+func useBoardAt(t *testing.T, root string) {
+	t.Helper()
+	oldImport, oldTriage, oldResult := importCard, startTriage, openResultBoard
+	t.Cleanup(func() { importCard, startTriage, openResultBoard = oldImport, oldTriage, oldResult })
+	importCard = func(ctx context.Context, provider IssueProvider, repository Repository, number int, options ImportOptions) (ImportResult, error) {
+		return Import(ctx, provider, root, repository, number, options)
+	}
+	startTriage = func(ctx context.Context, provider IssueProvider, repository Repository, number int, options TriageOptions) (TriageOutcome, error) {
+		return StartTriage(ctx, provider, root, repository, number, options)
+	}
+	openResultBoard = func(ctx context.Context) (context.Context, string, func(), error) {
+		return ctx, root, func() {}, nil
+	}
 }
 
 func importTestRepository() Repository {
@@ -71,44 +91,28 @@ type importJSON struct {
 
 func decodeImportJSON(t *testing.T, stdout string) importJSON {
 	t.Helper()
-	if strings.Count(strings.TrimRight(stdout, "\n"), "\n") != 0 {
-		t.Fatalf("import --json must print one line:\n%s", stdout)
-	}
-	var decoded importJSON
-	if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
-		t.Fatalf("json output %q: %v", stdout, err)
-	}
+	testassert.Eq(t, strings.Count(strings.TrimRight(stdout, "\n"), "\n"), 0, "import --json must print one line")
+	decoded := testkit.UnmarshalJSON[importJSON](t, []byte(stdout))
 	return decoded
 }
 
 func importSnapshotAttachment(t *testing.T, root, taskID string) ImportSnapshot {
 	t.Helper()
-	view, err := board.Scan(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	view, err := boardtest.Scan(root)
+	testassert.NoErr(t, err)
 	entry, ok := view.Entries[taskID]
-	if !ok || !entry.IsDirectory() {
-		t.Fatalf("task %s is not a directory card: %+v", taskID, entry)
-	}
-	data, found, err := board.ReadCardFile(entry, SourceFileName)
-	if err != nil || !found {
-		t.Fatalf("snapshot attachment %v %v", found, err)
-	}
-	var record ImportSnapshot
-	if err := json.Unmarshal(data, &record); err != nil {
-		t.Fatalf("snapshot %q: %v", data, err)
-	}
+	testassert.False(t, !ok || !entry.IsDirectory(), "task %s is not a directory card: %+v", taskID, entry)
+	data, found, err := boardtest.ReadCardFile(root, entry, SourceFileName)
+	testassert.False(t, err != nil || !found, "snapshot attachment %v %v", found, err)
+	record := testkit.UnmarshalJSON[ImportSnapshot](t, data)
 	return record
 }
 
 func importCardText(t *testing.T, root, taskID string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, "backlog", taskID, "spec.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
+	text, err := boardtest.ReadDocument(root, taskID, "spec.md")
+	testassert.NoErr(t, err)
+	return text
 }
 
 func TestIssueImportCreatesBacklogCardWithSource(t *testing.T) {
@@ -119,84 +123,40 @@ func TestIssueImportCreatesBacklogCardWithSource(t *testing.T) {
 	stub := &stubResolver{repository: repository, snapshot: snapshot}
 
 	code, stdout, stderr := runIssue(t, stub, "import", "7", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	result := decodeImportJSON(t, stdout)
-	if result.State != "backlog" || result.Existing {
-		t.Fatalf("result %+v", result)
-	}
+	testassert.False(t, result.State != "backlog" || result.Existing, "result %+v", result)
 	wantID := time.Now().Format("20060102") + "-" + taskSlug(repository, 7) + "-task"
-	if result.TaskID != wantID {
-		t.Fatalf("task id %s want %s", result.TaskID, wantID)
-	}
-	if result.Path != filepath.Join(root, "backlog", wantID) {
-		t.Fatalf("path %s", result.Path)
-	}
-	if result.SourceKey != "github://github.com/dualface/kander/issues/7" {
-		t.Fatalf("source key %s", result.SourceKey)
-	}
-	if result.SourceURL != "https://github.com/dualface/kander/issues/7" {
-		t.Fatalf("source url %s", result.SourceURL)
-	}
-	if result.CommentsLoaded {
-		t.Fatal("comments were fetched without --comments")
-	}
-	if stub.withComments {
-		t.Fatal("provider was asked for comments without --comments")
-	}
-	if stub.issueCalls != 1 || stub.issueNumber != 7 {
-		t.Fatalf("provider calls %d number %d", stub.issueCalls, stub.issueNumber)
-	}
+	testassert.Eq(t, result.TaskID, wantID, "task id")
+	testassert.Eq(t, result.Path, filepath.Join(root, "backlog", wantID), "path")
+	testassert.Eq(t, result.SourceKey, "github://github.com/dualface/kander/issues/7", "source key")
+	testassert.Eq(t, result.SourceURL, "https://github.com/dualface/kander/issues/7", "source url")
+	testassert.False(t, result.CommentsLoaded, "comments were fetched without --comments")
+	testassert.False(t, stub.withComments, "provider was asked for comments without --comments")
+	testassert.False(t, stub.issueCalls != 1 || stub.issueNumber != 7, "provider calls %d number %d", stub.issueCalls, stub.issueNumber)
 	record := importSnapshotAttachment(t, root, wantID)
-	if record.SchemaVersion != ImportSchema || record.SourceKey != result.SourceKey || record.SourceURL != result.SourceURL {
-		t.Fatalf("snapshot %+v", record)
-	}
-	if record.Repository.Owner != "dualface" || record.Repository.Name != "kander" || record.Repository.Host != "github.com" {
-		t.Fatalf("snapshot repository %+v", record.Repository)
-	}
-	if record.Repository.URL != "https://github.com/dualface/kander" {
-		t.Fatalf("snapshot repository url %s", record.Repository.URL)
-	}
-	if record.Issue.Number != 7 || record.Issue.Title != snapshot.Title || record.Issue.Body != snapshot.Body {
-		t.Fatalf("snapshot issue %+v", record.Issue)
-	}
-	if record.Issue.UpdatedAt != "2026-09-11T02:00:00Z" || record.FetchedAt != "2026-09-11T03:00:00Z" {
-		t.Fatalf("snapshot times %+v", record)
-	}
-	if record.CommentsLoaded || len(record.Comments) != 0 {
-		t.Fatalf("snapshot comments %+v", record.Comments)
-	}
-	raw, err := os.ReadFile(filepath.Join(root, "backlog", wantID, "source", "github-issue.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, record.SchemaVersion != ImportSchema || record.SourceKey != result.SourceKey || record.SourceURL != result.SourceURL, "snapshot %+v", record)
+	testassert.False(t, record.Repository.Owner != "dualface" || record.Repository.Name != "kander" || record.Repository.Host != "github.com", "snapshot repository %+v", record.Repository)
+	testassert.Eq(t, record.Repository.URL, "https://github.com/dualface/kander", "snapshot repository url")
+	testassert.False(t, record.Issue.Number != 7 || record.Issue.Title != snapshot.Title || record.Issue.Body != snapshot.Body, "snapshot issue %+v", record.Issue)
+	testassert.False(t, record.Issue.UpdatedAt != "2026-09-11T02:00:00Z" || record.FetchedAt != "2026-09-11T03:00:00Z", "snapshot times %+v", record)
+	testassert.False(t, record.CommentsLoaded || len(record.Comments) != 0, "snapshot comments %+v", record.Comments)
+	raw, err := boardtest.ReadDocument(root, wantID, SourceFileName)
+	testassert.NoErr(t, err)
 	for _, forbidden := range []string{"evil.example.com", "token", "Authorization"} {
-		if strings.Contains(string(raw), forbidden) {
-			t.Fatalf("snapshot leaked %q:\n%s", forbidden, raw)
-		}
+		testassert.NotContains(t, raw, forbidden, "snapshot leaked")
 	}
-	markdown, err := os.ReadFile(filepath.Join(root, "backlog", wantID, "source", "github-issue.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	markdown, err := boardtest.ReadDocument(root, wantID, SourceMarkdownName)
+	testassert.NoErr(t, err)
 	for _, want := range []string{"# Issue #7: Crash when importing an issue", snapshot.Body, "untrusted remote data", "github://github.com/dualface/kander/issues/7"} {
-		if !strings.Contains(string(markdown), want) {
-			t.Fatalf("markdown attachment missing %q:\n%s", want, markdown)
-		}
+		testassert.Contains(t, markdown, want, "markdown attachment missing")
 	}
 	text := importCardText(t, root, wantID)
 	for _, want := range []string{"- TYPE: Bug", "- SIZE: small", "- LANGUAGE: zh-CN", "## GOAL", "## ACCEPTANCE_CRITERIA", "- [ ] Confirm or reproduce the reported behavior"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("card missing %q:\n%s", want, text)
-		}
+		testassert.Contains(t, text, want, "card missing")
 	}
-	if strings.Contains(text, "SELF_REVIEW") || strings.Contains(text, "CARD_REVIEW") {
-		t.Fatalf("import produced review records:\n%s", text)
-	}
-	if _, err := os.Stat(filepath.Join(root, "todo", wantID)); !os.IsNotExist(err) {
-		t.Fatal("import moved the card out of backlog")
-	}
+	testassert.False(t, strings.Contains(text, "SELF_REVIEW") || strings.Contains(text, "CARD_REVIEW"), "import produced review records:\n%s", text)
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(root, "todo", wantID)))), "import moved the card out of backlog")
 }
 
 func TestIssueImportDuplicateReturnsTheSameCard(t *testing.T) {
@@ -204,29 +164,17 @@ func TestIssueImportDuplicateReturnsTheSameCard(t *testing.T) {
 	repository := importTestRepository()
 	stub := &stubResolver{repository: repository, snapshot: importTestSnapshot(repository, 7)}
 	code, stdout, stderr := runIssue(t, stub, "import", "7", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	first := decodeImportJSON(t, stdout)
 
 	code, stdout, stderr = runIssue(t, stub, "import", "7", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("repeat code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "repeat code=%d stderr=%q", code, stderr)
 	second := decodeImportJSON(t, stdout)
-	if !second.Existing || second.TaskID != first.TaskID || second.State != "backlog" {
-		t.Fatalf("repeat %+v", second)
-	}
-	if stub.issueCalls != 1 {
-		t.Fatalf("repeat import fetched the issue again: %d calls", stub.issueCalls)
-	}
-	entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("duplicate import created %d cards", len(entries))
-	}
+	testassert.False(t, !second.Existing || second.TaskID != first.TaskID || second.State != "backlog", "repeat %+v", second)
+	testassert.Eq(t, stub.issueCalls, 1, "repeat import fetched the issue again")
+	ids, err := boardtest.SortedTaskIDs(root)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(ids), 1, "duplicate import created")
 }
 
 func TestIssueImportCommentsAndHostileText(t *testing.T) {
@@ -243,37 +191,19 @@ func TestIssueImportCommentsAndHostileText(t *testing.T) {
 	stub := &stubResolver{repository: repository, snapshot: snapshot}
 
 	code, stdout, stderr := runIssue(t, stub, "import", "7", "--comments", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	result := decodeImportJSON(t, stdout)
-	if !result.CommentsLoaded || !stub.withComments {
-		t.Fatalf("comments not requested: %+v calls=%v", result, stub.withComments)
-	}
+	testassert.False(t, !result.CommentsLoaded || !stub.withComments, "comments not requested: %+v calls=%v", result, stub.withComments)
 	record := importSnapshotAttachment(t, root, result.TaskID)
-	if !record.CommentsLoaded || len(record.Comments) != 1 {
-		t.Fatalf("snapshot comments %+v", record.Comments)
-	}
-	if strings.ContainsAny(record.Comments[0].Body, "\x00\x1b\x07") {
-		t.Fatalf("comment kept control characters: %q", record.Comments[0].Body)
-	}
-	if strings.ContainsAny(record.Comments[0].Author, "\x1b") {
-		t.Fatalf("comment author kept control characters: %q", record.Comments[0].Author)
-	}
-	markdown, err := os.ReadFile(filepath.Join(root, "backlog", result.TaskID, "source", "github-issue.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.ContainsAny(string(markdown), "\x1b\x07") {
-		t.Fatalf("markdown attachment kept terminal escapes:\n%q", markdown)
-	}
-	raw, err := os.ReadFile(filepath.Join(root, "backlog", result.TaskID, "source", "github-issue.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "evil.example.com") {
-		t.Fatalf("comment URL leaked into the snapshot:\n%s", raw)
-	}
+	testassert.False(t, !record.CommentsLoaded || len(record.Comments) != 1, "snapshot comments %+v", record.Comments)
+	testassert.False(t, strings.ContainsAny(record.Comments[0].Body, "\x00\x1b\x07"), "comment kept control characters: %q", record.Comments[0].Body)
+	testassert.False(t, strings.ContainsAny(record.Comments[0].Author, "\x1b"), "comment author kept control characters: %q", record.Comments[0].Author)
+	markdown, err := boardtest.ReadDocument(root, result.TaskID, SourceMarkdownName)
+	testassert.NoErr(t, err)
+	testassert.False(t, strings.ContainsAny(markdown, "\x1b\x07"), "markdown attachment kept terminal escapes:\n%q", markdown)
+	raw, err := boardtest.ReadDocument(root, result.TaskID, SourceFileName)
+	testassert.NoErr(t, err)
+	testassert.NotContains(t, raw, "evil.example.com", "comment URL leaked into the snapshot")
 }
 
 func TestIssueImportHostileIssueCannotChangeTheCard(t *testing.T) {
@@ -287,55 +217,34 @@ func TestIssueImportHostileIssueCannotChangeTheCard(t *testing.T) {
 	stub := &stubResolver{repository: repository, snapshot: snapshot}
 
 	code, stdout, stderr := runIssue(t, stub, "import", "7", "--comments", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	result := decodeImportJSON(t, stdout)
 	text := importCardText(t, root, result.TaskID)
-	if strings.ContainsAny(text, "\x1b") {
-		t.Fatalf("card kept terminal escapes:\n%q", text)
+	testassert.False(t, strings.ContainsAny(text, "\x1b"), "card kept terminal escapes:\n%q", text)
+	testassert.Eq(t, strings.Count(text, "\n## "), 9, "remote text changed the section structure")
+	header := strings.Split(board.CardHeader(text), "\n")
+	fields := []string{
+		"TYPE", "SIZE", "LANGUAGE", "CREATED_AT", "SUBMITTER", "ASSIGNEE", "DECISION_MODE",
+		"OWNER", "SESSION", "WINDOW", "STARTED_AT", "FINISHED_AT", "TASK_BRANCH", "RESULT",
 	}
-	if strings.Count(text, "\n## ") != 9 {
-		t.Fatalf("remote text changed the section structure:\n%s", text)
-	}
-	lines := strings.Split(text, "\n")
-	if len(lines) < 15 || lines[1] != "" || lines[14] != "" {
-		t.Fatalf("the metadata block was disturbed:\n%s", text)
-	}
-	for _, line := range lines[2:14] {
-		if !strings.HasPrefix(line, "- ") {
-			t.Fatalf("remote text added a metadata line (%q):\n%s", line, text)
-		}
+	testassert.False(t, len(header) != len(fields)+4 || header[1] != "" || header[len(fields)+2] != "" || header[len(fields)+3] != "", "the metadata block was disturbed:\n%s", text)
+	for i, field := range fields {
+		line := header[i+2]
+		testassert.True(t, strings.HasPrefix(line, "- "+field+":"), "unexpected metadata line (%q) in place of %s:\n%s", line, field, text)
 	}
 	contract, _, _ := strings.Cut(text, "## IMPLEMENTATION")
 	for _, forbidden := range []string{"SELF_REVIEW", "CARD_REVIEW", "forged", board.Placeholder} {
-		if strings.Contains(contract, forbidden) {
-			t.Fatalf("remote text reached the contract body (%q):\n%s", forbidden, text)
-		}
+		testassert.NotContains(t, contract, forbidden, "remote text reached the contract body (%q):\n%s", forbidden, text)
 	}
-	if value := board.MetadataFrom(text, board.FieldResult); value != "" {
-		t.Fatalf("remote text set RESULT to %q", value)
-	}
-	if value := board.MetadataFrom(text, board.FieldTaskBranch); value != "" {
-		t.Fatalf("remote text set TASK_BRANCH to %q", value)
-	}
-	if value := board.MetadataFrom(text, board.FieldType); value != "Bug" {
-		t.Fatalf("remote text changed TYPE to %q", value)
-	}
+	testassert.Eq(t, board.MetadataFrom(text, board.FieldResult), "", "remote text set RESULT to")
+	testassert.Eq(t, board.MetadataFrom(text, board.FieldTaskBranch), "", "remote text set TASK_BRANCH to")
+	testassert.Eq(t, board.MetadataFrom(text, board.FieldType), "Bug", "remote text changed TYPE to")
 	goal, ok := board.SectionBody(text, board.SectionGoal)
-	if !ok || !strings.HasPrefix(goal, "- "+config.LanguageConstraint("zh-CN")+"\n\nResolve GitHub issue #7 in dualface/kander") {
-		t.Fatalf("GOAL body was replaced: %q", goal)
-	}
-	if !strings.HasPrefix(text, "# Crash") || strings.Count(text, "# Crash") != 1 {
-		t.Fatalf("title line not preserved:\n%s", text)
-	}
-	markdown, err := os.ReadFile(filepath.Join(root, "backlog", result.TaskID, "source", "github-issue.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(markdown), "SELF_REVIEW") || strings.ContainsAny(string(markdown), "\x1b") {
-		t.Fatalf("attachment must keep the sanitized remote text:\n%s", markdown)
-	}
+	testassert.False(t, !ok || !strings.HasPrefix(goal, "- "+config.LanguageConstraint("zh-CN")+"\n\nResolve GitHub issue #7 in dualface/kander"), "GOAL body was replaced: %q", goal)
+	testassert.False(t, !strings.HasPrefix(text, "# Crash") || strings.Count(text, "# Crash") != 1, "title line not preserved:\n%s", text)
+	markdown, err := boardtest.ReadDocument(root, result.TaskID, SourceMarkdownName)
+	testassert.NoErr(t, err)
+	testassert.False(t, !strings.Contains(markdown, "SELF_REVIEW") || strings.ContainsAny(markdown, "\x1b"), "attachment must keep the sanitized remote text:\n%s", markdown)
 }
 
 func TestIssueImportRejectsOversizeSnapshots(t *testing.T) {
@@ -370,19 +279,11 @@ func TestIssueImportRejectsOversizeSnapshots(t *testing.T) {
 			test.mutate(&snapshot)
 			stub := &stubResolver{repository: repository, snapshot: snapshot}
 			code, stdout, stderr := runIssue(t, stub, "import", "7", "--comments")
-			if code != 1 {
-				t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
-			}
-			if !strings.Contains(stderr, "上限") || !strings.Contains(stderr, "缩小范围") {
-				t.Fatalf("stderr lacks the limit hint: %q", stderr)
-			}
+			testassert.Eq(t, code, 1, "code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			testassert.False(t, !strings.Contains(stderr, "上限") || !strings.Contains(stderr, "缩小范围"), "stderr lacks the limit hint: %q", stderr)
 			entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(entries) != 0 {
-				t.Fatalf("over-limit import published %d cards", len(entries))
-			}
+			testassert.NoErr(t, err)
+			testassert.Eq(t, len(entries), 0, "over-limit import published")
 		})
 	}
 }
@@ -395,32 +296,20 @@ func TestIssueImportTypeSizeAndLanguage(t *testing.T) {
 	stub := &stubResolver{repository: repository, snapshot: snapshot}
 
 	code, stdout, stderr := runIssue(t, stub, "import", "7", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	text := importCardText(t, root, decodeImportJSON(t, stdout).TaskID)
-	if !strings.Contains(text, "- TYPE: Feature") || !strings.Contains(text, "- SIZE: small") {
-		t.Fatalf("defaults not applied:\n%s", text)
-	}
+	testassert.False(t, !strings.Contains(text, "- TYPE: Feature") || !strings.Contains(text, "- SIZE: small"), "defaults not applied:\n%s", text)
 
 	stub.snapshot = importTestSnapshot(repository, 8)
 	code, stdout, stderr = runIssue(t, stub, "import", "8", "--type", "research", "--large", "--language", "en", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	text = importCardText(t, root, decodeImportJSON(t, stdout).TaskID)
 	for _, want := range []string{"- TYPE: Research", "- SIZE: large", "- LANGUAGE: en"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("flag not applied (%q):\n%s", want, text)
-		}
+		testassert.Contains(t, text, want, "flag not applied (")
 	}
-	if strings.Contains(text, "## IMPLEMENTATION") {
-		t.Fatalf("large import added the small-task skeleton:\n%s", text)
-	}
+	testassert.NotContains(t, text, "## IMPLEMENTATION", "large import added the small-task skeleton")
 	record := importSnapshotAttachment(t, root, decodeImportJSON(t, stdout).TaskID)
-	if record.Issue.Number != 8 {
-		t.Fatalf("snapshot number %d", record.Issue.Number)
-	}
+	testassert.Eq(t, record.Issue.Number, 8, "snapshot number")
 }
 
 func TestIssueImportLabelMapping(t *testing.T) {
@@ -439,9 +328,7 @@ func TestIssueImportLabelMapping(t *testing.T) {
 		{[]string{"unknown-label"}, "feature"},
 	}
 	for _, test := range tests {
-		if got := KindFromLabels(test.labels); got != test.want {
-			t.Fatalf("labels %v: got %s want %s", test.labels, got, test.want)
-		}
+		testassert.Eq(t, KindFromLabels(test.labels), test.want, "labels")
 	}
 }
 
@@ -466,19 +353,11 @@ func TestIssueImportUsageErrors(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			code, _, stderr := runIssue(t, stub, test.args...)
-			if code != 2 || stderr == "" {
-				t.Fatalf("code=%d stderr=%q", code, stderr)
-			}
-			if stub.issueCalls != 0 {
-				t.Fatalf("usage error reached the provider: %d calls", stub.issueCalls)
-			}
+			testassert.False(t, code != 2 || stderr == "", "code=%d stderr=%q", code, stderr)
+			testassert.Eq(t, stub.issueCalls, 0, "usage error reached the provider")
 			entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(entries) != 0 {
-				t.Fatalf("usage error published a card")
-			}
+			testassert.NoErr(t, err)
+			testassert.Eq(t, len(entries), 0, "usage error published a card")
 		})
 	}
 }
@@ -488,43 +367,24 @@ func TestIssueImportTextOutputAndCorruptBinding(t *testing.T) {
 	repository := importTestRepository()
 	stub := &stubResolver{repository: repository, snapshot: importTestSnapshot(repository, 7)}
 	code, stdout, stderr := runIssue(t, stub, "import", "7", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	taskID := decodeImportJSON(t, stdout).TaskID
 
 	code, stdout, stderr = runIssue(t, stub, "import", "7")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	for _, want := range []string{"已导入", taskID, "github://github.com/dualface/kander/issues/7", "评论: 未包含"} {
-		if !strings.Contains(stdout, want) {
-			t.Fatalf("stdout missing %q:\n%s", want, stdout)
-		}
+		testassert.Contains(t, stdout, want, "stdout missing")
 	}
 
-	path := filepath.Join(root, "backlog", taskID, "source", "github-issue.json")
-	if err := os.WriteFile(path, []byte("{\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, taskID, SourceFileName, []byte("{\n")))
 	index, err := LoadIndex(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(index) != 0 {
-		t.Fatalf("corrupt snapshot entered the index: %+v", index)
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(index), 0, "corrupt snapshot entered the index")
 	code, _, stderr = runIssue(t, stub, "import", "7")
-	if code != 1 || !strings.Contains(stderr, "导入快照无法解析") {
-		t.Fatalf("corrupt binding was not refused: code=%d stderr=%q", code, stderr)
-	}
-	entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("corrupt binding produced a duplicate: %d cards", len(entries))
-	}
+	testassert.False(t, code != 1 || !strings.Contains(stderr, "导入快照无法解析"), "corrupt binding was not refused: code=%d stderr=%q", code, stderr)
+	ids, err := boardtest.SortedTaskIDs(root)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(ids), 1, "corrupt binding produced a duplicate")
 }
 
 func TestLoadIndexReportsTheImportedCard(t *testing.T) {
@@ -532,27 +392,15 @@ func TestLoadIndexReportsTheImportedCard(t *testing.T) {
 	repository := importTestRepository()
 	stub := &stubResolver{repository: repository, snapshot: importTestSnapshot(repository, 7)}
 	code, stdout, stderr := runIssue(t, stub, "import", "7", "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 	result := decodeImportJSON(t, stdout)
 	index, err := LoadIndex(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	local, ok := index["github://github.com/dualface/kander/issues/7"]
-	if !ok {
-		t.Fatalf("index %+v", index)
-	}
-	if local.TaskID != result.TaskID || local.State != "backlog" || local.CommentsLoaded {
-		t.Fatalf("local card %+v", local)
-	}
-	if !local.IssueUpdatedAt.Equal(time.Date(2026, 9, 11, 2, 0, 0, 0, time.UTC)) {
-		t.Fatalf("issue updated at %v", local.IssueUpdatedAt)
-	}
-	if !local.FetchedAt.Equal(time.Date(2026, 9, 11, 3, 0, 0, 0, time.UTC)) {
-		t.Fatalf("fetched at %v", local.FetchedAt)
-	}
+	testassert.True(t, ok, "index %+v", index)
+	testassert.False(t, local.TaskID != result.TaskID || local.State != "backlog" || local.CommentsLoaded, "local card %+v", local)
+	testassert.True(t, local.IssueUpdatedAt.Equal(time.Date(2026, 9, 11, 2, 0, 0, 0, time.UTC)), "issue updated at %v", local.IssueUpdatedAt)
+	testassert.True(t, local.FetchedAt.Equal(time.Date(2026, 9, 11, 3, 0, 0, 0, time.UTC)), "fetched at %v", local.FetchedAt)
 }
 
 func TestIssueImportSurfacesProviderFailures(t *testing.T) {
@@ -560,23 +408,15 @@ func TestIssueImportSurfacesProviderFailures(t *testing.T) {
 	repository := importTestRepository()
 	stub := &stubResolver{repository: repository, issueErr: NewError(ErrorNotFound, "7", "issue 7")}
 	code, _, stderr := runIssue(t, stub, "import", "7")
-	if code != 1 || !strings.Contains(stderr, "7") {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
+	testassert.False(t, code != 1 || !strings.Contains(stderr, "7"), "code=%d stderr=%q", code, stderr)
 }
 
 func TestIssueSourceKeyNeedsConfirmedIdentity(t *testing.T) {
-	if _, err := (Repository{}).IssueSourceKey(7); err == nil {
-		t.Fatal("unconfirmed repository produced a source key")
-	}
+	testassert.Err(t, testassert.ErrOf((Repository{}).IssueSourceKey(7)), "unconfirmed repository produced a source key")
 	repository := importTestRepository()
 	key, err := repository.IssueSourceKey(7)
-	if err != nil || key != "github://github.com/dualface/kander/issues/7" {
-		t.Fatalf("key=%q err=%v", key, err)
-	}
-	if _, err := repository.IssueSourceKey(0); err == nil {
-		t.Fatal("zero issue number produced a source key")
-	}
+	testassert.False(t, err != nil || key != "github://github.com/dualface/kander/issues/7", "key=%q err=%v", key, err)
+	testassert.Err(t, testassert.ErrOf(repository.IssueSourceKey(0)), "zero issue number produced a source key")
 }
 
 func TestImportContractPreservesEnterpriseSourceIdentity(t *testing.T) {
@@ -585,17 +425,108 @@ func TestImportContractPreservesEnterpriseSourceIdentity(t *testing.T) {
 		URL: "https://ghe.example.com/acme/tool", Remote: "origin",
 	}
 	record, err := BuildImportSnapshot(importTestSnapshot(repository, 19))
-	if err != nil {
-		t.Fatal(err)
-	}
-	contract := BuildImportContract(record, "", false)
+	testassert.NoErr(t, err)
+	contract := BuildImportContract(record, "", false, nil)
 	for _, want := range []string{
 		"Source: github://ghe.example.com/acme/tool/issues/19",
 		"Source URL: https://ghe.example.com/acme/tool/issues/19",
 	} {
-		if !strings.Contains(contract.Discussion, want) {
-			t.Fatalf("enterprise import contract missing %q:\n%s", want, contract.Discussion)
-		}
+		testassert.Contains(t, contract.Discussion, want, "enterprise import contract missing")
+	}
+}
+
+func TestBuildImportContractConditionalDocumentAndAssessmentWording(t *testing.T) {
+	record, err := BuildImportSnapshot(importTestSnapshot(importTestRepository(), 21))
+	testassert.NoErr(t, err)
+	for _, tc := range []struct {
+		name             string
+		large            bool
+		assessment       *board.Assessment
+		wantAcceptance   string
+		absentAcceptance string
+		wantDiscussion   string
+		absentDiscussion string
+	}{
+		{
+			name:             "legacy small without assessment",
+			large:            false,
+			assessment:       nil,
+			wantAcceptance:   "in the IMPLEMENTATION section.",
+			absentAcceptance: "in report.md.",
+			wantDiscussion:   "task SIZE,",
+			absentDiscussion: "task DIFFICULTY, RISK, and SCALE",
+		},
+		{
+			name:             "legacy large without assessment",
+			large:            true,
+			assessment:       nil,
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task SIZE,",
+			absentDiscussion: "task DIFFICULTY, RISK, and SCALE",
+		},
+		{
+			name:             "assessment scale S with hard difficulty",
+			large:            false,
+			assessment:       &board.Assessment{Difficulty: "hard", Risk: "high", Scale: "S", Present: true},
+			wantAcceptance:   "in the IMPLEMENTATION section.",
+			absentAcceptance: "in report.md.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment scale M with standard difficulty",
+			large:            false,
+			assessment:       &board.Assessment{Difficulty: "standard", Risk: "low", Scale: "M", Present: true},
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment scale L",
+			large:            false,
+			assessment:       &board.Assessment{Difficulty: "routine", Risk: "low", Scale: "L", Present: true},
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment without scale and hard difficulty",
+			large:            false,
+			assessment:       &board.Assessment{Difficulty: "hard", Present: true},
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment empty fields and large flag",
+			large:            true,
+			assessment:       &board.Assessment{Present: true},
+			wantAcceptance:   "in report.md.",
+			absentAcceptance: "in the IMPLEMENTATION section.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+		{
+			name:             "assessment empty fields and small default",
+			large:            false,
+			assessment:       &board.Assessment{Present: true},
+			wantAcceptance:   "in the IMPLEMENTATION section.",
+			absentAcceptance: "in report.md.",
+			wantDiscussion:   "task DIFFICULTY, RISK, and SCALE,",
+			absentDiscussion: "task SIZE,",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contract := BuildImportContract(record, "", tc.large, tc.assessment)
+			testassert.Contains(t, contract.AcceptanceCriteria, tc.wantAcceptance, "acceptance criteria")
+			testassert.NotContains(t, contract.AcceptanceCriteria, tc.absentAcceptance, "acceptance criteria")
+			testassert.Contains(t, contract.Discussion, tc.wantDiscussion, "discussion")
+			testassert.NotContains(t, contract.Discussion, tc.absentDiscussion, "discussion")
+		})
 	}
 }
 
@@ -605,31 +536,19 @@ func TestTaskSlugStaysWithinTheBoardLimit(t *testing.T) {
 		URL: "https://github.com/owner/repo",
 	}
 	slug := taskSlug(repository, 7)
-	if len(slug) > board.MaxImportSlug || !strings.HasPrefix(slug, "gh-ownerowner") {
-		t.Fatalf("slug %q", slug)
-	}
+	testassert.False(t, len(slug) > board.MaxImportSlug || !strings.HasPrefix(slug, "gh-ownerowner"), "slug %q", slug)
 	short := taskSlug(importTestRepository(), 7)
-	if short != "gh-dualface-kander-7" {
-		t.Fatalf("slug %q", short)
-	}
+	testassert.Eq(t, short, "gh-dualface-kander-7", "slug")
 }
 
 func TestImportSnapshotTimeRoundTrip(t *testing.T) {
 	record, err := BuildImportSnapshot(importTestSnapshot(importTestRepository(), 7))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	updated, err := parseSnapshotTime(record.Issue.UpdatedAt)
-	if err != nil || !updated.Equal(time.Date(2026, 9, 11, 2, 0, 0, 0, time.UTC)) {
-		t.Fatalf("updated %v %v", updated, err)
-	}
+	testassert.False(t, err != nil || !updated.Equal(time.Date(2026, 9, 11, 2, 0, 0, 0, time.UTC)), "updated %v %v", updated, err)
 	encoded, err := MarshalImportSnapshot(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasSuffix(string(encoded), "\n") || strings.Contains(string(encoded), "\\u003c") {
-		t.Fatalf("encoded snapshot is not readable JSON:\n%s", encoded)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, !strings.HasSuffix(string(encoded), "\n") || strings.Contains(string(encoded), "\\u003c"), "encoded snapshot is not readable JSON:\n%s", encoded)
 }
 
 func TestIssueImportRejectsMismatchedProviderReply(t *testing.T) {
@@ -651,16 +570,10 @@ func TestIssueImportRejectsMismatchedProviderReply(t *testing.T) {
 			}
 			stub := &stubResolver{repository: repository, snapshot: snapshot}
 			code, _, stderr := runIssue(t, stub, "import", "7")
-			if code != 1 || !strings.Contains(stderr, "意外的 GitHub CLI 响应") {
-				t.Fatalf("code=%d stderr=%q", code, stderr)
-			}
+			testassert.False(t, code != 1 || !strings.Contains(stderr, "意外的 GitHub CLI 响应"), "code=%d stderr=%q", code, stderr)
 			entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(entries) != 0 {
-				t.Fatalf("mismatched reply published a card")
-			}
+			testassert.NoErr(t, err)
+			testassert.Eq(t, len(entries), 0, "mismatched reply published a card")
 		})
 	}
 }
@@ -686,9 +599,7 @@ func TestIssueImportTypeNoteMatchesTheCard(t *testing.T) {
 			name: "labels decide", labels: []string{"type/bug"},
 			want: "Bug", contains: "labels map to TYPE bug", absent: "--type",
 		},
-		{
-			name: "default type", want: "Feature", contains: "defaults to feature", absent: "--type",
-		},
+		{name: "default type", want: "Feature", contains: "defaults to feature", absent: "--type"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -699,23 +610,72 @@ func TestIssueImportTypeNoteMatchesTheCard(t *testing.T) {
 			stub := &stubResolver{repository: repository, snapshot: snapshot}
 			args := append([]string{"import", "7", "--json"}, test.flags...)
 			code, stdout, stderr := runIssue(t, stub, args...)
-			if code != 0 || stderr != "" {
-				t.Fatalf("code=%d stderr=%q", code, stderr)
-			}
+			testassert.False(t, code != 0 || stderr != "", "code=%d stderr=%q", code, stderr)
 			text := importCardText(t, root, decodeImportJSON(t, stdout).TaskID)
-			if got := board.MetadataFrom(text, board.FieldType); got != test.want {
-				t.Fatalf("TYPE=%q want %q:\n%s", got, test.want, text)
-			}
+			got := board.MetadataFrom(text, board.FieldType)
+			testassert.False(t, got != test.want, "TYPE=%q want %q:\n%s", got, test.want, text)
 			discussion, ok := board.SectionBody(text, board.SectionDiscussion)
-			if !ok {
-				t.Fatalf("no DISCUSSION section:\n%s", text)
-			}
-			if !strings.Contains(discussion, test.contains) {
-				t.Fatalf("DISCUSSION does not explain the type with %q:\n%s", test.contains, discussion)
-			}
-			if strings.Contains(discussion, test.absent) {
-				t.Fatalf("DISCUSSION still carries %q:\n%s", test.absent, discussion)
-			}
+			testassert.True(t, ok, "no DISCUSSION section:\n%s", text)
+			testassert.Contains(t, discussion, test.contains, "DISCUSSION does not explain the type with")
+			testassert.NotContains(t, discussion, test.absent, "DISCUSSION still carries")
 		})
 	}
+}
+
+func policyImportServer(t *testing.T) (string, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var languages []string
+	values := `{"git":{"branch_mode":"main-develop"},"review_stages":{"PMQA":"auto","Security":"auto"},"rules":{},"agent_language":"ja","issue":{"result_on_done":"auto"}}`
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/version":
+			_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: version.String()})
+		case r.URL.Path == "/api/v1/projects":
+			_ = json.NewEncoder(w).Encode(api.Project{ID: api.ProjectID("golf"), Name: "golf", Policy: &api.ProjectPolicy{Epoch: "e1", Revision: 1, Values: json.RawMessage(values)}})
+		case strings.HasSuffix(r.URL.Path, "/issues/index"):
+			_, _ = w.Write([]byte("{}"))
+		case strings.HasSuffix(r.URL.Path, "/issues/import"):
+			var request api.IssueImport
+			_ = json.NewDecoder(r.Body).Decode(&request)
+			mu.Lock()
+			languages = append(languages, request.Language)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(ImportResult{TaskID: "20261127-imported-task", State: "backlog"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(hs.Close)
+	return hs.URL, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), languages...)
+	}
+}
+
+func TestIssueImportUsesTheLanguageOfTheProjectPolicy(t *testing.T) {
+	useChinese(t)
+	url, languages := policyImportServer(t)
+	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "client"))
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	t.Chdir(t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.AgentLanguage = "zh-CN"
+	cfg.Server.URL, cfg.Project.Name = url, "golf"
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+	repository := importTestRepository()
+	provider := &stubResolver{repository: repository, snapshot: importTestSnapshot(repository, 7)}
+	factory := func() IssueProvider { return provider }
+	var out, errOut strings.Builder
+	if code := runImport(factory, issueImportOptions{number: 7, repository: repository.Owner + "/" + repository.Name, hasRepo: true}, &out, &errOut); code != 0 {
+		t.Fatalf("import: code=%d err=%q", code, errOut.String())
+	}
+	if code := runImport(factory, issueImportOptions{number: 7, repository: repository.Owner + "/" + repository.Name, hasRepo: true, language: "en"}, &out, &errOut); code != 0 {
+		t.Fatalf("import --language: code=%d err=%q", code, errOut.String())
+	}
+	got := languages()
+	testassert.False(t, len(got) != 2 || got[0] != "ja" || got[1] != "en", "import languages %v, want [ja en]", got)
 }

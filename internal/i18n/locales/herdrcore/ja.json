@@ -18,7 +18,7 @@
   "herdr_core.doctor_not_in_path": "設定された launcher は herdr-core ですが、hc が PATH にありません; herdr-core をインストールするか、ボードの設定パネルで別の launcher を選んでください.",
   "herdr_core.doctor_launcher_not_running": "設定された launcher は herdr-core ですが、herdr-core は実行されていません: {{.V0}}. Herdr App を起動するか `hc server start` を実行してください.",
   "herdr_core.doctor_agents_unreported": "設定された launcher は herdr-core です. 次の実行 Agent は OSC 7501 で状態を報告しません (program_status): {{.V0}}. 実行はできますが、ボードには状態の代わりに ◌ が表示され、notify は Agent のアイドルを待たずに配信します.",
-  "herdr_core.doctor_ready": "[-] launcher=herdr-core は新しい herdr-core ターミナルを開き、そこで Agent を起動します",
+  "herdr_core.doctor_ready": "launcher=herdr-core は新しい herdr-core ターミナルを開き、そこで Agent を起動します",
   "herdr_core.menu_choice": "新しい herdr-core ターミナル (Herdr App)",
   "program_status.agent_definition_invalid": "program_status が無効です: reports が true なら app が必要で、false なら app は空でなければなりません.",
   "program_status.agent_alive_unreported": "Agent は状態 (OSC 7501) を報告しません; セッションマーカーでペインを確認しました",

@@ -5,21 +5,20 @@ package herdr
 import (
 	"context"
 	"encoding/json"
-	"errors"
+
 	"net"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestSessionReportCancellationClosesSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report.sock")
 	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer listener.Close()
 	received := make(chan net.Conn, 1)
 	go func() {
@@ -46,9 +45,7 @@ func TestSessionReportCancellationClosesSocket(t *testing.T) {
 	cancel()
 	select {
 	case err := <-result:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancel=%v", err)
-		}
+		testassert.ErrIs(t, err, context.Canceled, "cancel")
 	case <-time.After(time.Second):
 		t.Fatal("socket ignored cancellation")
 	}

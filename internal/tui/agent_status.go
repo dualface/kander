@@ -10,8 +10,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/dualface/kander/internal/liveness"
-	"github.com/dualface/kander/internal/terminal"
+	"github.com/dualface/kander/v2/internal/liveness"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 // agentStatusInterval is the fixed period of the automatic agent status
@@ -28,9 +28,12 @@ const (
 	agentBlocked
 	agentWaiting
 	agentLost
+	// agentUnreported: an alive agent that does not report OSC 7501 on a
+	// program status terminal; its pane is proved, its state is not known.
 	agentUnreported
 )
 
+// agentClassGlyphs keep every class distinguishable without color.
 var agentClassGlyphs = map[agentClass]string{
 	agentWorking:    "◐",
 	agentBlocked:    "!",
@@ -94,6 +97,7 @@ func agentClassOf(report liveness.Report) agentClass {
 		case "blocked":
 			return agentBlocked
 		case "idle", "done":
+			// herdr "done" means the agent finished its turn, not the card.
 			return agentWaiting
 		case liveness.RuntimeUnreported:
 			return agentUnreported
@@ -204,6 +208,21 @@ func sanitizeAgentDetail(detail string) string {
 // agentStatusFor returns the observation of a card still observed at the
 // same WINDOW.
 func (a *App) agentStatusFor(task Task) (agentStatus, bool) {
+	if task.State != "working" && task.State != "review" {
+		return agentStatus{}, false
+	}
+	if task.ClaimStatus == "lost" {
+		detail := t("remote.error_lease_invalid")
+		if task.AgentObservation != nil {
+			detail = task.AgentObservation.Reason
+		}
+		return agentStatus{class: agentLost, window: task.Window, detail: sanitizeAgentDetail(detail)}, true
+	}
+	if agent := task.AgentObservation; agent != nil {
+		observed, _ := time.Parse(time.RFC3339Nano, agent.ObservedAt)
+		return agentStatus{class: agentClassOf(liveness.Report{Status: agent.Status, RuntimeState: agent.RuntimeState}), window: task.Window, detail: sanitizeAgentDetail(agent.Reason), observed: observed}, true
+	}
+
 	status, ok := a.agents.statuses[task.TaskID]
 	if !ok || status.window != task.Window || (task.State != "working" && task.State != "review") {
 		return agentStatus{}, false

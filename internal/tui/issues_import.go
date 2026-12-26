@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/dualface/kander/internal/issue"
+	"github.com/dualface/kander/v2/internal/issue"
 )
 
 // Import and launch settle together even if the user closes the overlay. The
@@ -29,9 +29,6 @@ func (a *App) issuesImportSelected() {
 		return
 	}
 	if a.Issues == nil || a.issuesImporting {
-		return
-	}
-	if a.offerBoardInit(boardInitImport) {
 		return
 	}
 	if a.ImportIssue == nil {
@@ -112,11 +109,6 @@ func (a *App) queueIssueRefinement(existing issue.ImportResult) {
 
 func (a *App) applyIssuesImport(result issuesImportResult) {
 	a.invalidateBoardReads()
-	if id := strings.TrimSpace(result.result.TaskID); id == "" {
-		a.invalidateSummaries()
-	} else {
-		a.invalidateSummaries(id)
-	}
 	a.requestBoardRefresh(true)
 	if result.seq != a.issuesImportSeq {
 		return

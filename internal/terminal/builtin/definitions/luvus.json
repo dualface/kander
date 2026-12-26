@@ -31,6 +31,8 @@
   "launchers": {
     "luvus": {
       "auto_priority": 150,
+      "origin_env": ["LUVUS_ENV", "LUVUS_PANE_ID"],
+      "origin_pane_env": "LUVUS_PANE_ID",
       "requires": {
         "platform": "posix",
         "binary": true,

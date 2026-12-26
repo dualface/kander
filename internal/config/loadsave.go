@@ -8,17 +8,48 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"time"
 
-	"github.com/dualface/kander/internal/fs"
+	"github.com/dualface/kander/v2/internal/fs"
 )
+
+func resolveFileAnchor(path string) (abs, anchor string, err error) {
+	abs, err = lexicalAbsolute(path)
+	if err != nil {
+		return "", "", err
+	}
+	anchor, err = volumeAnchor(abs)
+	if err != nil {
+		return "", "", err
+	}
+	return abs, anchor, nil
+}
+
+func writeTextAtomicAt(path, content string, replace bool) error {
+	abs, anchor, err := resolveFileAnchor(path)
+	if err != nil {
+		return err
+	}
+	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(abs)); err != nil {
+		return wrapSaveError(path, err)
+	}
+	if err := fs.WriteTextAtomicInherited(anchor, abs, content, replace); err != nil {
+		return wrapSaveError(path, err)
+	}
+	return nil
+}
+
+func writeBackupAt(anchor, abs string, data []byte) (string, error) {
+	backup := abs + ".bak." + time.Now().UTC().Format("20060102T150405.000000000")
+	if err := fs.WriteTextAtomicInherited(anchor, backup, string(data), false); err != nil {
+		return "", err
+	}
+	return backup, nil
+}
 
 func readConfigBytes(path string) ([]byte, error) {
 	if runtime.GOOS == "windows" {
-		abs, err := lexicalAbsolute(path)
-		if err != nil {
-			return nil, err
-		}
-		anchor, err := volumeAnchor(abs)
+		abs, anchor, err := resolveFileAnchor(path)
 		if err != nil {
 			return nil, err
 		}
@@ -30,11 +61,7 @@ func readConfigBytes(path string) ([]byte, error) {
 			return nil, nil
 		}
 		defer file.Close()
-		data, err := io.ReadAll(file)
-		if err != nil {
-			return nil, err
-		}
-		return data, nil
+		return io.ReadAll(file)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -50,94 +77,223 @@ func readConfigBytes(path string) ([]byte, error) {
 }
 
 func loadValidated(path string, missingOK bool) (*Config, error) {
-	cfg, _, err := loadScopeRawAt(path, missingOK)
+	cfg, _, err := loadScopeTreeAt(path, missingOK)
 	return cfg, err
 }
 
-func loadScopeRawAt(path string, missingOK bool) (*Config, map[string]any, error) {
-	data, err := readConfigBytes(path)
-	if err != nil {
-		return nil, nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
-	}
-	if data == nil {
-		if !missingOK {
-			return nil, nil, configErrorf("config.config_does_not_exist", path)
-		}
-		cfg := DefaultConfig()
-		encoded, err := json.Marshal(cfg)
-		if err != nil {
-			return nil, nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
-		}
-		raw, err := decodeJSON(encoded)
-		if err != nil {
-			return nil, nil, err
-		}
-		obj, ok := raw.(map[string]any)
-		if !ok {
-			return nil, nil, configErrorf("config.config_root_must_be_a_json_object")
-		}
-		return cfg, cloneRawObjectDeep(obj), nil
-	}
-	raw, err := decodeJSON(data)
-	if err != nil {
-		return nil, nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
-	}
-	cfg, err := Validate(raw)
+func loadScopeTreeAt(path string, missingOK bool) (*Config, *jsonTree, error) {
+	tree, err := readScopeTreeAt(path, missingOK)
 	if err != nil {
 		return nil, nil, err
 	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
-		return nil, nil, configErrorf("config.config_root_must_be_a_json_object")
+	cfg, err := Validate(tree.objectMap())
+	if err != nil {
+		return nil, nil, err
 	}
-	return cfg, cloneRawObjectDeep(obj), nil
+	return cfg, tree, nil
+}
+
+func loadScopeRawAt(path string, missingOK bool) (*Config, map[string]any, error) {
+	cfg, tree, err := loadScopeTreeAt(path, missingOK)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, tree.objectMap(), nil
+}
+
+func readConfigBytesWrapped(path string) ([]byte, error) {
+	data, err := readConfigBytes(path)
+	if err != nil {
+		return nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
+	}
+	return data, nil
+}
+
+func readScopeTreeAt(path string, missingOK bool) (*jsonTree, error) {
+	data, err := readConfigBytesWrapped(path)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		if !missingOK {
+			return nil, configErrorf("config.config_does_not_exist", path)
+		}
+		tree, err := treeFromValue(DefaultConfig())
+		if err != nil {
+			return nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
+		}
+		return tree, nil
+	}
+	tree, err := parseJSONTree(data)
+	if err != nil {
+		return nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
+	}
+	if tree.kind != '{' {
+		return nil, configErrorf("config.config_root_must_be_a_json_object")
+	}
+	return tree, nil
 }
 
 func loadEffective(cwd string, missingOK bool) (*Config, error) {
-	path, err := ConfigPath()
+	layers, err := readLayers(cwd, missingOK)
 	if err != nil {
 		return nil, err
 	}
-	cfg, raw, err := loadScopeRawAt(path, missingOK)
+	cfg, _, err := layers.effective()
 	if err != nil {
 		return nil, err
 	}
-	overlayPath, overlayRaw, err := readOverlay(cwd)
-	if err != nil {
-		return nil, err
-	}
-	if overlayRaw == nil {
-		return cfg, nil
-	}
-	merged, err := mergeOverlayRaw(raw, overlayRaw)
-	if err != nil {
-		return nil, err
-	}
-	effective, err := Validate(merged)
-	if err != nil {
-		return nil, err
-	}
-	markOverlayIgnored(effective, cfg, overlayPath, overlayRaw)
-	return effective, nil
+	return layers.withPolicy(cfg), nil
 }
 
-// markOverlayIgnored names the overlay as the source of the ignored items that
-// the scope file does not carry, or that the overlay carries itself.
-func markOverlayIgnored(effective, scope *Config, overlayPath string, overlay map[string]any) {
+func (l layerDocuments) withPolicy(cfg *Config) *Config {
+	out := Clone(cfg)
+	scope := policyLayer{doc: l.scopeMap()}
+	if exists, err := Exists(); err != nil || !exists {
+		scope.doc = nil
+	}
+	scope.path, _ = ConfigPath()
+	applyPolicyCache(out, []policyLayer{scope, {path: l.overlayPath, doc: l.overlayMap()}})
+	out.layered = out.layered || l.hasOverlay()
+	return out
+}
+
+type layerDocuments struct {
+	scopeConfig *Config
+	scope       map[string]any
+	scopeTree   *jsonTree
+	overlayPath string
+	overlay     map[string]any
+	overlayTree *jsonTree
+}
+
+func (l layerDocuments) hasOverlay() bool {
+	return l.overlayTree != nil || l.overlay != nil
+}
+
+func (l layerDocuments) scopeDoc() (*jsonTree, error) {
+	if l.scopeTree != nil {
+		return l.scopeTree, nil
+	}
+	return treeFromObject(l.scope)
+}
+
+func (l layerDocuments) overlayDoc() (*jsonTree, error) {
+	if l.overlayTree != nil {
+		return l.overlayTree, nil
+	}
+	if l.overlay == nil {
+		return nil, nil
+	}
+	return treeFromObject(l.overlay)
+}
+
+func (l layerDocuments) scopeMap() map[string]any {
+	if l.scopeTree != nil {
+		return l.scopeTree.objectMap()
+	}
+	return cloneRawObjectDeep(l.scope)
+}
+
+func (l layerDocuments) overlayMap() map[string]any {
+	if l.overlayTree != nil {
+		return l.overlayTree.objectMap()
+	}
+	if l.overlay == nil {
+		return nil
+	}
+	return cloneRawObjectDeep(l.overlay)
+}
+
+func readLayers(cwd string, missingOK bool) (layerDocuments, error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return layerDocuments{}, err
+	}
+	cfg, scopeTree, err := loadScopeTreeAt(path, missingOK)
+	if err != nil {
+		return layerDocuments{}, err
+	}
+	overlayPath, overlayTree, err := readOverlayTree(cwd)
+	if err != nil {
+		return layerDocuments{}, err
+	}
+	return layerDocuments{scopeConfig: cfg, scopeTree: scopeTree, overlayPath: overlayPath, overlayTree: overlayTree}, nil
+}
+
+func (l layerDocuments) effective() (*Config, *jsonTree, error) {
+	scopeTree, err := l.scopeDoc()
+	if err != nil {
+		return nil, nil, err
+	}
+	overlayTree, err := l.overlayDoc()
+	if err != nil {
+		return nil, nil, err
+	}
+	if overlayTree == nil {
+		return l.scopeConfig, scopeTree, nil
+	}
+	effectiveOverlay := overlayTree
+	effective, merged, err := validateLayerTreesWith(scopeTree, effectiveOverlay, LauncherNames)
+	if err != nil {
+		return nil, nil, err
+	}
+	markOverlayIgnoredTree(effective, l.scopeConfig, l.overlayPath, effectiveOverlay)
+	return effective, merged, nil
+}
+
+func validateLayerTreesWith(scope, overlay *jsonTree, launchers func() []string) (*Config, *jsonTree, error) {
+	if scope == nil || scope.kind != '{' {
+		scope = newObjectTree()
+	}
+	if overlay == nil || overlay.kind != '{' || len(overlay.keys) == 0 {
+		cfg, err := validateWithLaunchers(scope.objectMap(), launchers)
+		return cfg, scope.clone(), err
+	}
+	merged, err := mergeOverlayTrees(scope, overlay)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := validateWithLaunchers(merged.objectMap(), launchers)
+	return cfg, merged, err
+}
+
+func validateLayers(scope, overlay map[string]any) (*Config, map[string]any, error) {
+	return validateLayersWith(scope, overlay, LauncherNames)
+}
+
+func validateLayersWith(scope, overlay map[string]any, launchers func() []string) (*Config, map[string]any, error) {
+	scopeTree, err := treeFromObject(scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	var overlayTree *jsonTree
+	if len(overlay) > 0 {
+		overlayTree, err = treeFromObject(overlay)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	cfg, merged, err := validateLayerTreesWith(scopeTree, overlayTree, launchers)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, merged.objectMap(), nil
+}
+
+func markOverlayIgnoredTree(effective, scope *Config, overlayPath string, overlay *jsonTree) {
 	inScope := make(map[string]struct{}, len(scope.Ignored))
 	for _, item := range scope.Ignored {
 		inScope[item.PathString()] = struct{}{}
 	}
 	for i := range effective.Ignored {
 		item := &effective.Ignored[i]
-		if _, ok := inScope[item.PathString()]; !ok || OverlayHas(overlay, item.Path...) {
+		if _, ok := inScope[item.PathString()]; !ok || overlay.has(item.Path...) {
 			item.Source = overlayPath
 		}
 	}
 }
 
-// carryIgnored keeps what the source configuration ignored when dst was built
-// again from a serialized copy of it, which cannot hold that content.
 func carryIgnored(dst, src *Config) {
 	if src == nil || dst == nil {
 		return
@@ -151,47 +307,21 @@ func carryIgnored(dst, src *Config) {
 			dst.Ignored = append(dst.Ignored, item)
 		}
 	}
-	for name, reason := range src.UnusableAgents {
-		if _, usable := dst.Agents[name]; usable {
-			continue
-		}
-		if dst.UnusableAgents == nil {
-			dst.UnusableAgents = map[string]string{}
-		}
-		dst.UnusableAgents[name] = reason
-		if policy, ok := src.UnusablePolicy[name]; ok {
-			if dst.UnusablePolicy == nil {
-				dst.UnusablePolicy = map[string]AgentDefinition{}
-			}
-			dst.UnusablePolicy[name] = policy
-		}
-	}
 }
 
-// Load reads the scope config, merges a project overlay when present, and validates the result.
-// Operational commands pass missingOK=false so a missing or invalid file fails instead of
-// substituting DefaultConfig. A missing scope file yields the default config only when
-// missingOK is true, which remains for Effective, doctor repair, and write-path helpers.
 func Load(missingOK bool) (*Config, error) {
 	return loadEffective("", missingOK)
 }
 
-// LoadFor is Load with the project overlay looked up from cwd instead of the
-// process working directory, for checks that run against another checkout.
-// A missing scope file fails, as for operational commands.
 func LoadFor(cwd string) (*Config, error) {
 	return loadEffective(cwd, false)
 }
 
-// LoadScope reads only the current-scope config.json and never applies a project overlay.
-// Write and edit paths use this so overlay values cannot be written back into the scope file.
 func LoadScope(missingOK bool) (*Config, error) {
 	cfg, _, err := LoadScopeRaw(missingOK)
 	return cfg, err
 }
 
-// LoadScopeRaw is LoadScope plus the decoded scope object, so callers can inspect
-// explicit keys without reading the file a second time.
 func LoadScopeRaw(missingOK bool) (*Config, map[string]any, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -200,20 +330,29 @@ func LoadScopeRaw(missingOK bool) (*Config, map[string]any, error) {
 	return loadScopeRawAt(path, missingOK)
 }
 
-// Exists reports whether config.json exists in the current scope, reusing the safety checks of config reads.
+func LoadOptionsLayers() (scope *Config, scopeRaw map[string]any, overlayPath string, overlayRaw map[string]any, err error) {
+	layers, err := readLayers("", false)
+	if err != nil {
+		return nil, nil, "", nil, err
+	}
+	if _, _, err := layers.effective(); err != nil {
+		return nil, nil, "", nil, err
+	}
+	return layers.scopeConfig, layers.scopeMap(), layers.overlayPath, layers.overlayMap(), nil
+}
+
 func Exists() (bool, error) {
 	path, err := ConfigPath()
 	if err != nil {
 		return false, err
 	}
-	data, err := readConfigBytes(path)
+	data, err := readConfigBytesWrapped(path)
 	if err != nil {
-		return false, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
+		return false, err
 	}
 	return data != nil, nil
 }
 
-// Effective returns the values in force at runtime; rule switches apply immediately, other choices only once initialization is complete.
 func Effective(cfg *Config) (*Config, error) {
 	if cfg == nil {
 		loaded, err := Load(true)
@@ -222,11 +361,7 @@ func Effective(cfg *Config) (*Config, error) {
 		}
 		cfg = loaded
 	} else {
-		encoded, err := json.Marshal(cfg)
-		if err != nil {
-			return nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
-		}
-		raw, err := decodeJSON(encoded)
+		raw, err := DocumentFromConfig(cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -235,13 +370,20 @@ func Effective(cfg *Config) (*Config, error) {
 			return nil, err
 		}
 		carryIgnored(validated, cfg)
+		validated.Policy, validated.policyLocal, validated.layered = cfg.Policy, cfg.policyLocal, cfg.layered
 		cfg = validated
 	}
 	if cfg.WelcomeComplete {
 		return cfg, nil
 	}
 	defaults := DefaultConfig()
-	defaults.Rules = cfg.Rules.Clone()
+	if cfg.Policy.Applied() {
+
+		PolicyValuesOf(cfg).ApplyTo(defaults)
+		defaults.Policy, defaults.policyLocal, defaults.layered = cfg.Policy, cfg.policyLocal, cfg.layered
+	}
+
+	defaults.Server, defaults.Project, defaults.Host = cfg.Server, cfg.Project, cfg.Host
 	return defaults, nil
 }
 
@@ -273,7 +415,7 @@ func withConfigLockFile(dataPath, lockPath string, fn func() error) error {
 	if err != nil {
 		return err
 	}
-	absLock, err := lexicalAbsolute(lockPath)
+	absLock, anchor, err := resolveFileAnchor(lockPath)
 	if err != nil {
 		return err
 	}
@@ -281,10 +423,6 @@ func withConfigLockFile(dataPath, lockPath string, fn func() error) error {
 		if err := fs.EnsureInheritedDirectoryPath(dir); err != nil {
 			return wrapSaveError(dataPath, err)
 		}
-	}
-	anchor, err := volumeAnchor(absLock)
-	if err != nil {
-		return err
 	}
 	lockFile, err := fs.OpenAppendFile(anchor, absLock)
 	if err != nil {
@@ -310,16 +448,12 @@ func withConfigLockFile(dataPath, lockPath string, fn func() error) error {
 	return nil
 }
 
-// saveConfigAt validates and then atomically writes the given config.json.
-//
-// The file's current content is read inside the caller's lock, and what this version
-// ignores in it (see Ignored) is written back into the new document unchanged.
 func saveConfigAt(path string, cfg *Config) (string, error) {
-	encoded, err := json.Marshal(cfg)
-	if err != nil {
-		return "", wrapSaveError("", err)
+	if cfg.layered {
+
+		return "", configErrorf("config.save_layered_config")
 	}
-	raw, err := decodeJSON(encoded)
+	raw, err := DocumentFromConfig(cfg)
 	if err != nil {
 		return "", err
 	}
@@ -327,33 +461,17 @@ func saveConfigAt(path string, cfg *Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Validate rebuilt the config from its serialized copy, which cannot name an
-	// agent this version took out of service; restore that, so the defaults it
-	// filled in for such an agent do not shadow the values the file keeps.
 	carryIgnored(validated, cfg)
-	pruneUnusableModels(&validated.Models, validated)
 	payload, err := encodeConfigKeeping(validated, ignoredOfFile(path))
 	if err != nil {
 		return "", wrapSaveError(path, err)
 	}
-	abs, err := lexicalAbsolute(path)
-	if err != nil {
+	if err := writeTextAtomicAt(path, string(payload), true); err != nil {
 		return "", err
-	}
-	anchor, err := volumeAnchor(abs)
-	if err != nil {
-		return "", err
-	}
-	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(abs)); err != nil {
-		return "", wrapSaveError(path, err)
-	}
-	if err := fs.WriteTextAtomicInherited(anchor, abs, string(payload), true); err != nil {
-		return "", wrapSaveError(path, err)
 	}
 	return path, nil
 }
 
-// Save validates and then atomically writes config.json.
 func Save(cfg *Config) (string, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -368,7 +486,6 @@ func Save(cfg *Config) (string, error) {
 	return saved, err
 }
 
-// Update re-reads, mutates and saves the config inside a single cross-process lock.
 func Update(mutate func(*Config) error) (string, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -377,8 +494,6 @@ func Update(mutate func(*Config) error) (string, error) {
 	return UpdateAt(path, mutate)
 }
 
-// UpdateAt is Update on an explicit config file, for an install that targets a
-// scope other than the running binary's. A missing file starts from DefaultConfig.
 func UpdateAt(path string, mutate func(*Config) error) (string, error) {
 	var saved string
 	err := withConfigLock(path, func() error {
@@ -398,7 +513,6 @@ func UpdateAt(path string, mutate func(*Config) error) (string, error) {
 	return saved, err
 }
 
-// SetLanguageIfPresent updates language in an existing config.json and does nothing when the file is missing.
 func SetLanguageIfPresent(path, lang string) error {
 	if !contains(Languages, lang) {
 		return choiceError("language", strings.Join(Languages, ", "))
@@ -406,12 +520,9 @@ func SetLanguageIfPresent(path, lang string) error {
 	if path == "" {
 		return nil
 	}
-	data, err := readConfigBytes(path)
-	if err != nil {
-		return configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
-	}
-	if data == nil {
-		return nil
+	data, err := readConfigBytesWrapped(path)
+	if err != nil || data == nil {
+		return err
 	}
 	return withConfigLock(path, func() error {
 		cfg, loadErr := loadValidated(path, false)
@@ -427,16 +538,10 @@ func SetLanguageIfPresent(path, lang string) error {
 	})
 }
 
-// nonZeroAgents drops the empty definitions of an Agents or UnusablePolicy map. In
-// Agents, an entry that holds only content this version ignores reads back as an
-// empty definition, and the same state before it was written is no entry at all. In
-// UnusablePolicy, clearing the last policy field of an entry (the install switch,
-// when no config_dir is set) leaves an empty entry in memory and none in the file.
-// It returns a new map and never modifies its input.
-func nonZeroAgents(m map[string]AgentDefinition) map[string]AgentDefinition {
-	out := map[string]AgentDefinition{}
+func nonZeroAgents(m map[string]AgentHostSettings) map[string]AgentHostSettings {
+	out := map[string]AgentHostSettings{}
 	for name, def := range m {
-		if !isZeroAgentDefinition(def) {
+		if !def.isZero() {
 			out[name] = def
 		}
 	}
@@ -450,21 +555,16 @@ func configEditConflicts(current, baseline, target *Config) bool {
 	currentValue := reflect.ValueOf(*current)
 	baselineValue := reflect.ValueOf(*baseline)
 	targetValue := reflect.ValueOf(*target)
-	for i := 0; i < currentValue.NumField(); i++ {
-		// What this version ignores is kept from the file at save time, so a change
-		// to it by another writer is not a conflicting edit. The install switches of
-		// an unusable entry are edited, so they take part in the check.
-		if name := currentValue.Type().Field(i).Name; name == "Ignored" || name == "UnusableAgents" {
+	for i := range currentValue.NumField() {
+
+		field := currentValue.Type().Field(i)
+		if field.Name == "Ignored" || field.Name == "Policy" || !field.IsExported() {
 			continue
 		}
 		currentField := currentValue.Field(i).Interface()
 		baselineField := baselineValue.Field(i).Interface()
 		targetField := targetValue.Field(i).Interface()
-		switch currentValue.Type().Field(i).Name {
-		case "UnusablePolicy":
-			// An entry whose switch was cleared reads back as absent.
-			currentField, baselineField, targetField = nonZeroAgents(current.UnusablePolicy), nonZeroAgents(baseline.UnusablePolicy), nonZeroAgents(target.UnusablePolicy)
-		case "Agents":
+		if field.Name == "Agents" {
 			currentField, baselineField, targetField = nonZeroAgents(current.Agents), nonZeroAgents(baseline.Agents), nonZeroAgents(target.Agents)
 		}
 		if !reflect.DeepEqual(currentField, baselineField) && !reflect.DeepEqual(currentField, targetField) {
@@ -474,11 +574,6 @@ func configEditConflicts(current, baseline, target *Config) bool {
 	return false
 }
 
-// SaveIfUnchanged saves only while the on-disk config still equals the editing baseline; a missing file may be created directly.
-// The comparison reads the scope file alone, without the project overlay, so the
-// baseline must come from a scope-only read (LoadScope or LoadScopeRaw). A
-// baseline from Load carries the overlay's values and reports them as a
-// concurrent edit.
 func SaveIfUnchanged(cfg, baseline *Config) (string, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -486,9 +581,9 @@ func SaveIfUnchanged(cfg, baseline *Config) (string, error) {
 	}
 	var saved string
 	err = withConfigLock(path, func() error {
-		data, readErr := readConfigBytes(path)
+		data, readErr := readConfigBytesWrapped(path)
 		if readErr != nil {
-			return configErrorfWrap(readErr, "config.failed_to_read_config", path, readErr.Error())
+			return readErr
 		}
 		if data != nil {
 			current, loadErr := loadValidated(path, false)

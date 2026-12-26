@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dualface/kander/internal/issue"
+	"github.com/dualface/kander/v2/internal/issue"
 )
 
 type resultRESTIssue struct {
@@ -58,8 +58,6 @@ func (p *Provider) readResultIssue(ctx context.Context, repository issue.Reposit
 	return value, nil
 }
 
-// resultPages requires an explicit short final page and bounds both page count
-// and total bytes. Reaching a bound fails; it never returns partial evidence.
 func (p *Provider) resultPages(ctx context.Context, repository issue.Repository, endpoint string) ([]json.RawMessage, error) {
 	all := []json.RawMessage{}
 	total := 0
@@ -107,8 +105,6 @@ func (p *Provider) resultStateVersion(ctx context.Context, repository issue.Repo
 	return fmt.Sprintf("%d:%d", issueID, last), nil
 }
 
-// ReadResult brackets complete comment/event pagination with issue metadata and
-// event reads. Concurrent changes cause explicit rejection and a fresh inspect.
 func (p *Provider) ReadResult(ctx context.Context, repository issue.Repository, number int) (out issue.ResultRemote, err error) {
 	endpoint, err := resultEndpoint(repository, number)
 	if err != nil {
@@ -176,12 +172,9 @@ func decodeResultComment(raw []byte) (issue.ResultComment, error) {
 	if err := json.Unmarshal(raw, &comment); err != nil || comment.ID <= 0 || comment.User.ID <= 0 || !utf8.ValidString(comment.Body) || len(comment.Body) > 65536 {
 		return issue.ResultComment{}, resultResponseError("invalid comment identity/body")
 	}
-	// Retain exact body for nonce recovery; JSON output escapes control bytes.
 	return issue.ResultComment{ID: comment.ID, AuthorID: comment.User.ID, Body: comment.Body}, nil
 }
 
-// Accept gh's HTTP rejection line and its known scope/SSO suggestions only.
-// Extra unknown diagnostics cannot turn an ambiguous failure into retry consent.
 var resultRejectionStatus = regexp.MustCompile(`^gh: (?:[^\r\n]*\(HTTP (?:400|401|403|404|410|413|422|429)\)|HTTP (?:400|401|403|404|410|413|422|429))[ \t]*$`)
 var resultRejectionHint = regexp.MustCompile(`^(?:gh: This API operation needs the "[^"\r\n]+" scope\. To request it, run:[ \t]+gh auth refresh -h \S+ -s \S+|Authorize in your web browser:[ \t]+https?://\S+)$`)
 
@@ -200,26 +193,7 @@ func definiteResultRejection(stderr []byte) bool {
 }
 
 func (p *Provider) resultWrite(ctx context.Context, repository issue.Repository, endpoint, method string, fields [][2]string) ([]byte, error) {
-	args := apiArgs(repository.Host, endpoint, fields)
-	for i := range args {
-		if args[i] == "GET" {
-			args[i] = method
-			break
-		}
-	}
-	raw, stderr, err := p.gh.Run(ctx, ".", args, DefaultStdoutLimit)
-	if err != nil {
-		failure := classifyFailure(stderr, err, repository.Host, repository.Owner+"/"+repository.Name)
-		kind := issue.KindOf(err)
-		if (kind == "" || kind == issue.ErrorCommandFailed) && definiteResultRejection(stderr) {
-			return nil, &issue.ResultWriteRejection{Err: failure}
-		}
-		return nil, failure
-	}
-	if !utf8.Valid(raw) {
-		return nil, resultResponseError("write response is not UTF-8")
-	}
-	return raw, nil
+	return p.runAPIMethod(ctx, repository, method, endpoint, fields, true)
 }
 
 func (p *Provider) PostResult(ctx context.Context, repository issue.Repository, number int, body string) (issue.ResultComment, error) {

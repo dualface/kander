@@ -1,14 +1,16 @@
 package issue
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/internal/config"
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 type listOptions struct {
@@ -18,67 +20,25 @@ type listOptions struct {
 	labels     []string
 	search     string
 	limit      int
-	json       bool
+}
+
+func newListCommand(factory func() IssueProvider, stdout, stderr io.Writer) *cobra.Command {
+	var options listOptions
+	c := &cobra.Command{Use: "list", Args: command.Args(0, 0)}
+	c.RunE = func(*cobra.Command, []string) error {
+		options.hasRepo = c.Flags().Changed("repo")
+		return command.Exit(runList(factory, options, stdout, stderr))
+	}
+	addRepoFlag(c, &options.repository)
+	command.Checked(c.Flags(), &options.state, "state", "", nonBlank("state"))
+	c.Flags().StringArrayVar(&options.labels, "label", nil, "")
+	command.Checked(c.Flags(), &options.search, "search", "", nonBlank("search"))
+	c.Flags().IntVar(&options.limit, "limit", 0, "")
+	return c
 }
 
 // runList implements `kander issue list`.
-func runList(factory func() IssueProvider, args []string, stdout, stderr io.Writer) int {
-	var options listOptions
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		switch {
-		case arg == "-h" || arg == "--help":
-			fmt.Fprintln(stdout, usageText())
-			return 0
-		case arg == "--json":
-			options.json = true
-		case matchesLongOption(arg, "--state"):
-			value, next, ok := optionValue(args, index, "--state", stderr)
-			if !ok {
-				return 2
-			}
-			index = next
-			options.state = value
-		case matchesLongOption(arg, "--label"):
-			value, next, ok := optionValue(args, index, "--label", stderr)
-			if !ok {
-				return 2
-			}
-			index = next
-			options.labels = append(options.labels, value)
-		case matchesLongOption(arg, "--search"):
-			value, next, ok := optionValue(args, index, "--search", stderr)
-			if !ok {
-				return 2
-			}
-			index = next
-			options.search = value
-		case matchesLongOption(arg, "--limit"):
-			value, next, ok := optionValue(args, index, "--limit", stderr)
-			if !ok {
-				return 2
-			}
-			index = next
-			limit, err := strconv.Atoi(strings.TrimSpace(value))
-			if err != nil {
-				fmt.Fprintln(stderr, config.Text("issue.error_invalid_value", "--limit", value))
-				return 2
-			}
-			options.limit = limit
-		case matchesLongOption(arg, "--repo"):
-			value, next, ok := optionValue(args, index, "--repo", stderr)
-			if !ok {
-				return 2
-			}
-			index = next
-			options.repository = value
-			options.hasRepo = true
-		default:
-			fmt.Fprintln(stderr, config.Text("issue.error_unknown_argument", arg))
-			fmt.Fprintln(stderr, usageText())
-			return 2
-		}
-	}
+func runList(factory func() IssueProvider, options listOptions, stdout, stderr io.Writer) int {
 	query, err := (IssueQuery{
 		State:  options.state,
 		Labels: options.labels,
@@ -86,8 +46,7 @@ func runList(factory func() IssueProvider, args []string, stdout, stderr io.Writ
 		Limit:  options.limit,
 	}).Normalize()
 	if err != nil {
-		fmt.Fprintln(stderr, formatError(err))
-		return 2
+		return fail(stderr, err, 2)
 	}
 	provider := factory()
 	repository, code := resolveRepository(provider, options.repository, options.hasRepo, stderr)
@@ -98,15 +57,15 @@ func runList(factory func() IssueProvider, args []string, stdout, stderr io.Writ
 	defer cancel()
 	page, err := provider.ListIssues(ctx, repository, query)
 	if err != nil {
-		fmt.Fprintln(stderr, formatError(err))
-		return 1
+		return fail(stderr, err, 1)
 	}
-	if options.json {
-		if err := writeIssuePageJSON(stdout, page); err != nil {
-			fmt.Fprintln(stderr, formatError(err))
-			return 1
-		}
-		return 0
+	if command.JSON() {
+		return command.Result(issuePageJSON{
+			Repository: repositoryView(page.Repository),
+			Issues:     summaryViews(page.Issues),
+			Limit:      page.Limit,
+			More:       page.More,
+		})
 	}
 	writeIssuePageText(stdout, page)
 	return 0
@@ -142,20 +101,6 @@ type issuePageJSON struct {
 	Issues     []issueSummaryJSON `json:"issues"`
 	Limit      int                `json:"limit"`
 	More       bool               `json:"more"`
-}
-
-func writeIssuePageJSON(w io.Writer, page IssuePage) error {
-	encoded, err := json.Marshal(issuePageJSON{
-		Repository: repositoryView(page.Repository),
-		Issues:     summaryViews(page.Issues),
-		Limit:      page.Limit,
-		More:       page.More,
-	})
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(w, "%s\n", encoded)
-	return err
 }
 
 func summaryViews(issues []IssueSummary) []issueSummaryJSON {

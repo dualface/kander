@@ -1,4 +1,4 @@
-# Packs kander.exe builds into one Microsoft Store .msixbundle.
+# Packs kander builds into one Microsoft Store .msixbundle.
 # Runs under PowerShell 7 on Windows with the Windows 10/11 SDK (makeappx.exe,
 # and signtool.exe for -TestSign). The Release workflow runs it on a GitHub
 # Actions Windows runner; see docs/windows-msix-store.md.

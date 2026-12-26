@@ -1,0 +1,161 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command"
+)
+
+func RequestKinds() []string {
+	return []string{api.RequestReview, api.RequestStop, api.RequestNote}
+}
+
+func NewRequestCommand() *cobra.Command {
+	send := command.RequireProject(&cobra.Command{
+		Use: "request <task-id> " + strings.Join(RequestKinds(), "|") + " <message...>",
+		Args: func(c *cobra.Command, args []string) error {
+			if err := command.Args(3, -1)(c, args); err != nil {
+				return err
+			}
+			if !slices.Contains(RequestKinds(), args[1]) {
+				return command.Usage("remote.request_kind_invalid", command.Escape(args[1]))
+			}
+			return nil
+		},
+		RunE: func(_ *cobra.Command, args []string) error {
+			return runRequestSend(args[0], args[1], strings.Join(args[2:], " "))
+		},
+	})
+	list := &cobra.Command{
+		Use:  "list <task-id>",
+		Args: command.Args(1, 1),
+		RunE: func(_ *cobra.Command, args []string) error { return runRequestList(args[0]) },
+	}
+	show := &cobra.Command{
+		Use:  "show <task-id> <request-id>",
+		Args: command.Args(2, 2),
+		RunE: func(_ *cobra.Command, args []string) error { return runRequestShow(args[0], args[1]) },
+	}
+	answer := &cobra.Command{
+		Use: "answer <task-id> <request-id> accepted|done|rejected [note...]",
+		Args: func(c *cobra.Command, args []string) error {
+			if err := command.Args(3, -1)(c, args); err != nil {
+				return err
+			}
+			if !slices.Contains([]string{api.RequestAccepted, api.RequestDone, api.RequestRejected}, args[2]) {
+				return command.Usage("cli.error_invalid_value", "<status>", command.Escape(args[2]))
+			}
+			return nil
+		},
+		RunE: func(_ *cobra.Command, args []string) error {
+			return runRequestAnswer(args[0], args[1], args[2], strings.Join(args[3:], " "))
+		},
+	}
+	send.AddCommand(command.RequireProject(list), command.RequireProject(show), command.RequireProject(answer))
+	return send
+}
+
+func runRequestShow(task, id string) error {
+	return withOperationSession(func(ctx context.Context, s *Session) error {
+		requests, err := s.Project.Requests(ctx, task)
+		if err != nil {
+			return fail(err)
+		}
+		for _, request := range requests {
+			if request.ID == id {
+				return emit(request)
+			}
+		}
+		return fail(&api.Error{Code: api.CodeNotFound, Message: "request does not exist"})
+	})
+}
+
+func runRequestList(task string) error {
+	return withOperationSession(func(ctx context.Context, s *Session) error {
+		requests, err := s.Project.Requests(ctx, task)
+		if err != nil {
+			return fail(err)
+		}
+		if command.JSON() {
+			return emitResult(requestList{Requests: requests})
+		}
+		w := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
+		for _, r := range requests {
+			fmt.Fprintf(w, "%s\t%s\tg%d\t%s\t%s\t%s\t%s\n", r.ID, r.Kind, r.TargetGeneration, r.Status, r.FromClient, r.CreatedAt.Local().Format(time.DateTime), r.Message)
+		}
+		w.Flush()
+		return nil
+	})
+}
+
+func runRequestAnswer(task, id, status, note string) error {
+	return withOperationSession(func(ctx context.Context, s *Session) error {
+		credential, found, err := s.Credential(task)
+		if err != nil {
+			return fail(err)
+		}
+		if !found {
+			return fail(&api.Error{Code: api.CodeHeldByOther, Message: "this host holds no claim of " + task})
+		}
+		requests, err := s.Project.Requests(ctx, task)
+		if err != nil {
+			return fail(err)
+		}
+		var revision uint64
+		for _, request := range requests {
+			if request.ID == id {
+				revision = request.Revision
+			}
+		}
+		if revision == 0 {
+			return fail(&api.Error{Code: api.CodeNotFound, Message: "request does not exist"})
+		}
+		r, err := s.Project.AnswerRequest(ctx, client.NewKey(), task, id, api.CollabAnswer{ExpectedRevision: revision, Status: status, Note: note}, *credential.Claim())
+		if err != nil {
+			return fail(err)
+		}
+		return jsonOrLine(r, r.ID+" "+r.Status)
+	})
+}
+
+func runRequestSend(task, kind, message string) error {
+	if err := CheckRequestMessage(message); err != nil {
+		return fail(err)
+	}
+	return withOperationSession(func(ctx context.Context, s *Session) error {
+		logical := struct{ Task, Kind, Message string }{task, kind, message}
+		if recovered, found, err := s.RecoverRequest(ctx, logical); found || err != nil {
+			if err != nil {
+				return fail(err)
+			}
+			return printRequest(recovered)
+		}
+		current, err := s.Project.Show(ctx, task)
+		if err != nil {
+			return fail(err)
+		}
+		if current.Claim == nil {
+			return fail(errors.New("task " + current.TaskID + " has no holder"))
+		}
+		r, err := s.SendRequest(ctx, client.NewKey(), current.TaskID, api.NewCollabRequest{Kind: kind, Message: message, TargetGeneration: current.Claim.Generation}, logical)
+		if err != nil {
+			return fail(err)
+		}
+		return printRequest(r)
+	})
+}
+
+func printRequest(r api.CollabRequest) error {
+	return jsonOrLine(r, r.ID+" g"+strconv.FormatUint(r.TargetGeneration, 10)+" "+r.Status)
+}
