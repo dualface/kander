@@ -1,61 +1,43 @@
 # Kander 2.0 の新機能
 
-[English](whats-new-2.0.md) | [简体中文](whats-new-2.0-cn.md) | 日本語
+[English](whats-new-2.0.md) | [简体中文](whats-new-2.0-cn.md) | [繁體中文](whats-new-2.0-tw.md) | **日本語** | [한국어](whats-new-2.0-ko.md)
 
-**Kander 2.0：タスクが自動で進み、1つのボードで全プロジェクトと複数マシンを管理。**
-
-`2.0.0` 正式版より前のバージョン（1.x、`beta`、`rc` プレリリースを含む）からアップグレードした場合、ターミナルボードを開くとアプリ内の新機能ダイアログが自動で表示されます（新規インストールや `2.0.0` 以降からのアップグレードでは自動表示されません）。`Enter` または `Esc` で今回のみ閉じ、`x` を押すと今後のアップグレードでも自動表示されなくなります。ターミナルボード上でいつでも `w` を押すと再度開けます。
+Kander 2.0 ではボードデータの保存先をリポジトリ内の `kanban/` ディレクトリからバックグラウンドサーバーへ移行し、プロジェクト横断表示、複数ホスト実行、自動リレー、ローカル Web UI、難易度別のモデルルーティング、イベントフックを追加しました。
 
 ## 主な新機能
 
 ### 自動リレー
 
-複数タスクをまとめて任せれば、依存順に自動起動。見守り用エージェントは不要です。
+タスクカードに前提タスク（`PREREQUISITES`）や共有ワークツリーでの直列引き継ぎ（`HANDOFF_TO`）を設定して一度認可すると、`kander server` と `kander worker` が後続タスクを順番に自動起動します。常駐の進行役エージェントは不要です。詳細は [Linear worktree handoff contract](handoff-contract.md) と [Scheduled execution and reports](handoff-contract.md#scheduled-execution-and-reports) を参照してください。
 
-- `PREREQUISITES`（前提タスク）や `HANDOFF_TO`（共有ワークツリーでの直列リレー）を設定して認可すると、`kander server` と `kander worker` が自動で次のタスクを起動します。
-- 詳細：[Linear worktree handoff contract](handoff-contract.md)、[Scheduled execution and reports](handoff-contract.md#scheduled-execution-and-reports)。
+### プロジェクト横断オーバービュー
 
-### 全プロジェクトを一覧
+ターミナルボードで `p` を押すと、同一サーバー上の全プロジェクトで `working` / `review` になっているタスクを一覧でき、`Enter` でそのまま切り替えられます。`kander web` でも `Projects` と `In flight` 画面から同様に確認できます。詳細は [Local Web UI](web-ui.md) と [Distributed server](distributed-server.md) を参照してください。
 
-`p` で各プロジェクトの進行中タスクを確認し、`Enter` で切り替えられます。
+### ローカル Web UI
 
-- TUI のプロジェクト横断オーバービュー（`p`）や `kander web` の `Projects` / `In flight` 画面で、サーバー上の全プロジェクトの進行中タスクを一覧して素早く移動できます。
-- 詳細：[Local Web UI](web-ui.md)、[Distributed server](distributed-server.md)。
+`kander web` を実行すると、ターミナルボードと同じ機能をブラウザで利用できます。リアルタイム同期、タスク詳細、起動・操作フォーム、設定、ワークフロー図、GitHub Issues、プロジェクト横断ビューに対応しています。詳細は [Local Web UI](web-ui.md) を参照してください。
 
-### ブラウザ版ボード
+### 複数ホスト実行
 
-`kander web` を実行します。
+1台の `kander server` に複数マシンの `kander worker` を接続できます。`kander host list` でオンラインのホストを確認し、`kander start --host <ホスト名>` で実行先マシンを指定できます。詳細は [Distributed server](distributed-server.md) を参照してください。
 
-- ターミナルボードと同等のローカル Web UI を起動し、SSE によるリアルタイム同期、タスク詳細、起動・操作フォーム、設定、ワークフロー図、GitHub Issues、プロジェクト横断ビューを利用できます。
-- 詳細：[Local Web UI](web-ui.md)。
+### モデルルーティングとレビューモード
 
-### 複数マシンで連携
+タスク実行は `routine` / `standard` / `hard` / `frontier` の4段階に分かれ、段階ごとにエージェント・モデル・推論強度を指定できます。レビューは `auto` / `required` / `skip` / `self`（実行エージェントによる自己レビュー）を選べるほか、`combined` モードでレビューを1回にまとめてトークン消費を抑えられます。詳細は [マルチモデルルーティング](multi-model-routing-ja.md) と [Workflow chart](workflow-chart.md) を参照してください。
 
-1つのボードを共有し、タスクの実行マシンを指定できます。
+### イベントストリームとフック（`kander hook`）
 
-- 1つの `kander server` に複数マシンの `kander worker` を接続し、`kander host list` で状態を確認したり、`kander start --host <ホスト名>` で実行先を指定できます。
-- 詳細：[Distributed server](distributed-server.md)。
+状態遷移、クレーム、レビュー、起動指示などの操作は永続化された順序付きイベントとして記録されます。`kander event list` / `kander event tail` で履歴参照やリアルタイム購読ができ、`kander hook` を使えば外部サービスやチャットボットへの Webhook 通知、または `kander server` / `kander worker` ホスト上でのローカルスクリプト実行を連携できます。詳細は [Event hooks](event-hooks.md) を参照してください。
 
-### トークン節約
+## 1.x からの主な変更点
 
-簡単なタスクは軽量モデル、難しいタスクは高性能モデルへ。レビュー統合や自己レビューにも対応。
+- ボードデータはバックグラウンドサーバーに保存されます。既存の `kanban/` ディレクトリはバックアップとして残りますが更新されません。TUI の取り込み確認ダイアログまたは `kander migrate` で 1.x ボードを取り込めます。
+- エージェントのグローバル設定ディレクトリは変更しません。ルールは各リポジトリの `AGENTS.md` 等に書き出されるため、リポジトリへコミットしてください。
+- タスクグループと `orchestrate` は廃止されました。連続タスクには `PREREQUISITES` と `HANDOFF_TO` による自動リレーを使用します。
 
-- 4段階の難易度（`routine` / `standard` / `hard` / `frontier`）ごとにエージェント・モデル・推論強度を割り当てられます。
-- レビューステージは `auto` / `required` / `skip` / `self`（実行エージェントによる自己レビュー）に対応し、`combined` モードでレビューを1回に統合できます。
-- 詳細：[マルチモデルルーティング](multi-model-routing-ja.md)、[Workflow chart](workflow-chart.md)。
+移行手順の詳細は [Kander 1.x から 2.0 へのアップグレード](upgrade-v1-to-v2-ja.md) と [Retiring task groups and orchestration](group-retirement.md) を参照してください。
 
-## イベント通知（`kander hook`）
+## ターミナル内の新機能ダイアログ
 
-Kander 2.0 は永続化・順序付けされたボードイベント（状態遷移、クレーム、レビュー、起動指示など）を発行し、`kander hook` で自動化できます：
-
-- **Webhook ドライバ**：外部サービス、チャットボット、CI トリガーへ HTTP 通知を送信します。
-- **Exec CLI ドライバ**：`kander server` または `kander worker` ホスト上でローカルコマンドを実行します。
-- **イベント参照**：`kander event list` / `kander event tail` で履歴参照やリアルタイム購読が可能です。
-- 詳細：[Event hooks](event-hooks.md)。
-
-## 1.x との主な違い
-
-- **ボードデータはバックグラウンドサービスで保存。** 旧 `kanban/` はそのまま残りますが更新されません。TUI のワンキー取り込みダイアログまたは `kander migrate` で既存ボードを取り込めます。
-- **エージェントのグローバル設定は変更せず**、各プロジェクトの `AGENTS.md` 等に書き込みます（コミットが必要）。
-- **タスクグループと `orchestrate` は廃止され**、自動リレーに置き換わりました。
-- 詳細：[Kander 1.x から 2.0 へのアップグレード](upgrade-v1-to-v2-ja.md)、[Retiring task groups and orchestration](group-retirement.md)。
+`2.0.0` 正式版より前のバージョン（1.x、`beta`、`rc` プレリリースを含む）からアップグレードすると、ターミナルボード起動時にアプリ内の新機能ダイアログが自動で開きます（新規インストールや `2.0.0` 以降からのアップグレードでは自動表示されません）。`Enter` または `Esc` で今回のみ閉じ、`x` を押すと今後のアップグレードでも自動表示されなくなります。ボード上でいつでも `w` を押せば再び開けます。
