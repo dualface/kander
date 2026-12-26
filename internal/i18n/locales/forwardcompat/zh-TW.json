@@ -1,0 +1,11 @@
+{
+  "config.agent_unknown_reference": "目前版本的 Kander 不認識 agent {{.V0}}, 可能由更新的版本寫入. 請改用已知 agent, 或升級 Kander",
+  "config.ignored_agent": "已忽略 {{.V0}}: 目前版本不認識該 agent, 條目仍保留在檔案中",
+  "config.ignored_field": "已忽略 {{.V0}}: 目前版本沒有定義該欄位, 值仍保留在檔案中",
+  "config.ignored_legacy_agent_field": "已忽略 {{.V0}}: 已退役的舊版內聯 Agent 定義欄位；Schema v2 現從 ~/.local/share/kander/agents/{{.V1}}.json 載入定義（請執行 kander agent migrate），值仍保留在檔案中",
+  "config.ignored_legacy_agent_field_overlay": "已忽略 {{.V0}}: 已退役的舊版內聯 Agent 定義欄位；Schema v2 現從 ~/.local/share/kander/agents/{{.V1}}.json 載入定義（專案 overlay 不會自動遷移），值仍保留在檔案中",
+  "config.ignored_from": "{{.V0}} (位於 {{.V1}})",
+  "config.unknown_agent_reference_notice": "{{.V0}} 指向目前版本不認識的 agent {{.V1}}, 在修改它或升級 Kander 之前, 使用該角色會失敗",
+  "menu.doctor_ignored_heading": "目前版本忽略以下設定; 它們可能由更新的版本寫入, 儲存設定時會原樣保留:",
+  "tui.kanban_agent_unknown_note": "kanban_agent: {{.V0}} (目前版本不認識, 保持原樣)"
+}

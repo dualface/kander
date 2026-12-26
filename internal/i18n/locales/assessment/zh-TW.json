@@ -1,0 +1,15 @@
+{
+  "tui.assessment": "{{.V0}} / {{.V1}} / {{.V2}}",
+  "board.assessment_invalid": "評估欄位無效或不完整（{{.V0}}）；允許的值：{{.V1}}",
+  "board.assessment_lowered": "已凍結的評估欄位 {{.V0}} 不能從 {{.V1}} 調低為 {{.V2}}",
+  "board.assessment_removed": "不能刪除已存在的評估欄位 {{.V0}}",
+  "board.assessment_required": "移入 todo 前須填寫全部評估欄位：{{.V0}}",
+  "board.size_conflicts_assessment": "指定的 SIZE（{{.V0}}）與由 DIFFICULTY 和 SCALE 派生的 SIZE（{{.V1}}）衝突",
+  "board.size_not_derived": "SIZE（{{.V0}}）與由 DIFFICULTY 和 SCALE 派生的 SIZE（{{.V1}}）不符",
+  "board.todo_hint_size_derived": "下一步：用 kander update 重新發布 spec.md，讓 Kander 寫入派生 SIZE。",
+  "board.update_hint_assessment_invalid": "下一步：卡頭須同時包含 DIFFICULTY、RISK、SCALE 各一行且取值合法，或三行都不寫。",
+  "board.update_hint_assessment_lowered": "下一步：已凍結的評估欄位只能調高不能調低；請保留原值或選擇更高檔位。",
+  "board.update_hint_size_derived": "下一步：SIZE 由 DIFFICULTY 與 SCALE 派生；請保持 kander show 印出的 SIZE 行，或修改 DIFFICULTY、SCALE。",
+  "remote.assessment_server_old": "伺服器協定版本過舊，不支援 --difficulty、--risk 或 --scale；請先升級伺服器或省略這些選項",
+  "remote.assessment_value_invalid": "{{.V0}} 的值 {{.V1}} 無效；允許的值：{{.V2}}"
+}

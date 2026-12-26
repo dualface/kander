@@ -1,7 +1,7 @@
 export const BOARD_STATES = ["backlog", "todo", "working", "handed_off", "review", "done"] as const;
 export const ARCHIVE_STATES = ["archived", "trash"] as const;
 
-export type Language = "cn" | "en" | "ja";
+export type Language = "cn" | "tw" | "en" | "ja";
 export type ThemeChoice = "light" | "dark" | "auto";
 export type ConnectionState = "connecting" | "live" | "reconnecting";
 export type ActionName = "start" | "talk" | "focus" | "pick" | "backlog" | "archive" | "trash";

@@ -1,0 +1,12 @@
+{
+  "remote.interactive_select_task": "不帶任務 ID 的 pick 要在終端機裡詢問選哪張卡；請提供任務 ID",
+  "launch.interactive_launcher": "{{.V0}} 啟動方式在目前終端機裡執行 Agent，而 --json 沒有終端機；請換用帶容器的啟動方式",
+  "launch.interactive_select_task": "不帶任務 ID 的 start 要在終端機裡詢問選哪張卡；請提供任務 ID",
+  "install.interactive_wizard": "安裝精靈要在終端機裡提問",
+  "menu.doctor_confirm_agent_replacement": "{{.V0}} 指向不可用的 Agent {{.V1}}，需要選擇替代項目",
+  "menu.doctor_confirm_herdr_install": "沒有安裝任何終端機後端，需要確認是否安裝 herdr",
+  "menu.doctor_confirm_brew_upgrade": "Homebrew 裡的 kander 版本過舊，需要確認是否升級",
+  "menu.doctor_confirm_required": "doctor 有需要確認的修復，而 --json 沒有終端機可以提問（{{.V0}}；共 {{.V1}} 項）。沒有做任何修復。請在終端機裡執行 kander doctor",
+  "review.json_prepared_not_published": "執行 {{.V0}}（批次 {{.V1}}）已準備，但它的證據沒有發布到卡片",
+  "menu.doctor_confirm_path_cleanup": "PATH 上有 {{.V0}} 個 kander 可執行檔，互動式 doctor 會詢問保留哪一個"
+}

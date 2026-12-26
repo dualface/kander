@@ -1,0 +1,15 @@
+{
+  "remote.evidence_cleanup_failed": "警告：完成清理沒有刪除共同遠端上的證據 ref；卡片仍在 done：{{.V0}}",
+  "remote.evidence_cleanup_kept": "警告：完成清理未能刪除共同遠端上的 {{.V0}} 個證據 ref；卡片仍在 done：",
+  "remote.evidence_cleanup_kept_ref": "{{.V0}}：{{.V1}}",
+  "remote.evidence_cleanup_scope_invalid": "伺服器提供的清理範圍無效",
+  "remote.evidence_cleanup_unconfirmed_ref": "{{.V0}}：刪除結果未確認，無法再次列出遠端：{{.V1}}",
+  "remote.evidence_cleanup_scope_unknown": "未能列出遠端；請核查以下證據 ref（以 * 結尾的模式涵蓋一張卡的所有代）：",
+  "remote.evidence_cleanup_unsettled": "警告：完成清理無法確認共同遠端上的 {{.V0}} 個證據 ref 已刪除；卡片仍在 done：",
+  "remote.local_evidence_cleanup_failed": "警告：完成清理沒有刪除本機儲存庫中的證據 ref；卡片仍在 done：{{.V0}}",
+  "remote.local_evidence_cleanup_kept": "警告：完成清理未能刪除本機儲存庫中的 {{.V0}} 個證據 ref；卡片仍在 done：",
+  "remote.local_evidence_cleanup_kept_ref": "{{.V0}}：{{.V1}}",
+  "remote.local_evidence_cleanup_unconfirmed_ref": "{{.V0}}：刪除結果未確認，無法再次列出本機 ref：{{.V1}}",
+  "remote.local_evidence_cleanup_scope_unknown": "未能列出本機 ref；請核查以下證據 ref（以 * 結尾的模式涵蓋一張卡的所有代）：",
+  "remote.local_evidence_cleanup_unsettled": "警告：完成清理無法確認本機儲存庫中的 {{.V0}} 個證據 ref 已刪除；卡片仍在 done："
+}

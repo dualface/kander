@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/i18n"
 )
 
-var supportedLanguages = []string{"cn", "en", "ja"}
+var supportedLanguages = config.Languages
 
 type server struct {
 	backend   Backend
@@ -32,15 +33,7 @@ func newServer(ctx context.Context, backend Backend, csrfToken, language string,
 }
 
 func normalizeLanguage(value, fallback string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "cn", "zh", "zh-cn":
-		return "cn"
-	case "en":
-		return "en"
-	case "ja":
-		return "ja"
-	}
-	return fallback
+	return config.NormalizeLocaleLanguage(value, fallback)
 }
 
 func (s *server) requestLanguage(r *http.Request) string {
@@ -149,7 +142,7 @@ func (s *server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	info := s.backend.Project()
 	writeJSON(w, http.StatusOK, MetaResponse{
 		ActiveProject: ProjectMeta{Name: info.Name, ID: info.ID, Root: info.Root}, Projects: s.listProjects(r.Context()), ServerURL: info.ServerURL, Language: lang,
-		SupportedLanguages: supportedLanguages, CSRFToken: s.csrfToken, ThemeDefault: "auto", I18n: messages,
+		SupportedLanguages: slices.Clone(supportedLanguages), CSRFToken: s.csrfToken, ThemeDefault: "auto", I18n: messages,
 		Capabilities: map[string]bool{"events": true, "start": true, "move": true, "focus": true, "chat": true, "history": true, "issues": true, "multiproject": true},
 	})
 }

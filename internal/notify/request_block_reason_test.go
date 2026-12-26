@@ -12,8 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/worker"
 )
 
-// recordTerminalCalls replaces the fake herdr with one that only records its
-// argv, so a test can prove the resolution never called the terminal.
 func recordTerminalCalls(t *testing.T, root, fakeBin string) string {
 	t.Helper()
 	calls := filepath.Join(root, "herdr.calls")
@@ -74,7 +72,6 @@ func TestResolveRequestExplainsAnAgentThatRecordsNoSessionID(t *testing.T) {
 	requireNoTerminalCall(t, calls)
 }
 
-// A WINDOW that is no terminal address keeps its reason, bare SESSION or not.
 func TestResolveRequestKeepsTheReasonOfAForegroundWindow(t *testing.T) {
 	_, _ = setupBoard(t)
 	_, err := resolveRequest(worker.AgentAddress{Window: "foreground", Session: "codex"})
@@ -136,10 +133,8 @@ func TestResolveRequestAddsNoSessionReasonToADifferentAgent(t *testing.T) {
 	requireNoNewReason(t, err)
 }
 
-// The worker truncates a reason above 512 bytes; the new reasons fit in every
-// language. None of them names the session ID.
 func TestRequestBlockReasonsFitTheWorkerReasonLimit(t *testing.T) {
-	for _, lang := range []string{"en", "cn", "ja"} {
+	for _, lang := range config.Languages {
 		marker := func(detail string) string {
 			return i18n.Text(lang, "notify.request_session_marker_hint", detail)
 		}
@@ -160,12 +155,9 @@ func TestRequestBlockReasonsFitTheWorkerReasonLimit(t *testing.T) {
 	}
 }
 
-// A session mismatch whose reverse lookup finds no pane composes the probe and
-// the lookup diagnostics; the hint still ends the reason whole and within the
-// worker limit, in every language, on both kinds of backend.
 func TestResolveRequestKeepsTheMarkerHintWholeAfterAFailedLookup(t *testing.T) {
 	const card, pane = "0d6a5f3e-5b8c-4c1e-9a7d-2f4b8e1c6a90", "7c1b9e2a-3d4f-4a6b-8c9d-0e1f2a3b4c5d"
-	for _, lang := range []string{"en", "cn", "ja"} {
+	for _, lang := range config.Languages {
 		for _, window := range []string{"herdr:w1:t9:w1:p9", "tmux:$1:@1:%1"} {
 			t.Run(lang+"/"+window, func(t *testing.T) {
 				_, _ = setupBoard(t)

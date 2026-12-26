@@ -125,10 +125,10 @@ func arguments(message string) map[string]bool {
 }
 
 func TestCatalogs(t *testing.T) {
-	en, cn, ja := readCatalog(t, "en"), readCatalog(t, "zh-CN"), readCatalog(t, "ja")
-	catalogs := map[string]map[string]string{"en": en, "cn": cn, "ja": ja}
-	if len(en) != len(cn) || len(en) != len(ja) {
-		t.Fatalf("catalog sizes differ: en=%d cn=%d ja=%d", len(en), len(cn), len(ja))
+	en, cn, tw, ja := readCatalog(t, "en"), readCatalog(t, "zh-CN"), readCatalog(t, "zh-TW"), readCatalog(t, "ja")
+	catalogs := map[string]map[string]string{"en": en, "cn": cn, "tw": tw, "ja": ja}
+	if len(en) != len(cn) || len(en) != len(tw) || len(en) != len(ja) {
+		t.Fatalf("catalog sizes differ: en=%d cn=%d tw=%d ja=%d", len(en), len(cn), len(tw), len(ja))
 	}
 	for id, english := range en {
 		for lang, catalog := range catalogs {
@@ -151,7 +151,7 @@ func TestCatalogs(t *testing.T) {
 }
 
 func TestReviewEvidenceCatalogKeys(t *testing.T) {
-	for _, lang := range []string{"en", "zh-CN", "ja"} {
+	for _, lang := range []string{"en", "zh-CN", "zh-TW", "ja"} {
 		messages := readCatalog(t, lang)
 		if _, ok := messages["review.evidence_metadata_unavailable"]; ok {
 			t.Errorf("%s retains the removed diff metadata message", lang)
@@ -172,8 +172,8 @@ func TestBoardDocumentGateMessagesOmitSizeLabels(t *testing.T) {
 		{key: "board.complete_the_summary_before_moving_a_small_task_to", want: "SUMMARY"},
 		{key: "board.large_task_report_md_is_not_valid_utf_8", want: "report.md"},
 	}
-	forbidden := []string{"large", "Large", "small", "Small", "大任务", "小任务", "大規模", "小規模"}
-	for _, lang := range []string{"en", "zh-CN", "ja"} {
+	forbidden := []string{"large", "Large", "small", "Small", "大任务", "小任务", "大任務", "小任務", "大規模", "小規模"}
+	for _, lang := range []string{"en", "zh-CN", "zh-TW", "ja"} {
 		messages := readCatalog(t, lang)
 		for _, tc := range checks {
 			msg := messages[tc.key]
@@ -215,9 +215,9 @@ func TestDialogTopicKeysMatch(t *testing.T) {
 		}
 		return out
 	}
-	en, cn, ja := keys("en"), keys("zh-CN"), keys("ja")
-	if !reflect.DeepEqual(en, cn) || !reflect.DeepEqual(en, ja) {
-		t.Fatalf("dialog topic keys differ: en=%d cn=%d ja=%d", len(en), len(cn), len(ja))
+	en, cn, tw, ja := keys("en"), keys("zh-CN"), keys("zh-TW"), keys("ja")
+	if !reflect.DeepEqual(en, cn) || !reflect.DeepEqual(en, tw) || !reflect.DeepEqual(en, ja) {
+		t.Fatalf("dialog topic keys differ: en=%d cn=%d tw=%d ja=%d", len(en), len(cn), len(tw), len(ja))
 	}
 }
 
@@ -229,6 +229,7 @@ func TestText(t *testing.T) {
 	}{
 		{"en", "cli.error_unknown_command", []any{"demo"}, "unknown command demo"},
 		{"cn", "cli.error_unknown_command", []any{"demo"}, "未知命令 demo"},
+		{"tw", "cli.error_unknown_command", []any{"demo"}, "未知命令 demo"},
 		{"ja", "cli.error_unknown_command", []any{"demo"}, "未知のコマンド demo"},
 		{"unknown", "cli.error_unknown_command", []any{"demo"}, "未知命令 demo"},
 		{"en", "config.unknown_task_scale", []any{"a\"b"}, "unknown task scale: \"a\\\"b\""},
@@ -336,7 +337,7 @@ func TestCatalogCallSites(t *testing.T) {
 }
 
 func TestCatalogsOnlyRecommendSupportedTaskCommands(t *testing.T) {
-	for _, lang := range []string{"en", "zh-CN", "ja"} {
+	for _, lang := range []string{"en", "zh-CN", "zh-TW", "ja"} {
 		messages := readCatalog(t, lang)
 		for _, retired := range []string{"config.orchestrator_agent", "config.orchestrator_model", "review.schema.extend-plan.add_members", "review.schema.disposition.authorization", "deliver.task_group_member", "remote.rebind_yes_requires_rebind", "remote.rebind_server_old"} {
 			if _, found := messages[retired]; found {

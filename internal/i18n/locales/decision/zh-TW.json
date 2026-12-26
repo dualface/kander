@@ -1,0 +1,9 @@
+{
+  "board.decision_invalid": "決策欄位無效：{{.V0}}。",
+  "board.decision_trash": "不能變更 trash 狀態卡片的決策：{{.V0}}。",
+  "board.decision_corrupt": "卡片 {{.V0}} 的受管決策紀錄不一致。",
+  "board.update_hint_decision_mode": "下一步：按 kander show 的輸出保留此行。請用 kander decision mode 修改。",
+  "board.update_hint_decisions_section": "下一步：按 kander show 的輸出保留 DECISIONS。請用 kander decision record 追加決定。",
+  "remote.decision_input": "決策輸入必須是單個欄位有效的 UTF-8 JSON 物件，最多 {{.V0}} 位元組。",
+  "board.decision_reserved": "該卡只允許 ASSIGNEE 作決定，不能記錄 Leader 代決。"
+}

@@ -25,6 +25,7 @@
   "web.theme_auto": "Auto",
   "web.language_label": "Interface language",
   "web.lang_cn": "简体中文",
+  "web.lang_tw": "繁體中文",
   "web.lang_en": "English",
   "web.lang_ja": "日本語",
   "web.language_failed": "Could not switch the language: {{.V0}}",

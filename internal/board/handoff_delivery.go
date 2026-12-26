@@ -193,9 +193,22 @@ func (h HandoffReview) CheckResults(raw []byte, commit string, final bool) (Hand
 	return results, nil
 }
 
+func hasLocaleTagPrefix(tag, prefix string) bool {
+	return tag == prefix || strings.HasPrefix(tag, prefix+"-")
+}
+
 func HandoffReportLocale(language string) string {
-	lang, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(language)), "-")
-	lang, _, _ = strings.Cut(lang, "_")
+	normalized := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(language)), "_", "-")
+	if normalized == "tw" ||
+		normalized == "繁體中文" ||
+		normalized == "繁体中文" ||
+		hasLocaleTagPrefix(normalized, "zh-tw") ||
+		hasLocaleTagPrefix(normalized, "zh-hk") ||
+		hasLocaleTagPrefix(normalized, "zh-mo") ||
+		hasLocaleTagPrefix(normalized, "zh-hant") {
+		return "tw"
+	}
+	lang, _, _ := strings.Cut(normalized, "-")
 	switch lang {
 	case "zh", "中文", "简体中文":
 		lang = "cn"

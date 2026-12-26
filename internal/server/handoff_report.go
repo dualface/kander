@@ -9,6 +9,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n"
 )
 
@@ -196,9 +197,10 @@ func reportBody(r *board.ReadTx, c board.HandoffCompletion) (body board.HandoffR
 
 func reportLabels(body board.HandoffReport) (func(string) string, error) {
 	lang := board.HandoffReportLocale(body.Language)
-	switch lang {
-	case "cn", "en", "ja":
+	if slices.Contains(config.Languages, lang) {
 		return func(key string) string { return i18n.Text(lang, "handoff."+key) }, nil
+	}
+	switch lang {
 	case "ko", "de":
 		messages, err := i18n.Messages("handoff", lang)
 		if err != nil {

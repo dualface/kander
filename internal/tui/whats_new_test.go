@@ -355,6 +355,21 @@ func TestWhatsNewThreeLanguagesFit100x30AndNarrowScrolls(t *testing.T) {
 			},
 		},
 		{
+			lang:    "tw",
+			docLink: "https://github.com/dualface/kander/blob/main/docs/whats-new-2.0-tw.md",
+			mustHave: []string{
+				"2.0 改用背景服務儲存看板，新增跨專案總覽、多機執行與任務自動接力。",
+				"自動接力",
+				"跨專案總覽",
+				"Web 看板",
+				"多機執行",
+				"模型路由與審查",
+				"相比 1.x 的主要變化",
+				"Enter/Esc",
+				"x",
+			},
+		},
+		{
 			lang:    "en",
 			docLink: "https://github.com/dualface/kander/blob/main/docs/whats-new-2.0.md",
 			mustHave: []string{
@@ -419,7 +434,7 @@ func TestWhatsNewThreeLanguagesFit100x30AndNarrowScrolls(t *testing.T) {
 func TestWhatsNewListedInHelp(t *testing.T) {
 	preserveLanguageSelection(t)
 
-	for _, lang := range []string{"cn", "en", "ja"} {
+	for _, lang := range []string{"cn", "tw", "en", "ja"} {
 		config.BindConfigLanguage(&config.Config{Language: lang})
 		app := newWhatsNewTestApp(t, remote.HostRecord{Schema: 1})
 		groups := app.boardHelpGroups()

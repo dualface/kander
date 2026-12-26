@@ -1,0 +1,17 @@
+{
+  "board.pin_duplicate_field": "卡片頭部重複出現 {{.V0}}，只能保留一行",
+  "board.pin_effort_unsupported": "{{.V0}}：agent {{.V1}} 不接受推理檔位，請刪除該欄位",
+  "board.pin_model_unsupported": "{{.V0}}：agent {{.V1}} 不接受模型參數，請刪除該欄位",
+  "board.pin_header_missing": "無法寫入 {{.V0}}：卡片頭部沒有中繼資料行",
+  "board.pin_invalid_agent": "{{.V0}}：agent 名稱 {{.V1}} 無效（須以小寫字母開頭，其後為小寫字母、數字、'_' 或 '-'）",
+  "board.pin_invalid_value": "{{.V0}}：取值 {{.V1}} 無效（須為單個 ASCII 詞，只含字母、數字和 ._:/@+[]-_，且不以 '-' 開頭）",
+  "board.pin_requires_agent": "指定了 model 或 effort 卻沒有 {{.V0}}；請同時指定同一階段的 agent",
+  "board.pin_unknown_agent": "{{.V0}}：{{.V1}} 不是已載入的執行 agent 定義",
+  "board.pin_unknown_record": "無法寫入 {{.V0}}：卡片沒有這種紀錄",
+  "board.pin_unknown_reviewer": "{{.V0}}：{{.V1}} 沒有審查範本",
+  "launch.pin_agent_conflict": "{{.V0}} 指定了 {{.V1}}，但 --agent 要求 {{.V2}}；請使用卡片指定的 agent，或經契約變更修改卡片",
+  "launch.pin_owner_conflict": "{{.V0}} 指定了 {{.V1}}，但卡片目前由 {{.V2}} 執行；請用 --agent {{.V1}} 接管，或經契約變更修改卡片",
+  "review.pin_agent_conflict": "{{.V0}} 指定了 {{.V1}}，但指令給出的 reviewer 是 {{.V2}}",
+  "review.pin_batch_conflict": "卡片 {{.V1}} 與 {{.V2}} 對 {{.V0}} 的指定不一致；綁定審查要求同一角色只有一種設定。用 kander update --contract-decision-file 修改其中一張卡的 pin，然後重跑",
+  "review.pin_env_conflict": "{{.V0}} 指定了 {{.V1}}，但環境變數覆寫要求 {{.V2}}"
+}

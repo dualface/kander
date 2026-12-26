@@ -1,0 +1,11 @@
+{
+  "menu.agent_language_choice.en": "英文",
+  "menu.agent_language_choice.zh_cn": "簡體中文",
+  "menu.agent_language_choice.zh_tw": "繁體中文",
+  "menu.agent_language_choice.ja": "日文",
+  "menu.agent_language_choice.ko": "韓文",
+  "menu.agent_language_choice.es": "西班牙文",
+  "menu.agent_language_choice.fr": "法文",
+  "menu.agent_language_choice.de": "德文",
+  "agent_language.task_constraint": "本任務所有相關對話的硬性要求：使用 {{.V0}} 語言與使用者交流。"
+}

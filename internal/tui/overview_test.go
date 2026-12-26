@@ -800,7 +800,7 @@ func TestOverviewScrollResizeNarrowAndLocales(t *testing.T) {
 	_, _ = p.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	testassert.Eq(t, app.Overview.scroll, 0, "growing terminal taller than content must clamp scroll to 0")
 
-	for _, lang := range []string{"en", "cn", "ja"} {
+	for _, lang := range []string{"en", "cn", "tw", "ja"} {
 		config.BindConfigLanguage(&config.Config{Language: lang})
 		app.Context = tuiPageContext()
 		for _, theme := range []string{"light", "dark"} {

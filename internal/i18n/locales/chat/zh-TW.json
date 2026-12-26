@@ -1,0 +1,15 @@
+{
+  "launch.chat_requires_container_launcher": "對話方塊需要在終端機容器中啟動 agent 的啟動器, 例如 herdr 或 tmux; 啟動器 {{.V0}} 會佔用看板所在的終端機",
+  "tui.chat_title": "與 agent 對話",
+  "tui.chat_placeholder": "輸入要交給 agent 的內容",
+  "tui.chat_keys": "Enter/Ctrl+J 換行 | Ctrl+S 傳送 | Esc 關閉(保留草稿)",
+  "tui.chat_running_keys": "正在啟動 agent, 完成前忽略按鍵",
+  "tui.chat_empty": "請先輸入內容再傳送",
+  "tui.chat_loading_keys": "仍在解析 agent, 請稍後再傳送",
+  "tui.chat_unavailable": "對話不可用: {{.V0}}",
+  "tui.chat_start_failed": "啟動失敗: {{.V0}}. 內容已保留, 按 Ctrl+S 重試.",
+  "tui.chat_started": "已啟動 {{.V0}} ({{.V1}}), 位址 {{.V2}}",
+  "tui.chat_focus_failed": "無法切換到 agent: {{.V0}}",
+  "tui.chat_no_board": "對話方塊需要看板; 請在專案內執行 kander",
+  "tui.chat_help": "與 agent 對話"
+}

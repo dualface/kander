@@ -30,7 +30,7 @@ var (
 	ExecutionTierDisplayOrder = []string{"frontier", "hard", "standard", "routine"}
 	ReviewRoles               = []string{"PMQA", "Security"}
 	ReviewStageModes          = []string{"auto", "skip", ReviewStageSelf, "required"}
-	Languages                 = []string{"cn", "en", "ja"}
+	Languages                 = []string{"cn", "tw", "en", "ja"}
 	TUIThemes                 = []string{"auto", "light", "light-warm", "light-contrast", "dark", "dark-soft", "dark-contrast", "tide", "dusk", "slate-dark", "slate-light", "matcha-zen", "bamboo-multiplex"}
 )
 
@@ -62,6 +62,7 @@ var modelIDFields = map[string]struct{}{
 
 var languageLabels = map[string]string{
 	"cn": "config.languageLabels.cn",
+	"tw": "config.languageLabels.tw",
 	"en": "config.languageLabels.en",
 	"ja": "config.languageLabels.ja",
 }
@@ -286,6 +287,7 @@ func FormatSwitch(on bool) string {
 
 var agentLanguageDefaults = map[string]string{
 	"cn": "zh-CN",
+	"tw": "zh-TW",
 	"en": "en",
 	"ja": "ja",
 }

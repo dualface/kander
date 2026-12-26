@@ -1,0 +1,7 @@
+{
+  "board.check_review_compacted": "{{.V0}}：已壓縮的審查 run（結算後已刪除大檔案，報告、紀錄與雜湊保留）：{{.V1}}",
+  "board.review_compacted": "審查 run {{.V0}} 已壓縮：{{.V1}} 在 run 結算後已刪除，其雜湊仍有紀錄",
+  "board.review_run_compacted": "審查 run {{.V0}} 已壓縮：結算後其大檔案已刪除，不能再次準備、發布或重放。報告與紀錄仍可讀取；新的審查請使用新的 run ID",
+  "remote.error_review_compacted": "審查 run 已壓縮；結算後其大檔案已刪除",
+  "review.artifact_request_too_large": "審查產物 {{.V0}} 原始大小為 {{.V1}} 位元組，請求本文為 {{.V2}} 位元組，超過 {{.V3}} 位元組上限。{{if .V4}}最大內容來源：{{.V4}}。{{end}}{{if eq .V0 \"evidence.txt\"}}審查區間的提交日誌或檔案清單過大。請縮小審查區間，再使用新的 run ID 重試。{{else}}請縮短補充審查上下文或自訂審查指令，然後使用新的 run ID 重試。{{end}}"
+}

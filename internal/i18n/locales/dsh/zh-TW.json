@@ -1,0 +1,9 @@
+{
+  "dsh.not_in_path": "curl 不在 PATH 中: dsh launcher 透過 curl 驅動 kander-dsh 外掛; 請安裝 curl 或改選其他啟動方式",
+  "dsh.started": "{{.V0}} (dsh pane {{.V1}}); 在 dsh 中開啟 Kander 檢視頁面查看",
+  "dsh.host_unreachable": "$DSH_HOME/kander/mux.sock (未設定 DSH_HOME 時為 ~/.dsh/kander/mux.sock) 上沒有裝有 kander-dsh 外掛的 dsh 宿主回應: {{.V0}}; 請啟動裝有該外掛的 dsh Web 或 dsh Desktop; 未建立 pane",
+  "dsh.upgrade_kander": "kander-dsh 外掛使用 dsh launcher 協定 {{.V0}}, 而目前 kander 使用協定 {{.V1}}: 請升級 kander; 未建立 pane",
+  "dsh.upgrade_plugin": "kander-dsh 外掛使用 dsh launcher 協定 {{.V0}}, 而目前 kander 使用協定 {{.V1}}: 請升級 kander-dsh 外掛; 未建立 pane",
+  "dsh.command_failed": "kander-dsh {{.V0}} 失敗: {{.V1}}",
+  "dsh.unexpected_response": "kander-dsh {{.V0}} 回傳了無法辨識的回應: {{.V1}}"
+}

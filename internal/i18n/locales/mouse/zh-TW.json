@@ -1,0 +1,10 @@
+{
+  "tui.status_chat": "c 聊天",
+  "tui.status_options": "o 選項",
+  "tui.status_help": "? 說明",
+  "tui.help_mouse_hint": "滾輪捲動 · 點擊框外 / 任意鍵關閉",
+  "tui.mouse_yes": "是",
+  "tui.mouse_no": "否",
+  "tui.options_close_hint": "Esc 關閉",
+  "tui.options_root_hint": "Esc 關閉 · ↑↓ 選擇 · Enter 進入"
+}

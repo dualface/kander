@@ -1,0 +1,10 @@
+{
+  "launch.failure_diagnostics": "啟動失敗 {{.V0}}；診斷紀錄：{{.V1}}",
+  "launch.failure_diagnostics_warning": "無法儲存啟動診斷：{{.V0}}",
+  "gc.launch_failure_invalid": "啟動診斷的識別碼、schema 或 created_at 無效，已保留。",
+  "gc.launch_failure_removed": "journal：已刪除 {{.V0}}",
+  "gc.launch_failure_planned": "journal：將刪除 {{.V0}}",
+  "launch.failure_blocked_dialog_remedy": "Agent 停在需要人工回答的對話方塊（{{.V0}}）。{{.V1}}",
+  "launch.failure_blocked_dialog": "Agent 停在需要人工回答的對話方塊（{{.V0}}）。請先在 {{.V2}} 手動執行一次 {{.V1}} 並回答對話方塊，再重新執行同一條 kander 指令。",
+  "launch.failure_blocked_dialog_unresolved": "Agent 面板顯示需要人工回答的對話方塊（{{.V0}}）。請先在面板中回答，再按上方列出的後續步驟處理。下次啟動前，可先在 {{.V2}} 手動執行一次 {{.V1}} 並回答對話方塊。"
+}

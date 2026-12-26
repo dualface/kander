@@ -1,0 +1,3 @@
+{
+  "board.document_not_found": "卡片中沒有該文件: {{.V0}}"
+}

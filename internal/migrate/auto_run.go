@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -254,7 +255,7 @@ func RunAuto(ctx context.Context, plan AutoPlan, opts AutoRunOptions) (AutoResul
 		if scopeCfg, serr := config.LoadScope(true); serr == nil && scopeCfg.Language != "" {
 			lang = scopeCfg.Language
 		} else if rawMap := readRawScopeJSONMap(); rawMap != nil {
-			if rawLang, ok := rawMap["language"].(string); ok && (rawLang == "en" || rawLang == "cn" || rawLang == "ja") {
+			if rawLang, ok := rawMap["language"].(string); ok && slices.Contains(config.Languages, rawLang) {
 				lang = rawLang
 			}
 		}

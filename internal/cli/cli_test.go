@@ -97,7 +97,7 @@ func TestHelpListsAllCommandsAndLang(t *testing.T) {
 		"install",
 		"issue",
 		"show", "new", "move", "pick", "request",
-		"--lang {cn,en,ja}",
+		"--lang {cn,tw,en,ja}",
 	}
 	for _, item := range required {
 		if !strings.Contains(out, item) {
@@ -122,15 +122,17 @@ func TestHelpListsAllCommandsAndLang(t *testing.T) {
 func TestHelpIgnoresLang(t *testing.T) {
 	resetLang(t)
 	var outputs []string
-	for _, language := range []string{"cn", "en", "ja"} {
+	for _, language := range config.Languages {
 		code, out, err := captureRun(t, []string{"kander", "--lang", language, "--help"})
 		if code != 0 || err != "" || !strings.HasPrefix(out, "Kander: a kanban board for coding agents.\n") {
 			t.Fatalf("--lang %s: code=%d stdout=%q stderr=%q", language, code, out, err)
 		}
 		outputs = append(outputs, out)
 	}
-	if outputs[0] != outputs[1] || outputs[1] != outputs[2] {
-		t.Fatal("the top-level help differs between languages")
+	for i := 1; i < len(outputs); i++ {
+		if outputs[i] != outputs[0] {
+			t.Fatal("the top-level help differs between languages")
+		}
 	}
 }
 
@@ -161,7 +163,7 @@ func TestInvalidLang(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("code=%d", code)
 	}
-	if !strings.Contains(err, "--lang 只接受 cn、en 或 ja") && !strings.Contains(err, "--lang must be cn, en, or ja") {
+	if !strings.Contains(err, "--lang 只接受以下值：cn, tw, en, ja") && !strings.Contains(err, "--lang must be one of: cn, tw, en, ja") {
 		t.Fatalf("stderr=%q", err)
 	}
 }
@@ -224,7 +226,7 @@ func TestUninstallCommandRegistered(t *testing.T) {
 
 func TestTerminalCommandRegistered(t *testing.T) {
 	resetLang(t)
-	for _, language := range []string{"cn", "en", "ja"} {
+	for _, language := range config.Languages {
 		code, out, diagnostic := captureRun(t, []string{"kander", "--lang", language, "terminal", "--help"})
 		if code != 0 || !onlyFallbackHint(diagnostic) || !strings.Contains(out, "kander terminal list") || !strings.Contains(out, "--skip-focus") || !strings.Contains(out, "snippets/commands/terminal.md") {
 			t.Fatalf("language=%s code=%d out=%q err=%q", language, code, out, diagnostic)

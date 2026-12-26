@@ -1,0 +1,18 @@
+{
+  "envsnapshot.note_recorded": "互動環境快照，由 {{.V0}} 記錄",
+  "envsnapshot.record_failed": "無法記錄互動環境快照：{{.V0}}",
+  "envsnapshot.too_open": "{{.V0}} 含有終端機環境中的憑證，且其他使用者可讀（權限 {{.V1}}）；在終端機中執行 kander doctor 會以 0600 重寫，也可以刪除它",
+  "envsnapshot.cwd_not_home": "互動快照由 {{.V0}} 在使用者主目錄之外記錄；那裡啟用的專案環境（venv、conda、direnv）會在 worker 退回快照時作用於所有專案。在使用者主目錄中執行 kander doctor 可重新記錄",
+  "envsnapshot.diff_skipped_not_running": "環境比較已略過：worker 沒有執行",
+  "envsnapshot.diff_skipped_no_names": "環境比較已略過：worker 沒有記錄變數名（較舊的 worker）",
+  "envsnapshot.diff_consistent": "環境比較：目前終端機與 worker 的環境一致",
+  "envsnapshot.diff_heading": "環境比較：目前終端機與 worker 的環境不同（只列變數名與 PATH 項目）",
+  "envsnapshot.diff_terminal_only": "只在目前終端機中有：{{.V0}}",
+  "envsnapshot.diff_worker_only": "只在 worker 中有：{{.V0}}",
+  "envsnapshot.diff_values": "值不同：{{.V0}}",
+  "envsnapshot.diff_path_terminal_only": "只在目前終端機 PATH 中的項目：{{.V0}}",
+  "envsnapshot.diff_path_worker_only": "只在 worker PATH 中的項目：{{.V0}}",
+  "envsnapshot.diff_path_service": "worker 從掃描與服務環境追加的 PATH 項目（服務環境附加項目，不算差異）：{{.V0}}",
+  "envsnapshot.diff_values_no_digest": "未比較值：worker 沒有記錄摘要",
+  "envsnapshot.diff_values_other_key": "未比較值：用戶端主目錄的摘要金鑰不存在，或不是 worker 使用的金鑰；重啟 worker 後會用目前金鑰記錄摘要"
+}

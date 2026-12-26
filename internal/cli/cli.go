@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -109,7 +110,7 @@ func (languageValue) String() string { return "" }
 func (languageValue) Type() string   { return "lang" }
 func (languageValue) Set(raw string) error {
 	if !slices.Contains(config.Languages, raw) {
-		return command.Usage("cli.error_lang_must_be_cn_or_en")
+		return command.Usage("cli.error_lang_must_be_cn_or_en", strings.Join(config.Languages, ", "))
 	}
 	return nil
 }

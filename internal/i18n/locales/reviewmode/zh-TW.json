@@ -1,0 +1,19 @@
+{
+  "config.combined_review_object": "{{.V0}} 必須是 JSON 物件",
+  "config.combined_review_value": "{{.V0}} 必須是不含換行字元或 NUL 的字串",
+  "config.combined_review_agent_required": "{{.V0}} 設定模型或推理強度時必須指定 Agent",
+  "config.review_mode": "審查模式",
+  "config.review_mode_must_be_a_json_object": "review_mode 必須是 JSON object",
+  "review.combined_incremental_refused": "合併審查只用於首輪；請按角色分別複審（--previous-run-id <ID>-pmqa 或 <ID>-security）",
+  "review.combined_partial_recovery": "合併審查 run {{.V0}} 已存在，但 {{.V1}} 不存在。正在恢復 {{.V0}}，不會啟動審查員。下次合併審查請使用新的 --run-id。",
+  "review.combined_orphan_run": "合併審查 run {{.V0}} 已存在，但 {{.V1}} 不存在；{{.V0}} 已 finalized 時，用 kander review abandon 處理它後以新的 --run-id 重新合併審查，或用單角色審查補齊缺少的角色；否則先以 {{.V0}} 自己的 run ID 與角色執行單角色審查將其完成",
+  "review.combined_pin_conflict": "{{.V0}} 指定了 {{.V1}}，但本次合併審查使用 {{.V2}}；請分開審查",
+  "review.combined_report_markers_invalid": "合併報告的角色標記無效",
+  "review.combined_reviewer_mismatch": "合併審查要求兩個角色使用同一個審查者，但 PMQA 選擇了 {{.V0}}，Security 選擇了 {{.V1}}；請分開審查，或指定一個審查者",
+  "review.combined_role_not_required": "合併審查要求批次 {{.V1}} 中 PMQA 和 Security 都是 required，但 {{.V0}} 不是；請只執行 required 的角色",
+  "review.combined_run_id_too_long": "{{.V0}} {{.V1}} 對合併審查過長：派生的 run ID <ID>-pmqa 和 <ID>-security 必須仍是合法的審查 ID，因此基礎 ID 最多 55 個字元",
+  "tui.review_mode": "審查模式",
+  "tui.review_mode_combined": "合併",
+  "tui.review_mode_separate": "分開",
+  "tui.review_mode_tip": "合併：一次審查承擔兩個角色"
+}

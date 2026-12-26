@@ -1,0 +1,7 @@
+{
+  "board.integration_target_group_mismatch": "任務組 {{.V0}} 的成員 INTEGRATION_TARGET 值不一致（{{.V1}}）；全部成員必須使用相同的值",
+  "board.integration_target_invalid": "INTEGRATION_TARGET 的值 {{.V0}} 無效：只接受以 '/' 分段、每段以字母或數字開頭且只含字母、數字、'.'、'_'、'-' 的分支名，長度不超過 100 位元組，不能是 HEAD，不能以 refs/ 或 group/ 開頭，不含 '..'，任何一段不能以 '.lock' 或 '.' 結尾",
+  "board.integration_target_none": "（無）",
+  "launch.start_base_main_in_develop_mode": "git.branch_mode 為 main-develop 時 INTEGRATION_TARGET 不能是 main：main 只從 develop 前進。請刪除該欄位或改為其他分支後重試。",
+  "remote.start_branch_missing": "起點分支 {{.V0}} 在登記的遠端上不存在；Kander 不會退回到其他分支。請推送該分支，或修正 INTEGRATION_TARGET 或 git.branch_mode 後重試。"
+}

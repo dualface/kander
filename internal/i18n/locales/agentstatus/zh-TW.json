@@ -1,0 +1,10 @@
+{
+  "tui.agent_status_working": "工作中",
+  "tui.agent_status_blocked": "阻塞",
+  "tui.agent_status_waiting": "等待輸入",
+  "tui.agent_status_lost": "失聯",
+  "tui.agent_status_unreported": "不上報狀態",
+  "tui.agent_status_unknown": "未知",
+  "tui.agent_status_line": "Agent {{.V0}} {{.V1}} · {{.V2}} · {{.V3}}",
+  "tui.agent_status_title": "Agent 狀態（進行中與審查中卡片）"
+}

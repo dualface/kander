@@ -25,6 +25,7 @@
   "web.theme_auto": "跟随系统",
   "web.language_label": "界面语言",
   "web.lang_cn": "简体中文",
+  "web.lang_tw": "繁體中文",
   "web.lang_en": "English",
   "web.lang_ja": "日本語",
   "web.language_failed": "无法切换语言：{{.V0}}",

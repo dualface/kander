@@ -579,7 +579,7 @@ func TestFocusMissingTask(t *testing.T) {
 
 func TestOptionsDismissalHints(t *testing.T) {
 	preserveLanguageSelection(t)
-	for _, language := range []string{"en", "cn", "ja"} {
+	for _, language := range []string{"en", "cn", "tw", "ja"} {
 		for _, width := range []int{48, 120} {
 			t.Run(fmt.Sprintf("%s/%d", language, width), func(t *testing.T) {
 				useInterfaceLanguage(t, language)

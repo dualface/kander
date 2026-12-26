@@ -1,0 +1,15 @@
+{
+  "remote.local_binding_mismatch": "目前 checkout 不是專案綁定的本機儲存庫",
+  "remote.local_git_unverified": "Git 無法核驗請求的本機提交或引用",
+  "remote.local_git_ref_conflict": "本機 evidence 引用已指向另一個提交",
+  "remote.local_git_commit_unavailable": "本機儲存庫中不存在該提交或 evidence 引用",
+  "remote.local_git_full_sha": "必須提供完整提交 SHA",
+  "remote.local_start_branch_missing": "本機儲存庫中不存在起點分支 {{.V0}}",
+  "remote.local_integration_recovery_required": "整合結果仍未明確；繼續前請核對私有回執與本機儲存庫狀態",
+  "remote.local_integration_via_unavailable": "本機儲存庫中不存在 via 提交",
+  "remote.local_target_checkout_blocked": "無法在 worktree {{.V0}} 中推進整合目標。請保留改動，處理報告的阻礙後重試同一整合操作。不得自動 stash 或丟棄改動。",
+  "host.check_local": "目錄 {{.V0}} 不是專案綁定的本機儲存庫",
+  "config.repository_binding": "儲存庫綁定類型",
+  "launch.local_repository_prompt": "本專案綁定到本機儲存庫。即使設定了 origin，也應遵循 Git 規則的 local path。不需要 push；Kander 將 evidence 儲存於 refs/kander/evidence/，不得修改這些 evidence ref。",
+  "remote.local_integration_auto_merge_conflict": "目標分支與已審查提交在 {{.V0}} 個路徑上衝突；前 10 個以內的路徑：{{.V1}}。請將本機目標合併入自己的分支，解決衝突，重新驗證，並用該本機 via_commit 整合。"
+}

@@ -1,0 +1,7 @@
+{
+  "board.lock_busy": "{{.V0}} 正被其他處理程序持有; 保留到之後的清理",
+  "board.prune_failed": "警告: archive 清理未完成; 下一次 archive 或 kander init 會繼續: {{.V0}}",
+  "board.prune_kept": "archive 清理保留了 {{.V0}}",
+  "board.prune_nothing": "archive 清理: 沒有可刪除的資料",
+  "board.prune_summary": "archive 清理刪除了 {{.V0}} 個檔案 ({{.V1}}); 審查 run: {{.V2}}; 批次: {{.V3}}; 計畫: {{.V4}}; 啟動紀錄: {{.V5}}; 派發紀錄: {{.V6}}; 任務組: {{.V7}}"
+}

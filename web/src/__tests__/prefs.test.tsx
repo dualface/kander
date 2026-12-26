@@ -87,7 +87,7 @@ describe("language", () => {
     expect(trigger).toHaveTextContent("English");
     await userEvent.click(trigger);
     const listbox = screen.getByRole("listbox", { name: "Interface language" });
-    expect(within(listbox).getAllByRole("option").map((option) => option.textContent)).toEqual(["简体中文", "English", "日本語"]);
+    expect(within(listbox).getAllByRole("option").map((option) => option.textContent)).toEqual(["简体中文", "繁體中文", "English", "日本語"]);
   });
 
   it("fetches the target bundle, re-renders in that language and remembers it under kander.web.lang", async () => {
@@ -104,7 +104,17 @@ describe("language", () => {
     expect(screen.getByRole("searchbox", { name: "タスクを検索" })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "設定" }));
-    await selectMenuOption("表示言語", "简体中文");
+    await selectMenuOption("表示言語", "繁體中文");
+    expect(await screen.findByRole("heading", { name: "此瀏覽器" })).toBeInTheDocument();
+    expect(server.callsTo("GET", "/api/meta").at(-1)?.search.get("lang")).toBe("tw");
+    expect(window.localStorage.getItem("kander.web.lang")).toBe("tw");
+    expect(document.documentElement.lang).toBe("zh-TW");
+    await userEvent.click(screen.getByRole("button", { name: "看板" }));
+    expect(await screen.findByRole("group", { name: "看板" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /^待規劃/ })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "設定" }));
+    await selectMenuOption("介面語言", "简体中文");
     expect(await screen.findByRole("heading", { name: "此浏览器" })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe("zh-CN");
     await userEvent.click(screen.getByRole("button", { name: "看板" }));

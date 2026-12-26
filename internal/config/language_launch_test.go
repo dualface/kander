@@ -26,16 +26,22 @@ func TestCatalogTextFollowsLanguageChanges(t *testing.T) {
 	setupHome(t)
 	t.Cleanup(resetLanguageState)
 	t.Setenv(EnvLang, "en_US.UTF-8")
-	const key, en, cn = "cli.error_lang_must_be_cn_or_en", "--lang must be cn, en, or ja", "--lang 只接受 cn、en 或 ja"
-	testassert.Eq(t, Text(key), en, "environment")
+	langs := strings.Join(Languages, ", ")
+	const key = "cli.error_lang_must_be_cn_or_en"
+	en := "--lang must be one of: " + langs
+	cn := "--lang 只接受以下值：" + langs
+	tw := "--lang 僅接受以下值：" + langs
+	testassert.Eq(t, Text(key, langs), en, "environment")
 	BindConfigLanguage(&Config{Language: "cn"})
-	testassert.Eq(t, Text(key), cn, "config")
+	testassert.Eq(t, Text(key, langs), cn, "config cn")
+	BindConfigLanguage(&Config{Language: "tw"})
+	testassert.Eq(t, Text(key, langs), tw, "config tw")
 	ApplyLanguageArgument([]string{"--lang", "en"})
-	testassert.Eq(t, Text(key), en, "CLI")
+	testassert.Eq(t, Text(key, langs), en, "CLI")
 	ApplyLanguageArgument(nil)
-	testassert.Eq(t, Text(key), cn, "cleared CLI")
+	testassert.Eq(t, Text(key, langs), tw, "cleared CLI")
 	BindConfigLanguage(&Config{Language: "en"})
-	testassert.Eq(t, Text(key), en, "changed config")
+	testassert.Eq(t, Text(key, langs), en, "changed config")
 }
 
 func TestResolveLanguage(t *testing.T) {
@@ -48,6 +54,52 @@ func TestResolveLanguage(t *testing.T) {
 	t.Run("Japanese locale", func(t *testing.T) {
 		setupCleanLocale(t, "ja_JP.UTF-8")
 		testassert.Eq(t, ResolveLanguage(), "ja", "ja_JP locale should resolve to ja")
+	})
+	t.Run("Traditional and Simplified Chinese locales", func(t *testing.T) {
+		cases := []struct {
+			env  string
+			want string
+		}{
+			{"tw", "tw"},
+			{"TW.UTF-8", "tw"},
+			{"zh_TW.UTF-8", "tw"},
+			{"zh-TW", "tw"},
+			{"zh_TW@euro", "tw"},
+			{"zh_HK.UTF-8", "tw"},
+			{"zh-MO", "tw"},
+			{"zh_Hant", "tw"},
+			{"zh_Hant_TW.UTF-8@variant", "tw"},
+			{"zh-hant-hk", "tw"},
+			{"tw_GH.UTF-8", "en"},
+			{"zh_CN.UTF-8", "cn"},
+			{"zh-SG", "cn"},
+			{"zh", "cn"},
+			{"cn", "cn"},
+		}
+		for _, tc := range cases {
+			setupCleanLocale(t, tc.env)
+			testassert.Eq(t, ResolveLanguage(), tc.want, "KANDER_LANG=%q", tc.env)
+		}
+		for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+			setupCleanLocale(t, "")
+			t.Setenv(key, "zh_TW.UTF-8")
+			testassert.Eq(t, ResolveLanguage(), "tw", "%s=zh_TW.UTF-8", key)
+		}
+	})
+	t.Run("LanguageIsChinese", func(t *testing.T) {
+		setupCleanLocale(t, "en_US.UTF-8")
+		for _, tc := range []struct {
+			lang string
+			want bool
+		}{
+			{"cn", true},
+			{"tw", true},
+			{"en", false},
+			{"ja", false},
+		} {
+			BindConfigLanguage(&Config{Language: tc.lang})
+			testassert.Eq(t, LanguageIsChinese(), tc.want, "lang=%s", tc.lang)
+		}
 	})
 }
 
@@ -91,6 +143,8 @@ func TestAgentLanguageDefaultsFollowInterfaceLanguage(t *testing.T) {
 	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "en", "missing language should derive en")
 	payload["language"] = "cn"
 	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "zh-CN", "cn config should derive zh-CN")
+	payload["language"] = "tw"
+	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "zh-TW", "tw config should derive zh-TW")
 	payload["agent_language"] = " ja "
 	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "ja", "explicit value should be kept trimmed")
 	payload["agent_language"] = strings.Repeat("语", 64)
@@ -103,6 +157,7 @@ func TestAgentLanguageDefaultsFollowInterfaceLanguage(t *testing.T) {
 		testassert.True(t, IsError(err), "expected error for agent_language %#v, got %v", bad, err)
 	}
 	testassert.Eq(t, DefaultAgentLanguage("nope"), "en", "unknown interface language must fall back to en")
+	testassert.Eq(t, DefaultAgentLanguage("tw"), "zh-TW", "tw interface language must derive agent_language zh-TW")
 	testassert.Eq(t, DefaultAgentLanguage("ja"), "ja", "ja interface language must derive agent_language ja")
 }
 
@@ -123,10 +178,16 @@ func TestRepairDerivesAgentLanguageFromStoredLanguage(t *testing.T) {
 
 func TestLanguageConstraint(t *testing.T) {
 	for value, want := range map[string]string{
-		"zh-CN": "本任务所有相关会话的硬性约束：使用 zh-CN 语言与用户交流。",
-		"ja":    "本タスクに関連するすべての会話の必須要件：ja でユーザーとやり取りしてください。",
-		"en":    `Hard requirement for every conversation related to this task: communicate with the user in "en".`,
-		"fr":    `Hard requirement for every conversation related to this task: communicate with the user in "fr".`,
+		"zh-CN":      "本任务所有相关会话的硬性约束：使用 zh-CN 语言与用户交流。",
+		"zh-SG":      "本任务所有相关会话的硬性约束：使用 zh-SG 语言与用户交流。",
+		"zh-TW":      "本任務所有相關對話的硬性要求：使用 zh-TW 語言與使用者交流。",
+		"zh_HK":      "本任務所有相關對話的硬性要求：使用 zh_HK 語言與使用者交流。",
+		"zh-MO":      "本任務所有相關對話的硬性要求：使用 zh-MO 語言與使用者交流。",
+		"zh-Hant":    "本任務所有相關對話的硬性要求：使用 zh-Hant 語言與使用者交流。",
+		"zh_Hant_TW": "本任務所有相關對話的硬性要求：使用 zh_Hant_TW 語言與使用者交流。",
+		"ja":         "本タスクに関連するすべての会話の必須要件：ja でユーザーとやり取りしてください。",
+		"en":         `Hard requirement for every conversation related to this task: communicate with the user in "en".`,
+		"fr":         `Hard requirement for every conversation related to this task: communicate with the user in "fr".`,
 	} {
 		testassert.CheckEq(t, LanguageConstraint(value), want, "%q", value)
 	}

@@ -37,13 +37,11 @@ func TestDoctorAgentDefinitionsInventory(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(agentsDir, 0o700))
 	isolateMenuAgentDirs(t, share)
 
-	// No external files: healthy, zero lines.
 	healthy := true
 	lines := CaptureReport(func() { healthy = reportAgentDefinitions() })
 	testassert.True(t, healthy)
 	testassert.Len(t, lines, 0)
 
-	// Valid external agent + valid override of claude.
 	testkit.WriteConfig(t, filepath.Join(agentsDir, "myplugin.json"), `{"schema_version":2,"name":"myplugin","display_name":"My Plugin","path":"myplugin","args":{"start":["--model","{model}"]},"session":{"mode":"none"}}`)
 	testkit.WriteConfig(t, filepath.Join(agentsDir, "claude.json"), `{"schema_version":2,"name":"claude","display_name":"Claude Custom","path":"claude","args":{"start":["--model","{model}"]},"session":{"mode":"none"}}`)
 	config.ReloadAgentDefinitions()
@@ -57,7 +55,6 @@ func TestDoctorAgentDefinitionsInventory(t *testing.T) {
 	testassert.True(t, hasLine(LevelOK, "Claude Custom"), "missing Claude Custom: %+v", lines)
 	testassert.True(t, hasLine(LevelInfo, "agents/claude.json"), "missing embedded hint: %+v", lines)
 
-	// Broken override makes doctor unhealthy while embedded claude stays active.
 	testkit.WriteConfig(t, filepath.Join(agentsDir, "claude.json"), `{broken`)
 	config.ReloadAgentDefinitions()
 	lines = CaptureReport(func() { healthy = reportAgentDefinitions() })
@@ -72,7 +69,6 @@ func TestDoctorConfiguredAgentHelpers(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(helperDir, 0o700))
 	isolateMenuAgentDirs(t, share)
 
-	// Build a tiny helper executable inside helperDir.
 	src := filepath.Join(t.TempDir(), "main.go")
 	testkit.WriteFile(t, src, "package main\nfunc main(){}\n")
 	ext := ""
@@ -82,7 +78,6 @@ func TestDoctorConfiguredAgentHelpers(t *testing.T) {
 	out, err := exec.Command("go", "build", "-o", filepath.Join(helperDir, "discover"+ext), src).CombinedOutput()
 	testassert.NoErr(t, err, "build helper:\n%s", out)
 
-	// Missing allocate helper + present discovery helper.
 	testkit.WriteConfig(t, filepath.Join(agentsDir, "helperagent.json"), `{
   "schema_version": 2, "name": "helperagent", "path": "helperagent",
   "args": { "start": ["--model", "{model}"] },
@@ -202,7 +197,6 @@ func TestModelFieldsOmitTheModelAStartTemplateDoesNotTake(t *testing.T) {
 	testassert.NotEq(t, len(s.ExecutionModelFieldsFor("small")), 0, "claude execution fields missing")
 	s.Config.ChatAgent = "claude"
 	testassert.NotEq(t, len(s.ChatModelFieldsFor()), 0, "claude chat fields missing")
-	// An agent that takes an effort but no model keeps its effort field.
 	installGlobalAgentDefs(t, map[string]map[string]any{
 		"effort-only": {
 			"path":    "effort-only",
@@ -235,9 +229,10 @@ func TestAgentLanguageChoicesFollowInterfaceLanguageAndPreserveOutOfList(t *test
 	labels := map[string][]string{
 		"en": {"English", "Simplified Chinese", "Traditional Chinese", "Japanese", "Korean", "Spanish", "French", "German"},
 		"cn": {"英语", "简体中文", "繁体中文", "日语", "韩语", "西班牙语", "法语", "德语"},
+		"tw": {"英文", "簡體中文", "繁體中文", "日文", "韓文", "西班牙文", "法文", "德文"},
 		"ja": {"英語", "簡体字中国語", "繁体字中国語", "日本語", "韓国語", "スペイン語", "フランス語", "ドイツ語"},
 	}
-	for _, language := range []string{"en", "cn", "ja"} {
+	for _, language := range []string{"en", "cn", "tw", "ja"} {
 		config.BindConfigLanguage(&config.Config{Language: language})
 		want := make([]Choice, len(values))
 		for i, value := range values {
@@ -301,7 +296,6 @@ func TestReviewerSwitchKeepsModelsWithAgent(t *testing.T) {
 						testassert.Eq(t, effort, "legacy-effort")
 					}
 					check(s.Config)
-					// Rebuilding the form must not seed a legacy value back into the selection.
 					fields := s.ReviewModelFieldsFor("PMQA", scale)
 					testassert.Eq(t, fields[0].Value(), s.Config.Models.Review[next]["model"], "stale field")
 					if next == "cursor" {
@@ -390,7 +384,6 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 			want := []string{"", "claude-opus-5-5", "claude-sonnet-5-5", "gemini-4-carbon", "gemini-4-neon", CustomChoiceValue}
 			efforts := []string{"", "low", "medium", "high", CustomChoiceValue}
 			if position.name == "review" {
-				// An empty role value inherits the reviewer's, so review offers no CLI default.
 				want, efforts = want[1:], efforts[1:]
 			}
 			testassert.True(t, slices.Equal(choiceValues(fields[0].Choices()), want), "model choices=%q", choiceValues(fields[0].Choices()))
@@ -401,10 +394,7 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 				testassert.Eq(t, choices[0].Label, config.Text("config.cli_default"))
 			}
 			testassert.Eq(t, choices[len(choices)-1].Label, config.Text("menu.custom_value"))
-			// gemini-4-carbon lists its own efforts, without xhigh.
 			testassert.True(t, slices.Equal(choiceValues(fields[1].Choices()), efforts), "effort choices=%q", choiceValues(fields[1].Choices()))
-			// A model outside the list is offered as the current value, and the
-			// effort falls back to the agent's general list.
 			typeModel(s, position, 0, "my-model")
 			typeModel(s, position, 1, "turbo")
 			fields = position.fields(s)
@@ -415,14 +405,12 @@ func TestModelChoicesOrderForEveryPosition(t *testing.T) {
 				agentEfforts = agentEfforts[1:]
 			}
 			testassert.True(t, slices.Equal(choiceValues(fields[1].Choices()), agentEfforts), "effort choices=%q", choiceValues(fields[1].Choices()))
-			// The current effort survives a model change.
 			typeModel(s, position, 0, "gemini-4-neon")
 			testassert.Eq(t, position.fields(s)[1].Value(), "turbo", "effort")
 		})
 	}
 }
 
-// A review field belongs to a role; its lists come from the reviewer.
 func TestReviewChoicesUseTheReviewer(t *testing.T) {
 	s, _ := sessionWith(t, config.TargetScope, nil, nil)
 	s.SetReviewer("large", "PMQA", "claude")
@@ -452,8 +440,6 @@ func TestFieldsWithoutListsHaveNoChoices(t *testing.T) {
 	}
 }
 
-// An empty review role value inherits the reviewer's value, so the review
-// fields offer the CLI default only where the inherited value is empty too.
 func TestReviewChoicesOfferTheCLIDefaultOnlyWhenItRuns(t *testing.T) {
 	s, _ := sessionWith(t, config.TargetScope, nil, nil)
 	s.SetReviewer("large", "PMQA", "claude")
@@ -471,7 +457,6 @@ func TestReviewChoicesOfferTheCLIDefaultOnlyWhenItRuns(t *testing.T) {
 	testassert.Eq(t, model, "")
 }
 
-// The options save writes no agent rules file, in the default or a relocated config directory.
 func TestFinishWritesNoGlobalRulesFile(t *testing.T) {
 	home, _, _ := isolatedMenuHome(t)
 	relocated := t.TempDir()

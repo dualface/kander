@@ -83,7 +83,7 @@ func useLanguage(t *testing.T, lang string) {
 
 func TestRunWizardShowsTheNoticeInTheChosenLanguage(t *testing.T) {
 	isolateLanguage(t)
-	for _, tc := range []struct{ start, chosen string }{{"en", "cn"}, {"cn", "en"}} {
+	for _, tc := range []struct{ start, chosen string }{{"en", "cn"}, {"cn", "en"}, {"en", "tw"}, {"tw", "en"}} {
 		useLanguage(t, tc.start)
 		in := upgradeBothInput()
 		ui := &recordingWizardUI{language: tc.chosen}
@@ -160,7 +160,7 @@ func TestConfirmSummaryAlignsContinuationLines(t *testing.T) {
 		{Name: "server", Version: "2.0.0-beta.4", PID: 400923},
 		{Name: "worker", Version: "2.0.0-beta.4", PID: 398255},
 	}}
-	for _, lang := range []string{"en", "zh-CN", "ja"} {
+	for _, lang := range config.Languages {
 		config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
 		for _, listen := range []string{"127.0.0.1:7878", "[::]:7878"} {
 			summary := confirmSummary(in, WizardChoice{Language: lang, Local: true, Listen: listen})
@@ -179,5 +179,23 @@ func TestConfirmSummaryAlignsContinuationLines(t *testing.T) {
 			warned := strings.Contains(summary, config.Text("setup.wizard_listen_lan_warning"))
 			testassert.Eq(t, warned, ListensOnEveryInterface(listen), "%s %s: warning shown=%v:\n%s", lang, listen, warned, summary)
 		}
+	}
+}
+
+func TestLanguageOptionsMatchConfigLanguages(t *testing.T) {
+	isolateLanguage(t)
+	useLanguage(t, "en")
+	opts := languageOptions("tw")
+	testassert.Len(t, opts, len(config.Languages))
+	wantValues := []string{"cn", "tw", "en", "ja"}
+	wantLabels := []string{
+		"简体中文",
+		"繁體中文" + config.Text("setup.wizard_language_current"),
+		"English",
+		"日本語",
+	}
+	for i := range wantValues {
+		testassert.Eq(t, opts[i].Value, wantValues[i], "value[%d]", i)
+		testassert.Eq(t, opts[i].Label, wantLabels[i], "label[%d]", i)
 	}
 }

@@ -319,15 +319,13 @@ func offerRetry(ui WizardUI, in WizardInput, testErr error) error {
 }
 
 func languageOptions(configured string) []WizardOption {
-	options := []WizardOption{
-		{Label: config.Text("install.language_cn"), Value: "cn"},
-		{Label: config.Text("install.language_en"), Value: "en"},
-		{Label: config.Text("install.language_ja"), Value: "ja"},
-	}
-	for i := range options {
-		if options[i].Value == configured {
-			options[i].Label += config.Text("setup.wizard_language_current")
+	options := make([]WizardOption, 0, len(config.Languages))
+	for _, code := range config.Languages {
+		label := config.Text("install.language_" + code)
+		if code == configured {
+			label += config.Text("setup.wizard_language_current")
 		}
+		options = append(options, WizardOption{Label: label, Value: code})
 	}
 	return options
 }

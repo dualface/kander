@@ -1,0 +1,4 @@
+{
+  "board.report_template_reminder": "現在按 KANDER-REPORTING-RULES.md 的完成報告範本向使用者回報，替換全部 <...> 預留位置：",
+  "board.report_template_unavailable": "提示：無法產生完成報告範本：{{.V0}}"
+}

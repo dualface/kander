@@ -70,7 +70,7 @@ func TestMetaServesCatalogsForEveryLanguage(t *testing.T) {
 	if meta.ActiveProject.Name != "demo" || meta.ServerURL != "http://127.0.0.1:7979" || meta.Language != "en" || meta.CSRFToken != h.guard.csrfToken || meta.ThemeDefault != "auto" {
 		t.Fatalf("meta = %+v", meta)
 	}
-	if strings.Join(meta.SupportedLanguages, ",") != "cn,en,ja" || !meta.Capabilities["events"] || !meta.Capabilities["start"] {
+	if strings.Join(meta.SupportedLanguages, ",") != "cn,tw,en,ja" || !meta.Capabilities["events"] || !meta.Capabilities["start"] {
 		t.Fatalf("meta capabilities = %+v %v", meta.Capabilities, meta.SupportedLanguages)
 	}
 	english := meta.I18n["web.srv_listen_invalid"]
@@ -78,28 +78,37 @@ func TestMetaServesCatalogsForEveryLanguage(t *testing.T) {
 		t.Fatal("english catalog is incomplete")
 	}
 	seen := map[string]string{"en": english}
-	for _, lang := range []string{"cn", "ja", "zh-CN"} {
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"cn", "cn"},
+		{"zh-CN", "cn"},
+		{"tw", "tw"},
+		{"zh-TW", "tw"},
+		{"zh_HK.UTF-8", "tw"},
+		{"zh-Hant-TW", "tw"},
+		{"ja", "ja"},
+	} {
 		var localized MetaResponse
-		getJSON(t, h, "/api/meta?lang="+lang, &localized)
-		want := lang
-		if lang == "zh-CN" {
-			want = "cn"
+		getJSON(t, h, "/api/meta?lang="+tc.query, &localized)
+		if localized.Language != tc.want {
+			t.Errorf("lang %s resolved to %q, want %q", tc.query, localized.Language, tc.want)
 		}
-		if localized.Language != want {
-			t.Errorf("lang %s resolved to %q", lang, localized.Language)
-		}
-		seen[want] = localized.I18n["web.srv_listen_invalid"]
+		seen[tc.want] = localized.I18n["web.srv_listen_invalid"]
 		if localized.I18n["actions.start"] == meta.I18n["actions.start"] {
-			t.Errorf("actions catalog was not localized for %s", lang)
+			t.Errorf("actions catalog was not localized for %s", tc.query)
 		}
 	}
-	if seen["en"] == seen["cn"] || seen["en"] == seen["ja"] || seen["cn"] == seen["ja"] {
+	if seen["en"] == seen["cn"] || seen["en"] == seen["tw"] || seen["en"] == seen["ja"] || seen["cn"] == seen["tw"] || seen["cn"] == seen["ja"] || seen["tw"] == seen["ja"] {
 		t.Fatalf("catalogs were not switched: %v", seen)
 	}
-	var fallback MetaResponse
-	getJSON(t, h, "/api/meta?lang=xx", &fallback)
-	if fallback.Language != "en" {
-		t.Fatalf("unknown language resolved to %q", fallback.Language)
+	for _, bad := range []string{"xx", "tw_GH.UTF-8"} {
+		var fallback MetaResponse
+		getJSON(t, h, "/api/meta?lang="+bad, &fallback)
+		if fallback.Language != "en" {
+			t.Fatalf("unknown language %s resolved to %q", bad, fallback.Language)
+		}
 	}
 }
 
@@ -289,7 +298,7 @@ func TestTaskDetailLegacyGroupTalkPromptAndGroupPrerequisite(t *testing.T) {
 	doneMember := "20261219-web-done-member-task"
 	todoMember := "20261219-web-todo-member-task"
 	seedTask(h, "20261219-web-lg-task", "backlog", "- TASK_GROUP: "+group+"\n")
-	for _, lang := range []string{"en", "cn", "ja"} {
+	for _, lang := range []string{"en", "cn", "tw", "ja"} {
 		var detail TaskDetail
 		getJSON(t, h, "/api/projects/demo/tasks/20261219-web-lg-task?lang="+lang, &detail)
 		if strings.Join(detail.AvailableActions, ",") != "talk,pick,archive,trash" {

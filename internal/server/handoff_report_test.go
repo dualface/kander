@@ -8,6 +8,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -66,4 +67,26 @@ func TestHandoffReviewedLabels(t *testing.T) {
 	testassert.NoErr(t, err)
 	_, err = h.CheckResults(data, commit, true)
 	testassert.Err(t, err)
+}
+
+func TestHandoffReportLabelsTraditionalChinese(t *testing.T) {
+	start := time.Unix(1, 0)
+	for _, lang := range []string{"tw", "zh-TW", "zh_HK", "zh-Hant-TW", "繁體中文", "繁体中文"} {
+		body := board.HandoffReport{StartedAt: start, Body: "摘要", Language: lang, Delivery: "交付"}
+		labels, err := reportLabels(body)
+		testassert.NoErr(t, err, "lang=%s", lang)
+		for _, key := range []string{"report", "target", "delivery", "cleanup", "dismiss", "complete", "removed", "total"} {
+			want := i18n.Text("tw", "handoff."+key)
+			testassert.Eq(t, labels(key), want, "lang=%s key=%s", lang, key)
+			testassert.NotEq(t, want, "handoff."+key, "missing translation for handoff.%s", key)
+		}
+		out := api.HandoffFinish{
+			State: "complete", Worktree: "removed", Branch: "removed", Evidence: "removed",
+			UpdatedAt:  start.Add(time.Minute),
+			Dismissals: []api.HandoffDismissal{{TaskID: "head", Result: "dismissed"}},
+		}
+		testassert.NoErr(t, renderFinish(body, "tail", &out), "lang=%s", lang)
+		testassert.Contains(t, out.Report, i18n.Text("tw", "handoff.cleanup")+" · "+i18n.Text("tw", "handoff.complete"))
+		testassert.Contains(t, out.Summary, i18n.Text("tw", "handoff.dismiss")+" 1/1")
+	}
 }

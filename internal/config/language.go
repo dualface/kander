@@ -151,15 +151,42 @@ func effectiveLocale() string {
 	return ""
 }
 
-func localeLanguage() string {
-	locale := strings.ToLower(effectiveLocale())
-	if strings.HasPrefix(locale, "cn") || strings.HasPrefix(locale, "zh") {
+func normalizeLocaleTag(raw string) string {
+	tag := strings.ToLower(strings.TrimSpace(raw))
+	tag, _, _ = strings.Cut(tag, ".")
+	tag, _, _ = strings.Cut(tag, "@")
+	return strings.ReplaceAll(tag, "_", "-")
+}
+
+func matchesLocaleTagPrefix(tag, prefix string) bool {
+	return tag == prefix || strings.HasPrefix(tag, prefix+"-")
+}
+
+func isTraditionalChineseTag(tag string) bool {
+	return matchesLocaleTagPrefix(tag, "zh-tw") ||
+		matchesLocaleTagPrefix(tag, "zh-hk") ||
+		matchesLocaleTagPrefix(tag, "zh-mo") ||
+		matchesLocaleTagPrefix(tag, "zh-hant")
+}
+
+func NormalizeLocaleLanguage(raw, fallback string) string {
+	tag := normalizeLocaleTag(raw)
+	switch {
+	case tag == "tw" || isTraditionalChineseTag(tag):
+		return "tw"
+	case matchesLocaleTagPrefix(tag, "cn") || matchesLocaleTagPrefix(tag, "zh"):
 		return "cn"
-	}
-	if strings.HasPrefix(locale, "ja") {
+	case matchesLocaleTagPrefix(tag, "ja"):
 		return "ja"
+	case matchesLocaleTagPrefix(tag, "en"):
+		return "en"
+	default:
+		return fallback
 	}
-	return "en"
+}
+
+func localeLanguage() string {
+	return NormalizeLocaleLanguage(effectiveLocale(), "en")
 }
 
 func ResolveScopeLanguage() string {
@@ -195,7 +222,8 @@ func bindLanguage(language string) {
 }
 
 func LanguageIsChinese() bool {
-	return ResolveLanguage() == "cn"
+	lang := ResolveLanguage()
+	return lang == "cn" || lang == "tw"
 }
 
 func Text(id string, args ...any) string {
@@ -207,12 +235,14 @@ func LanguageConstraint(value string) string {
 	if err != nil {
 		return ""
 	}
+	normalized := strings.ToLower(strings.ReplaceAll(language, "_", "-"))
 	locale := "en"
-	primary, _, _ := strings.Cut(strings.ToLower(strings.ReplaceAll(language, "_", "-")), "-")
-	switch primary {
-	case "zh":
+	switch {
+	case isTraditionalChineseTag(normalized):
+		locale = "tw"
+	case matchesLocaleTagPrefix(normalized, "zh"):
 		locale = "cn"
-	case "ja":
+	case matchesLocaleTagPrefix(normalized, "ja"):
 		locale = "ja"
 	}
 	return i18n.Text(locale, "agent_language.task_constraint", language)

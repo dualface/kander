@@ -17,19 +17,28 @@ const helpWidth = 80
 
 const (
 	helpTagline = "Kander: a kanban board for coding agents."
-	rootUsage   = "Usage:\n  kander [--lang {cn,en,ja}] [--json] <command> [args...]\n  kander                      Open the terminal board"
 	rootHint    = `Run "kander <command> --help" for details, or "kander help --json [<command>]" for JSON.`
 )
+
+func langFlagSpec() string {
+	return "--lang {" + strings.Join(config.Languages, ",") + "}"
+}
+
+func rootUsage() string {
+	return "Usage:\n  kander [" + langFlagSpec() + "] [--json] <command> [args...]\n  kander                      Open the terminal board"
+}
 
 type flagHelp struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
 }
 
-var globalFlags = []flagHelp{
-	{"--lang {cn,en,ja}", "Interface language for command output (help is always English)"},
-	{"--json", "Print structured JSON output"},
-	{"-h, --help", "Show help for the command"},
+func globalFlags() []flagHelp {
+	return []flagHelp{
+		{langFlagSpec(), "Interface language for command output (help is always English)"},
+		{"--json", "Print structured JSON output"},
+		{"-h, --help", "Show help for the command"},
+	}
 }
 
 type subcommandHelp struct {
@@ -88,7 +97,7 @@ func buildCommandHelp(c *cobra.Command) (commandHelp, error) {
 		Arguments:     nonNil(contract.Arguments),
 		Examples:      nonNil(contract.Examples),
 		Subcommands:   subcommands(c.Name(), contract.Usage),
-		GlobalFlags:   globalFlags,
+		GlobalFlags:   globalFlags(),
 		Contract:      root + "/" + contract.File,
 		ReadSentence:  config.CommandReadSentence(root),
 	}
@@ -145,7 +154,7 @@ func notifyContract(file string) {
 
 func buildIndex(root *cobra.Command) indexHelp {
 	shown, _ := config.ContractRoot()
-	index := indexHelp{SchemaVersion: helpSchemaVersion, Commands: []indexEntry{}, GlobalFlags: globalFlags}
+	index := indexHelp{SchemaVersion: helpSchemaVersion, Commands: []indexEntry{}, GlobalFlags: globalFlags()}
 	for _, name := range rules.CommandOrder() {
 		var c *cobra.Command
 		for _, child := range root.Commands() {
@@ -197,7 +206,7 @@ func printHelp(c *cobra.Command) {
 
 func usageText(c *cobra.Command) string {
 	if !c.HasParent() {
-		return rootUsage + "\n" + rootHint
+		return rootUsage() + "\n" + rootHint
 	}
 	help, err := buildCommandHelp(topLevel(c))
 	if err != nil {
@@ -284,7 +293,7 @@ func flagLines(flags []flagHelp) []string {
 
 func indexText(index indexHelp) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n%s\n\nCommands:\n", helpTagline, rootUsage)
+	fmt.Fprintf(&b, "%s\n\n%s\n\nCommands:\n", helpTagline, rootUsage())
 	labels := make([]string, len(index.Commands))
 	width := 0
 	for i, entry := range index.Commands {

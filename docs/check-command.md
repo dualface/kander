@@ -91,4 +91,4 @@ Every `path`, `base_path`, and `paths` element is `{"utf8": <string-or-null>, "b
 
 ## Human output
 
-Without `--json`, en / zh-CN / ja catalogs print a short report. Untrusted paths and diagnostics are escaped onto one terminal line: newlines, ANSI ESC, C1 controls, and other non-printing runes cannot inject extra rows or sequences. `--json` is honored even when it appears after another argument error, so recognized usage failures still emit the error object.
+Without `--json`, en / zh-CN / zh-TW / ja catalogs print a short report. Untrusted paths and diagnostics are escaped onto one terminal line: newlines, ANSI ESC, C1 controls, and other non-printing runes cannot inject extra rows or sequences. `--json` is honored even when it appears after another argument error, so recognized usage failures still emit the error object.

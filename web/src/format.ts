@@ -5,7 +5,7 @@ export function format(template: string, args: readonly (string | number)[]): st
   });
 }
 
-const LOCALES: Record<string, string> = { cn: "zh-CN", en: "en", ja: "ja" };
+const LOCALES: Record<string, string> = { cn: "zh-CN", tw: "zh-TW", en: "en", ja: "ja" };
 
 export function localeOf(language: string): string {
   return LOCALES[language] ?? "en";

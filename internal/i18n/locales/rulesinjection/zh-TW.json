@@ -1,0 +1,4 @@
+{
+  "install.leader_skill_modified": "leader 技能已在本機修改",
+  "menu.rules_reference_inactive": "{{.V0}} 的 Kander 規則引用未生效：引用只出現在 HTML 註解、程式碼區塊或否定說明中：{{.V1}}"
+}

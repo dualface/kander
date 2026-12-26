@@ -1,0 +1,6 @@
+{
+  "next.invalid_target_ref": "卡片 {{.V1}} 的整合目標 {{.V0}} 無效",
+  "next.git_probe_failed": "卡片 {{.V0}} 的唯讀 Git 檢查失敗：{{.V1}}",
+  "next.invalid_review_response": "無法解析卡片 {{.V0}} 的審查回應：{{.V1}}",
+  "next.residual_unsupported": "伺服器不支援讀取遺留紀錄"
+}

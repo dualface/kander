@@ -1,0 +1,22 @@
+{
+  "project.invalid_name": "專案名稱 {{.V0}} 無效：須以 ASCII 字母開頭，後接最多 127 個 ASCII 字母、數字、_ 或 -",
+  "project.invalid_server": "--server 的值 {{.V0}} 無效：須為 http 或 https URL",
+  "project.data_empty": "--data 需要一個資料目錄",
+  "project.cancelled": "已取消，未作任何變更。",
+  "project.show_name": "專案：{{.V0}}",
+  "project.show_id": "專案 ID：{{.V0}}",
+  "project.show_policy_unsupported": "伺服器不儲存專案策略。",
+  "project.rename_unsupported": "伺服器 {{.V0}} 不支援專案改名，請升級伺服器。",
+  "project.rename_needs_yes": "kander project rename 不在終端機中執行或使用 --json 時需要 --yes；未作任何變更。",
+  "project.rename_preview": "將在 {{.V3}} 上改名：{{.V0}} -> {{.V1}}（專案 ID {{.V2}}）。專案 ID、看板與資料目錄保持不變。",
+  "project.rename_confirm": "是否為所有用戶端變更專案名稱？[y/N] ",
+  "project.renamed": "已改名：{{.V0}} -> {{.V1}}（{{.V2}}）。",
+  "project.rename_unchanged": "專案名稱已經是 {{.V1}}（{{.V2}}），伺服器未作變更。",
+  "project.rename_local_synced": "本機專案綁定與本機登記已使用新名稱。",
+  "project.rename_followup": "其他 checkout 與主機仍使用舊名稱：請在其中分別執行 kander init --project {{.V0}}。match.projects 中寫有 {{.V1}} 的事件 hook 也需要改用新名稱。",
+  "project.rename_directory_skipped": "無法讀取已登記的 checkout {{.V0}}（{{.V1}}）；恢復可用後，請在其中執行 kander init --project {{.V2}}。",
+  "project.rename_local_preview": "伺服器上的專案名稱已經是 {{.V0}}（{{.V1}}）。以下本機檔案仍需改用新名稱：\n{{.V2}}",
+  "project.rename_local_confirm": "是否更新這些本機檔案？[y/N] ",
+  "project.rename_local_failure": "{{.V0}}：{{.V1}}\n  請在 {{.V3}} 中執行 kander init --project {{.V2}} 進行同步",
+  "project.rename_local_failed": "伺服器已將專案改名為 {{.V0}}，但部分本機檔案沒有更新：\n{{.V1}}"
+}

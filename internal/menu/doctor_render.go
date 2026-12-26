@@ -9,14 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// The doctor report is shown while the checks run (doctorPrinter): a header, the sections in
-// fixed order, each line as its check produces it, then the file changes once every install
-// step finished, then the result in the style of brew doctor. Sections list one item per line,
-// fields separated by spaces and never padded into columns. Check lines state their conclusion
-// in their section; what needs action follows in the result as one paragraph per problem or
-// tip, and the last line is the conclusion.
-
-// Doctor sections in report order; the file changes, from the install steps, follow them.
 const (
 	sectionFiles       = "files"
 	sectionServices    = "services"
@@ -27,27 +19,19 @@ const (
 
 var doctorSections = []string{sectionServices, sectionHost, sectionEnvironment, sectionAgents}
 
-// reportWidth is the width of the separator lines.
 const reportWidth = 72
 
-// doctorView is everything the report shows.
 type doctorView struct {
-	Source SetupSource
-	// HostName and Language describe this host in the header.
+	Source             SetupSource
 	HostName, Language string
-	// ConfigPath is where a direct doctor run took the server from.
-	ConfigPath string
-	// ExpandKept lists every unchanged file instead of one line per directory.
-	ExpandKept bool
+	ConfigPath         string
+	ExpandKept         bool
 }
 
-// reportStyle selects the status prefixes: symbols for a color terminal and the TUI, bracketed
-// ASCII without color.
 type reportStyle struct {
 	Symbols bool
 }
 
-// terminalStyle is the style of stderr: symbols only with color.
 func terminalStyle() reportStyle {
 	return reportStyle{Symbols: useColor()}
 }
@@ -66,7 +50,6 @@ func (s reportStyle) prefix(level string) string {
 		}
 		return ""
 	}
-	// Padded to one width, so the text after the prefixes lines up.
 	switch level {
 	case LevelOK:
 		return "[OK] "
@@ -80,9 +63,6 @@ func (s reportStyle) prefix(level string) string {
 	return ""
 }
 
-// renderResult is the result in the style of brew doctor: a note once before the first
-// paragraph, one paragraph per problem or tip that starts with its level label, with commands
-// indented on their own lines, and the conclusion as the last line.
 func renderResult(files []FileRecord, items []ReportLine) []ReportLine {
 	var out []ReportLine
 	problems, tips := 0, 0
@@ -128,7 +108,6 @@ func renderResult(files []FileRecord, items []ReportLine) []ReportLine {
 	return out
 }
 
-// resultLabel starts a result paragraph: the error, warning, or tip label of level.
 func resultLabel(level string) string {
 	switch level {
 	case LevelError:
@@ -139,7 +118,6 @@ func resultLabel(level string) string {
 	return config.Text("setup.result_label_warning")
 }
 
-// initAction is the kander init suggestion of the result.
 func initAction(projects []string) ReportLine {
 	lines := []string{config.Text("setup.init_action")}
 	if len(projects) == 0 {
@@ -152,15 +130,12 @@ func initAction(projects []string) ReportLine {
 	return ReportLine{Level: LevelAction, Text: strings.Join(lines, "\n")}
 }
 
-// commandMark starts a row of a suggestion that is a command to run.
 const commandMark = "\t"
 
 func commandRow(command string) string {
 	return commandMark + command
 }
 
-// renderFiles lists the file records by group; unchanged files fold into one line per
-// directory unless expand is set.
 func renderFiles(files []FileRecord, expand bool) []string {
 	var out []string
 	for _, group := range []string{fileGroupRules, fileGroupLegacy, fileGroupConfig, fileGroupServices, fileGroupState} {
@@ -213,14 +188,11 @@ func fileLine(f FileRecord, base string) string {
 	return "    " + opWord(f.Op) + path + noteText(f.Note)
 }
 
-// opWord is the operation of a file record, padded to the longest operation word so the paths of
-// one list start together whatever the interface language.
 func opWord(op FileOp) string {
 	const width = len("create") + 2
 	return string(op) + strings.Repeat(" ", width-len(op))
 }
 
-// noteText is a note in parentheses after an item, "" without a note.
 func noteText(note string) string {
 	if note == "" {
 		return ""
@@ -228,7 +200,6 @@ func noteText(note string) string {
 	return config.Text("setup.note_paren", note)
 }
 
-// tildePath writes the home directory of path as ~.
 func tildePath(path string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || path == "" {
@@ -243,7 +214,6 @@ func tildePath(path string) string {
 	return path
 }
 
-// sectionTitle is the heading of a doctor section.
 func sectionTitle(section string) string {
 	switch section {
 	case sectionServices:
@@ -256,7 +226,6 @@ func sectionTitle(section string) string {
 	return config.Text("setup.section_environment")
 }
 
-// fileGroupTitle is the heading of a group of file records.
 func fileGroupTitle(group string) string {
 	switch group {
 	case fileGroupRules:
@@ -271,13 +240,9 @@ func fileGroupTitle(group string) string {
 	return config.Text("setup.files_state")
 }
 
-// languageName is the display name of an interface language.
 func languageName(lang string) string {
-	switch lang {
-	case "cn":
-		return config.Text("install.language_cn")
-	case "ja":
-		return config.Text("install.language_ja")
+	if slices.Contains(config.Languages, lang) {
+		return config.Text("install.language_" + lang)
 	}
 	return config.Text("install.language_en")
 }

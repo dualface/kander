@@ -1,0 +1,11 @@
+{
+  "dialog.loading": "讀取中…",
+  "dialog.keys": "y：確認；n / Esc：取消",
+  "dialog.loading_keys": "正在讀取… y：等待；n / Esc：取消",
+  "dialog.running_keys": "正在執行…",
+  "dialog.result_keys": "滾輪：捲動；任意鍵：關閉",
+  "dialog.title_starting": "正在啟動…",
+  "dialog.title_done": "已完成",
+  "dialog.title_failed": "失敗",
+  "dialog.settings": "Agent：{{.V0}} | 啟動器：{{.V1}}"
+}

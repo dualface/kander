@@ -1,0 +1,21 @@
+{
+  "remote.rebind_no_origin": "目前 checkout 沒有 origin。請傳入 --remote <URL>，或執行 kander project rebind --local 綁定目前 checkout 的本機儲存庫。",
+  "remote.rebind_project_missing": "專案 {{.V0}} 尚未登記。請先執行 kander init。",
+  "remote.rebind_needs_yes": "kander project rebind 不在終端機中執行或使用 --json 時需要 --yes；未作任何變更。",
+  "remote.rebind_preview": "目前綁定：{{.V0}}\n目標綁定：{{.V1}}",
+  "remote.rebind_confirm": "是否變更受信任的儲存庫？[y/N] ",
+  "remote.rebind_local": "本機（用戶端 {{.V0}}，儲存庫 {{.V1}}）",
+  "remote.rebind_unbound": "未綁定",
+  "remote.rebind_ref_unavailable": "無法讀取儲存庫分支。",
+  "remote.rebind_unchecked": "無法比較目前與目標儲存庫的 {{.V0}} 分支（本機綁定屬於其他 checkout 或用戶端、分支缺失、儲存庫無法存取或本機缺少提交物件）。請自行檢查並同步；指令不會 fetch。",
+  "remote.rebind_missing_target": "目標儲存庫的 {{.V0}} 分支缺少目前儲存庫的提交。請在改綁前同步（目標為 origin 時請先推送）。確認後仍會改綁。",
+  "remote.rebind_missing_current": "目前儲存庫的 {{.V0}} 分支缺少目標儲存庫的提交。請在改綁前同步。確認後仍會改綁。",
+  "remote.rebind_project_unbound": "專案尚未綁定儲存庫。請先執行 kander init。",
+  "remote.rebind_invalid_remote": "--remote 需要一個不含憑證、查詢參數或片段的 Git 遠端 URL；綁定本機儲存庫請使用 --local。",
+  "remote.rebind_done": "專案 {{.V0}}（{{.V1}}）已綁定到新儲存庫。",
+  "remote.rebind_unchanged": "專案 {{.V0}}（{{.V1}}）已經綁定到該儲存庫，未作變更。",
+  "remote.rebind_registration_skipped": "未在本機登記 {{.V0}}，因為它的 origin 不是專案綁定的儲存庫。",
+  "remote.rebind_registration_preview": "專案 {{.V0}} 在本機登記的目錄：{{.V1}}\n新目錄：{{.V2}}",
+  "remote.rebind_registration_confirm": "是否登記新目錄？[y/N] ",
+  "remote.rebind_registration_failed": "伺服器已將專案 {{.V0}} 綁定到 {{.V1}}，但本機登記沒有更新：{{.V2}}\n請重新執行同一指令完成登記。"
+}

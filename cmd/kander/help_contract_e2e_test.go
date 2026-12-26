@@ -131,10 +131,11 @@ func TestRequestHelpListsTheNoteKindButNotWrapUp(t *testing.T) {
 func TestHelpIgnoresLangSetting(t *testing.T) {
 	for _, args := range [][]string{{"move", "--help"}, {"help", "move"}, {"--help"}, {"help"}, {"help", "--json", "move"}, {"help", "--json"}} {
 		cn := runCLI(t, append([]string{"--lang", "cn"}, args...)...)
+		tw := runCLI(t, append([]string{"--lang", "tw"}, args...)...)
 		en := runCLI(t, append([]string{"--lang", "en"}, args...)...)
 		ja := runCLI(t, append([]string{"--lang", "ja"}, args...)...)
-		if cn.code != 0 || cn.stdout != en.stdout || en.stdout != ja.stdout || cn.stderr != en.stderr {
-			t.Fatalf("%v differs between languages\ncn: %q\nen: %q", args, cn.stdout, en.stdout)
+		if cn.code != 0 || cn.stdout != tw.stdout || tw.stdout != en.stdout || en.stdout != ja.stdout || cn.stderr != en.stderr {
+			t.Fatalf("%v differs between languages\ncn: %q\ntw: %q\nen: %q", args, cn.stdout, tw.stdout, en.stdout)
 		}
 	}
 }
@@ -161,7 +162,7 @@ func TestTopLevelHelp(t *testing.T) {
 				t.Errorf("%v: the summary of %s is missing", args, name)
 			}
 		}
-		for _, want := range []string{"--lang {cn,en,ja}", "--json", `kander help --json [<command>]`} {
+		for _, want := range []string{"--lang {cn,tw,en,ja}", "--json", `kander help --json [<command>]`} {
 			if !strings.Contains(result.stdout, want) {
 				t.Errorf("%v: missing %q", args, want)
 			}

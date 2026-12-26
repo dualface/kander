@@ -12,6 +12,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n"
 )
 
@@ -121,7 +122,7 @@ func readCardRunLedger(ctx context.Context, project ProjectService, taskID strin
 
 func RefusedPredecessor(ctx context.Context, project ProjectService, refused board.ReviewDisposition, cause error) (last board.ReviewDisposition, found bool, err error) {
 	previous := cmp.Or(refused.PreviousRecordID, `""`)
-	for _, language := range []string{"en", "cn", "ja"} {
+	for _, language := range config.Languages {
 		before, after, _ := strings.Cut(i18n.Text(language, "board.refusal_disposition_ref", refused.RunID, refused.FindingID, refused.TaskID, previous, "\x00"), "\x00")
 		_, rest, named := strings.Cut(cause.Error(), before)
 		id, _, ended := strings.Cut(rest, after)

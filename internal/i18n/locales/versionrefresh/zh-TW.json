@@ -1,0 +1,8 @@
+{
+  "versionrefresh.done": "kander {{.V0}}：版本重新整理完成，用時 {{.V1}}（規則、doctor 全域修復、本機掃描、遺留清理）。",
+  "versionrefresh.failed": "kander {{.V0}}：版本重新整理未完成，用時 {{.V1}}；下一條 kander 指令會重試：{{.V2}}",
+  "versionrefresh.pending": "待處理，請執行 kander doctor：{{.V0}}",
+  "versionrefresh.not_global_entry": "kander {{.V0}}：{{.V1}} 不是全域入口，本機記錄的版本是 {{.V2}}；沒有執行版本重新整理。",
+  "versionrefresh.none_recorded": "無",
+  "versionrefresh.scan_needs_doctor": "host.json 還沒有記錄 PATH，略過了本機掃描"
+}

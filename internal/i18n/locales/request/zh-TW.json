@@ -1,0 +1,19 @@
+{
+  "board.request_description_invalid": "需求描述無效：{{.V0}}。",
+  "board.request_description_utf8": "文字不是有效的 UTF-8",
+  "board.request_description_size": "規範化後的文字超過 {{.V0}} 位元組",
+  "board.request_description_control": "文字含有不允許的控制字元",
+  "board.request_description_blank": "文字僅含空白字元",
+  "board.update_hint_request": "下一步：原樣保留 kander show 輸出的 REQUEST 行。建卡後不能修改需求紀錄。",
+  "remote.request_description_file_read": "無法開啟或讀取需求描述檔案。",
+  "remote.request_description_file_invalid": "需求描述檔案必須包含非空白的 UTF-8 文字，且不能超過 {{.V0}} 位元組。",
+  "board.confirmation_required": "需求卡只能透過 kander confirm 進入 todo。",
+  "board.confirm_requires_request_card": "只能確認需求卡。",
+  "board.confirm_requires_backlog": "只能確認 backlog 中的需求卡。",
+  "board.request_questions_open": "仍有待提交人回答的問題。請先處理，再確認需求卡。",
+  "board.confirmer_required": "必須提供確認人。",
+  "board.update_hint_confirmations_section": "下一步：原樣保留 kander show 輸出的 CONFIRMATIONS 段。只有 kander confirm 可以追加紀錄。",
+  "remote.confirm_git_name_required": "請先設定 Git 的 user.name，再執行 kander confirm。",
+  "remote.confirm_revision_required": "期望修訂號必須大於零。",
+  "remote.confirm_record_missing": "伺服器回應不含有效的確認紀錄。"
+}

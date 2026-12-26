@@ -1,0 +1,13 @@
+{
+  "tui.issues_hint_done": "↑↓ 選擇 · Enter 詳情 · g 任務卡 · s 核對結果 · ? 說明 · Esc 關閉",
+  "tui.issues_result_help": "核對已完成處理結果",
+  "tui.issues_result_title": "核對 Issue #{{.V0}} 處理結果",
+  "tui.issues_result_body": "啟動 {{.V0}} 的結果核對（anchor 卡片 {{.V1}} 及其工作集）？Agent 可能追加缺少的處理結果評論。關閉 Issue 必須另行明確確認。所有卡片保持不變。",
+  "tui.issues_result_stale": "選中的 Issue、綁定或卡片狀態已變化，請重新選擇。",
+  "tui.issues_work_progress": "{{.V0}}/{{.V1}} 張卡完成",
+  "tui.issues_result_pending": "待回覆",
+  "tui.issues_work_incomplete": "工作集未完成: {{.V0}}/{{.V1}} 張卡完成. 全部卡完成後才能回覆結果.",
+  "issue.result_handoff_ready": "Issue {{.V0}} 可以回覆結果: 工作集的 {{.V2}} 張卡都已完成 (anchor {{.V1}}, 排除 {{.V3}} 張, issue.result_on_done={{.V4}}).",
+  "issue.result_handoff_next": "下一步: {{.V0}}",
+  "issue.result_handoff_unavailable": "無法提供 issue 結果交接提示: {{.V0}}"
+}

@@ -1,0 +1,14 @@
+{
+  "config.agent_executor_code_mode": "executor_code_mode 必須是 true 或 false。",
+  "config.executor_code_mode": "Claude 執行 Agent 的 Code Mode",
+  "config.executor_code_mode_claude_only": "executor_code_mode 只對內建 claude Agent 有效",
+  "config.ignored_misplaced_field": "已忽略 {{.V0}}: {{.V1}}; 該 Agent 仍可用, 值仍保留在檔案中",
+  "menu.overlay_executor_code_mode_ignored": "專案設定 {{.V1}} 設定了 agents.{{.V0}}.executor_code_mode，該值不生效。Code Mode 是本機設定，請寫在作用域 config.json 中。",
+  "probe.agent_version_failed": "{{.V0}} --version 執行失敗: {{.V1}}",
+  "probe.agent_version_empty": "{{.V0}} --version 沒有輸出版本",
+  "launch.code_mode_version_unknown": "本機開啟了 Code Mode，但無法確認 {{.V0}} 的 Claude Code 版本（{{.V1}}）。Code Mode 需要 v2.1.323 或更高版本，本次執行以 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 啟動。",
+  "launch.code_mode_version_old": "本機開啟了 Code Mode，但 {{.V0}} 是 Claude Code {{.V1}}，低於 Code Mode 需要的 v2.1.323，本次執行以 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 啟動。",
+  "launch.pane_ready_blocked_remedy": "該 CLI 停在需要人工回答的對話方塊（{{.V0}}）。{{.V1}} Pane 輸出：\n{{.V2}}",
+  "tui.executor_code_mode": "Claude 執行 Agent 的 Code Mode",
+  "tui.executor_code_mode_tip": "僅本機啟動的 Claude 執行 Agent"
+}

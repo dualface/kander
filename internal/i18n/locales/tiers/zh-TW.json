@@ -1,0 +1,16 @@
+{
+  "tiers.frontier": "frontier",
+  "tiers.hard": "hard",
+  "tiers.standard": "standard",
+  "tiers.routine": "routine",
+  "tiers.agent_frontier": "Frontier 檔 Agent",
+  "tiers.agent_hard": "Hard 檔 Agent",
+  "tiers.agent_standard": "Standard 檔 Agent",
+  "tiers.agent_routine": "Routine 檔 Agent",
+  "tiers.model_frontier": "frontier 檔",
+  "tiers.model_hard": "hard 檔",
+  "tiers.model_standard": "standard 檔",
+  "tiers.model_routine": "routine 檔",
+  "tiers.unknown_execution_tier": "未知執行檔位: {{.V0}}",
+  "tiers.tui_start_tier": "檔位：{{.V0}}"
+}
