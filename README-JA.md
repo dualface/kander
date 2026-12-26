@@ -29,7 +29,7 @@
 
 ### 主な機能
 
-- **独立レビューゲートと統合レビューモード**：実装とレビューを物理分離。個別（`PMQA` / `Security`）に加え初回統合レビュー（`review_mode: combined`）に対応し、PMQA が仕様不整合やステートマシン欠陥、誤ったテスト通過（false-green）を阻止。
+- **独立レビューゲート・統合レビュー・自己レビュー**：実装とレビューを物理分離。個別（`PMQA` / `Security`）、初回統合レビュー（`combined`）、実行 Agent による自己レビュー（`self`）に対応し、PMQA が仕様不整合やステートマシン欠陥、誤ったテスト通過（false-green）を阻止。
 - **4 段階難易度ルーティングとコンフリクト検知**：3 軸評価（`DIFFICULTY` / `RISK` / `SCALE`）に基づく 4 段階の実行ルーティングと Git ブランチ重複の静的解析で安全な並行実行を実現。
 - **端末・ワークスペース分離とローカル Web UI**：Git Worktree と `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` による並行分離に加え、ターミナルカンバン（`kander`）とローカルブラウザ UI（`kander web`）の両方を提供。
 - **拡張可能なプラグイン・イベント基盤**：宣言的 Schema v2 Agent プラグインとラッパースクリプト（`kander agent`）、永続 Protocol 19 SQLite イベントログ（`kander event`）、サーバー/ワーカー両対応の Webhook・Exec CLI フック（`kander hook`）、CLI の `--json` / `-` `stdin` / `--schema` および HTTP `/api/v1` JSON API を完備。
@@ -39,11 +39,11 @@
 
 実行には Git と、組み込み Agent（`Codex`、`Claude`、`Grok`、`Cursor`、`Pi`、`Devin`、`OpenCode`、`Kimi`、`Droid`、`Antigravity (agy)`）またはカスタム Schema v2 Agent プラグインのうち少なくとも 1 つが必要です。
 
-**macOS** — Homebrew でインストールします（v2 プレリリースは `kander-beta`）：
+**macOS** — Homebrew でインストールします（プレリリースは `kander-beta`）：
 
 ```sh
 brew install dualface/tap/kander
-# v2 プレリリースを使う場合:
+# プレリリースを使う場合:
 # brew install dualface/tap/kander-beta
 
 kander
@@ -58,9 +58,9 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 ./kander
 ```
 
-**Windows** — WinGet（`winget install Dualface.Kander` または `Dualface.Kander.Beta`）でインストールするか、[Releases](https://github.com/dualface/kander/releases) から `kander-windows-amd64.zip` をダウンロードし、展開して `kander.exe` を実行してください。
+**Windows** — WinGet（`winget install Dualface.Kander`、プレリリースは `Dualface.Kander.Beta`）でインストールするか、[Releases](https://github.com/dualface/kander/releases) から `kander-windows-amd64.zip` または `kander-windows-arm64.zip` をダウンロードし、展開して `kander.exe` を実行してください。
 
-初回起動時にまだインストールされていなければ対話ウィザードが始まります。インストールが完了すればすぐに使えます。Kander 1.x からアップグレードした場合、初回起動時に自動でアップグレードウィザードが開き、設定移行・旧 `kanban/` プロジェクトの取り込みとバインド・v2 の使い方を確認できます（いつでも `kander migrate` で再実行可能）。詳細は [Kander 1.x から 2.0 へのアップグレードガイド](docs/upgrade-v1-to-v2-ja.md) を参照してください。
+初回起動時にまだインストールされていなければ対話ウィザードが始まります。インストールが完了すればすぐに使えます。Kander 1.x からアップグレードした場合、未取り込みの `kanban/` を検出するとワンキー取り込みダイアログまたはアップグレードウィザードが開き、設定移行・プロジェクト取り込みとバインドを行えます（いつでも `kander migrate` で再実行可能）。詳細は [Kander 2.0 の新機能](docs/whats-new-2.0-ja.md) と [Kander 1.x から 2.0 へのアップグレードガイド](docs/upgrade-v1-to-v2-ja.md) を参照してください。
 
 4 ステップで始められます:
 
@@ -81,27 +81,31 @@ kander
 
 | キー              | 説明                                                     |
 | ----------------- | -------------------------------------------------------- |
-| `Enter`           | タスク詳細の表示（Vim スタイルの移動に対応）             |
-| `m`               | タスク操作メニュー（開始、移動、アーカイブ）             |
-| `g`               | GitHub Issues オーバーレイ（閲覧・ワンクリック取り込み） |
-| `c`               | 独立した Chat セッション起動（タスク化前の簡易相談）     |
-| `y`               | 選択中カードのタスク ID をコピー                         |
-| `/`               | タスクカードのフィルタ・検索                             |
-| `r`               | カンバンデータの最新化                                   |
+| `Enter`           | タスク詳細の表示（Vim スタイルの移動に対応）                   |
+| `m`               | タスク操作メニュー（開始、移動、アーカイブ）                   |
+| `p`               | プロジェクト横断の進行中タスク一覧（`Enter` で切り替え）       |
+| `g`               | GitHub Issues オーバーレイ（閲覧・ワンクリック取り込み）       |
+| `c`               | 独立した Chat セッション起動（タスク化前の簡易相談）           |
+| `o`               | 設定・ワークフロー画面を開く                                   |
+| `y`               | 選択中カードのタスク ID をコピー                               |
+| `/`               | タスクカードのフィルタ・検索                                   |
+| `r`               | カンバンデータの最新化                                         |
+| `w` / `u` / `?`   | 2.0 の新機能（`w`）、アップグレード手順（`u`）、ヘルプ（`?`）  |
 
 さらに詳しく: [Kander v2 入門](docs/getting-started-ja.md) | [タスクを効率的に進める方法](docs/how-to-advance-tasks-efficiently-ja.md) ([PDF スライド](docs/how-to-advance-tasks-efficiently-ja.pdf)) を参照してください。
 
 ## 2. 主なコマンド
 
 - `kander`：対話型ターミナルカンバンを開く。
-- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：ローカル Web UI（ボード、GitHub Issues、設定、ワークフロー、Doctor、Agents、Hooks 管理）を起動。既定ではループバックのみで待ち受け、`--listen` で信頼できる LAN・Tailscale・VPN ネットワークに公開し、`--allow-host` で許可するホスト名を追加できます。通信は平文の HTTP のため、公開サーバーでは使用しないでください。
+- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：ローカル Web UI（ボード、プロジェクト横断 `Projects` / `In flight` ビュー、GitHub Issues、設定、ワークフロー、Doctor、Agents、Hooks 管理）を起動。既定ではループバックのみで待ち受け、`--listen` で信頼できる LAN・Tailscale・VPN ネットワークに公開し、`--allow-host` で許可するホスト名を追加できます。通信は平文の HTTP のため、公開サーバーでは使用しないでください。
 - `kander doctor`：環境依存、Agent・Hook 定義、ランチャー、サービス、ルール設定の診断と修復。
 - `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：Kander 1.x → 2.0 の対話型アップグレードウィザードを実行・再実行（設定移行サマリー、旧 `kanban/` プロジェクトの一括スキャン取り込みとバインド、v2 利用ガイドの表示。`--guide` は利用ガイドを直接出力し `--json` にも対応）。
+- `kander project <list|show|rename|rebind|policy>`：サーバー上のプロジェクト一覧・詳細確認（オフライン `list --data <DIR>` を含む）、名称変更、リポジトリ再バインド、プロジェクトポリシー管理。
 - `kander agent <list|show|check|migrate>`：組み込みおよびグローバルの Schema v2 Agent 定義の一覧表示、正規 JSON の出力（`show [--builtin] <name>`）、検証と任意の検出プローブ（`check [--probe-discovery] <name>`）、旧 `config.json` 設定の移行（`migrate`）。
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：`kander server` / `kander worker` のイベント駆動 Webhook・Exec CLI フックを管理し、配信履歴の確認、テスト実行（`test --event-file -` / `--schema` 対応）、過去イベントの再送を行う。
 - `kander event <list|tail>`：Protocol 19 の過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）を、プロジェクト登録やサービス自動起動なしで読み取り専用実行。
-- `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`：分散 SQLite ボードサーバー（`project.sqlite` / `events.sqlite`）の運用、v1 取り込み、読み取り専用エクスポート、オフライン保守。
-- **自動化とスクリプト連携**：単体 `kander`、`web`、`worker` を除く全コマンドがグローバル `--json` 出力に対応。32 箇所の単一ファイル入力すべてで `-` による有界 `stdin` をサポートし、25 個の JSON 入力コマンドすべてがプロジェクト未バインドで使える `--schema` 自己記述を提供。
+- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`：分散 SQLite ボードサーバー（`project.sqlite` / `events.sqlite`）の運用、v1 取り込み、読み取り専用エクスポート、廃止封存の確認、オフライン保守。
+- **自動化とスクリプト連携**：単体 `kander`、`web`、`worker`、`service run`、および `--guide` なしの対話型 `kander migrate` を除く全コマンドがグローバル `--json` 出力に対応。22 箇所の単一ファイル入力すべてで `-` による有界 `stdin` をサポートし、16 個の JSON 入力コマンドすべてがプロジェクト未バインドで使える `--schema` 自己記述を提供。
 
 ## 3. GitHub 連携
 
@@ -125,6 +129,7 @@ kander
 
 ## 5. 応用ドキュメント
 
+- [Kander 2.0 の新機能](docs/whats-new-2.0-ja.md)
 - [Kander v2 入門](docs/getting-started-ja.md)
 - [Kander 1.x から 2.0 へのアップグレードガイド](docs/upgrade-v1-to-v2-ja.md)
 - [開発者 1 人と 6 つのエージェント](docs/one-developer-six-agents-ja.md)

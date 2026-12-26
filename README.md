@@ -29,7 +29,7 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 
 ### Key Features
 
-- **Independent Review Gates & Combined Mode**: Physical isolation between execution and review with separate (`PMQA` / `Security`) or first-round combined (`review_mode: combined`) review. PMQA catches semantic and state-machine bugs, blocking false-green tests.
+- **Independent Review Gates, Combined & Self-Review Modes**: Physical isolation between execution and review with separate (`PMQA` / `Security`), first-round combined (`combined`), or executing-agent self-review (`self`) modes. PMQA catches semantic and state-machine bugs, blocking false-green tests.
 - **Four-Tier Routing & Conflict-Aware Scheduling**: 3-axis card assessment (`DIFFICULTY`, `RISK`, `SCALE`) routes execution across four difficulty tiers, while static Git overlap analysis enforces safe parallel execution.
 - **Terminal, Workspace & Browser UI**: Isolated parallel agent execution via Git Worktrees and `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` containers, paired with both the terminal kanban (`kander`) and the local browser UI (`kander web`).
 - **Extensible Plugin & Event Architecture**: Declarative Schema v2 Agent plugins with wrapper scripts (`kander agent`), persistent Protocol 19 SQLite event logs (`kander event`), dual-host Webhook and Exec CLI event hooks (`kander hook`), and full CLI `--json`, `-` `stdin`, `--schema`, and HTTP `/api/v1` JSON interfaces.
@@ -39,11 +39,11 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 
 Running requires Git, plus at least one built-in agent (`Codex`, `Claude`, `Grok`, `Cursor`, `Pi`, `Devin`, `OpenCode`, `Kimi`, `Droid`, or `Antigravity (agy)`) or a custom Schema v2 agent plugin.
 
-**macOS** — install with Homebrew (`kander-beta` for v2 prereleases):
+**macOS** — install with Homebrew (`kander-beta` for prereleases):
 
 ```sh
 brew install dualface/tap/kander
-# Or for v2 prereleases:
+# Or for prereleases:
 # brew install dualface/tap/kander-beta
 
 kander
@@ -58,9 +58,9 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 ./kander
 ```
 
-**Windows** — install with WinGet (`winget install Dualface.Kander` or `Dualface.Kander.Beta`) or download `kander-windows-amd64.zip` from [Releases](https://github.com/dualface/kander/releases), unzip it, and run `kander.exe`.
+**Windows** — install with WinGet (`winget install Dualface.Kander`, or `Dualface.Kander.Beta` for prereleases) or download `kander-windows-amd64.zip` / `kander-windows-arm64.zip` from [Releases](https://github.com/dualface/kander/releases), unzip it, and run `kander.exe`.
 
-On first launch, if not yet installed, an interactive wizard starts. Once installation finishes, it is ready to use. Upgrading from Kander 1.x? The first launch automatically walks you through migrating configuration, importing existing `kanban/` boards, and reviewing v2 changes (re-run anytime with `kander migrate`); see [Upgrading Kander from 1.x to 2.0](docs/upgrade-v1-to-v2.md).
+On first launch, if not yet installed, an interactive wizard starts. Once installation finishes, it is ready to use. Upgrading from Kander 1.x? Bare `kander` detects unimported 1.x `kanban/` boards for one-key import or walks you through migrating configuration and projects (re-run anytime with `kander migrate`); see [What's New in Kander 2.0](docs/whats-new-2.0.md) and [Upgrading Kander from 1.x to 2.0](docs/upgrade-v1-to-v2.md).
 
 Four steps to get going:
 
@@ -83,25 +83,29 @@ kander
 | ----------------- | ----------------------------------------------------------------------- |
 | `Enter`           | View task details with Vim-style navigation                             |
 | `m`               | Task action menu (start, move, archive)                                 |
+| `p`               | Open cross-project overview of in-flight tasks (`Enter` to switch)      |
 | `g`               | Open GitHub Issues overlay (browse and one-click import)                |
 | `c`               | Open standalone Chat session (quick discussion without creating a card) |
+| `o`               | Open Options and workflow settings                                      |
 | `y`               | Copy selected task ID to clipboard                                      |
 | `/`               | Filter and search task cards                                            |
 | `r`               | Refresh board data                                                      |
+| `w` / `u` / `?`   | Open What's new (`w`), upgrade instructions (`u`), or full help (`?`)   |
 
 Further reading: [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-efficiently-en.md) ([PDF slides](docs/how-to-advance-tasks-efficiently-en.pdf)).
 
 ## 2. Key Commands
 
 - `kander`: Open the interactive terminal kanban board.
-- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`: Start the local Web UI (board, GitHub issues, options, workflow flow, doctor, agents, and hooks). It listens on loopback by default; use `--listen` to serve a trusted LAN, Tailscale, or VPN network, and `--allow-host` to accept additional host names. The connection is plain HTTP, so never expose it on a public server.
+- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`: Start the local Web UI (board, cross-project `Projects` / `In flight` views, GitHub issues, settings, workflow chart, doctor, agents, and hooks). It listens on loopback by default; use `--listen` to serve a trusted LAN, Tailscale, or VPN network, and `--allow-host` to accept additional host names. The connection is plain HTTP, so never expose it on a public server.
 - `kander doctor`: Check and repair environment dependencies, agent and hook definitions, launchers, services, and rules configuration.
 - `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`: Run or re-run the interactive Kander 1.x to 2.0 upgrade wizard (configuration migration summary, batch v1 `kanban/` project import and binding, and localized v2 usage guide; `--guide` prints the usage guide directly and supports `--json`).
+- `kander project <list|show|rename|rebind|policy>`: List or inspect server projects (including offline `list --data <DIR>`), rename or rebind repositories, and manage server-backed Project Policy settings.
 - `kander agent <list|show|check|migrate>`: Inspect built-in and global Schema v2 agent plugins, export canonical JSON (`show [--builtin] <name>`), validate definitions and probe discovery (`check [--probe-discovery] <name>`), or migrate legacy `config.json` agent entries (`migrate`).
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`: Manage event-driven Webhook and Exec CLI hooks across `kander server` and `kander worker`, inspect deliveries, dry-run/fire tests (`test --event-file -` / `--schema`), and replay historical events.
 - `kander event <list|tail>`: Query Protocol 19 historical events (`list`) or stream live events as text or NDJSON (`tail`) without triggering project registration or service startup.
-- `kander server <start|stop|restart|status|import|export|maintain|projects|gc>`: Operate the distributed SQLite board server (`project.sqlite` and `events.sqlite`), import v1 boards, export read-only snapshots, and run offline maintenance.
-- **Automation & Scripting**: Every command (except bare `kander`, `web`, and `worker`) supports global `--json` output; all 32 single-file CLI inputs accept `-` for bounded `stdin`; and all 25 JSON-input commands support board-free `--schema` self-discovery.
+- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`: Operate the distributed SQLite board server (`project.sqlite` and `events.sqlite`), import v1 boards, export read-only snapshots, inspect retirement sealing, and run offline maintenance.
+- **Automation & Scripting**: Every command (except bare `kander`, `web`, `worker`, `service run`, and interactive `kander migrate` without `--guide`) supports global `--json` output; all 22 single-file CLI inputs accept `-` for bounded `stdin`; and all 16 JSON-input commands support board-free `--schema` self-discovery.
 
 ## 3. GitHub Integration
 
@@ -125,6 +129,7 @@ On the terminal board, press `g` to open the GitHub issue list in an overlay.
 
 ## 5. Advanced Documentation
 
+- [What's New in Kander 2.0](docs/whats-new-2.0.md)
 - [Upgrading Kander from 1.x to 2.0](docs/upgrade-v1-to-v2.md)
 - [Multi-Model Routing](docs/multi-model-routing.md)
 - [Local Web UI (`kander web`)](docs/web-ui.md)
