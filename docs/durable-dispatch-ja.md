@@ -1,5 +1,5 @@
-# Historical dispatch records
+# 過去のディスパッチ記録
 
-Protocol 17 keeps completed records as read-only evidence. The [offline retirement procedure](group-retirement.md) describes how to inspect a stopped installation and resolve blockers before upgrading.
+タスクグループとディスパッチ機能はプロトコル 17 で廃止され（現在のビルドはプロトコル 19 を使用）、完了済みの記録は読み取り専用の証跡として保持されます。現在のサーバーは起動時に未封印のレジストリを自動で封印し、旧タスクグループや `dispatches/` 記録を含む v1 ボードのインポートを通常カードを妨げずに受け入れます。未完了の旧グループカードは、`spec.md` の `kander update` で通常カードへ変換するか、`archived` / `trash` へ移動できます。詳細および確認・証明を伴う切り替えが必要な場合の任意オフライン廃止手順については、[タスクグループとオーケストレーションの廃止](group-retirement.md)を参照してください。
 
-For current work, follow [single-card review and fixes](review-disposition.md), [task delivery](distributed-integration.md) and [linear checkout handoffs](handoff-contract.md). Notes and recovery use the task’s own execution identity. See [launch and delivery](launch-and-delivery.md#resume).
+現在の作業フローでは、[単一カードのレビューと修正](review-disposition-ja.md)、[タスクの納品](distributed-integration.md)、および[線形チェックアウト引き継ぎ](handoff-contract.md)に従ってください。ノートと復旧にはタスク自身の実行アイデンティティを使用します。詳細は[起動と納品](launch-and-delivery.md#resume)を参照してください。

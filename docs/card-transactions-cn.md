@@ -55,7 +55,7 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 | `tasks_fts` | 与 `tasks` 同步的 FTS5 trigram 虚表，用于高效子串标题搜索。 |
 | `task_documents` | `spec.md`、`plan.md`、`report.md`、审核副本与二进制附件（`BLOB`）。 |
 | `group_documents` | 内部控制记录、审核证据与只读历史记录。 |
-| `claims`, `start_orders` | 任务认领租约与已授权启动订单。 |
+| `claims`、`group_claims`、`start_orders` | 任务认领租约、保留的历史任务组租约（只读，供 `kander server retirement` 检查）与已授权启动订单。 |
 | `receipts`、`roster_parts`、`import_records` | 幂等回执、存活性名册分片与 v1 导入记录。 |
 | `project_policy`、`project_policy_audit`、`binding_audit`、`rename_audit` | 项目策略、策略审计日志、仓库重绑与项目改名审计日志。 |
 | `event_outbox`、`pending_control_events` | 回放至 `<data>/events.sqlite` 的事务事件发件箱与控制事件交接行。 |
@@ -93,6 +93,20 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 
 ---
 
-## Review artifacts
+## 5. 审查产物
 
-**审查二进制产物**：`Tx.PutTaskDocument` / `Tx.PutGroupDocument` 直接以 `BLOB` 无损保存二进制附件，无需 base64 日志编码。
+**审查二进制产物**：`Tx.PutDocument` / `Tx.PutGroupDocument` 直接以 `BLOB` 无损保存二进制附件，无需 base64 日志编码。
+
+## 6. 旧卡上的首次账本写入
+
+旧卡是指由旧版二进制启动的卡片：它包含 schema 1 的启动尝试记录，但没有持久化的转换记录。每次读取时都会动态合成其当前记录；首次写入会将该记录转为持久化记录。以下规则保证卡片此后继续正常工作：
+
+- **写入入口**：首次写入可能来自 `RecordExecutionWindowEntry`、`RecordExecutionSessionEntry`、`BeginTakeoverEntry`、内部 `stageWindowRestore` 或重新认领（reclaim）（`RecordExecutionProcess` 仅作为测试兼容辅助函数存在）。
+- **启动尝试原始记录不可变**：该次尝试的 `pending.json` 与 `result.json` 永不修改。
+- **记录保留完成事实**：运行中尝试的合成记录会复制 `FinishedRevision`，因为读取器会拒绝修订号低于其完成修订号的运行中记录。
+- **记录与卡片一致**：`OWNER`、`SESSION` 与 `WINDOW` 取自卡片本身。
+- **旧接管获得独立记录**：`OWNER` 属于启动尝试原始记录所固定的身份之一，因此若卡片的 `OWNER` 与启动尝试不同，读取时会将其视为带有派生 ID 的记录。首次写入会保存该记录、该启动尝试的 `handed-off` 原始记录，以及一条从启动尝试指向该记录的 `handoff` 链接；调用方自身的链接紧随其后。仅变更 `SESSION` 或 `WINDOW` 无需新建记录。
+- **合成前缀保持固定**：持久化链接按前缀之后顺序编号，因此前缀绝不依赖当前卡片状态，其长度由启动尝试决定。一旦存在持久化链接，认领（claim）或重新认领（reclaim）新增的链接会从首条持久化链接读取卡片事实；因此旧接管链接必须持久化而非动态合成。
+- **旧重新认领带有标记链接**：1.0.0 中对未经释放的 `review/` 卡片执行 `kander move <id> working --owner <agent>` 时，只写入 `OWNER`、`STARTED_AT` 与一条认领记录行，没有 handoff，且保留原有 `SESSION` 与 `WINDOW`。此类卡片的前缀以一条指向卡片当前周期的合成 `reclaim` 链接结尾，并带有 `Unrecorded` 标记，当前记录为该周期的 `reclaim` 记录。卡片没有自己的新会话，可由 `kander resume --agent` 替换；`OWNER` 可以保持不变。
+- **旧重新认领的判定条件**：启动尝试必须留下活跃记录或 handoff，前缀末尾的周期必须与当前不同，且卡片至少包含 2 条认领记录行。若周期变化但没有第二条认领行，则不纳入链中。存在持久化链接时，前缀末尾的周期取自首条持久化链接的 `FromCycle`，且首条链接指向派生记录，从而确保首次写入前后前缀一致。`Unrecorded` 标记永不持久化：它没有 JSON 表示形式，持久化链接也不能携带该标记。
+- **不放宽任何校验**：读取器仍会将每条持久化记录与其原始记录逐项比对，因此丢失 `FinishedRevision` 或篡改 `OWNER` 的持久化记录仍会被判定为损坏。

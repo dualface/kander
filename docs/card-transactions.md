@@ -55,7 +55,7 @@ Every project runs on one SQLite WAL database (`project.sqlite`, opened via `mod
 | `tasks_fts` | FTS5 trigram virtual table synchronized with `tasks` for fast substring title search. |
 | `task_documents` | `spec.md`, `plan.md`, `report.md`, review copies, and binary attachments (`BLOB`). |
 | `group_documents` | Internal control records, review evidence and read-only historical records |
-| `claims`, `start_orders` | Task claims and authorized starts |
+| `claims`, `group_claims`, `start_orders` | Task claims, retained historical group leases (read-only, inspected by `kander server retirement`), and authorized starts. |
 | `receipts`, `roster_parts`, `import_records` | Idempotency receipts, liveness roster parts, and v1 import records. |
 | `project_policy`, `project_policy_audit`, `binding_audit`, `rename_audit` | Project policy, audit trail, and the audit trails of repository rebinding and project renames. |
 | `event_outbox`, `pending_control_events` | Transactional event outbox replayed into `<data>/events.sqlite` and control-event handoff rows. |
@@ -96,13 +96,13 @@ Multi-table updates (updating `spec.md`, changing `tasks.state`, writing review 
 
 ## 5. Review artifacts
 
-**Review Artifacts**: `Tx.PutTaskDocument` / `Tx.PutGroupDocument` store binary attachments losslessly as `BLOB` values without base64 journal encoding.
+**Review Artifacts**: `Tx.PutDocument` / `Tx.PutGroupDocument` store binary attachments losslessly as `BLOB` values without base64 journal encoding.
 
 ## 6. First Ledger Write on a Legacy Card
 
 A legacy card is a card an old binary started: it has a schema 1 start attempt and no stored transition. Its current record is synthesized on every read. The first write turns that record into a stored record. These rules keep the card working afterwards:
 
-- **Writers.** The first write can come from `RecordExecutionWindow`, `RecordExecutionSession`, `RecordExecutionProcess`, `stageWindowRestore`, `BeginTakeover` or a reclaim.
+- **Writers.** The first write can come from `RecordExecutionWindowEntry`, `RecordExecutionSessionEntry`, `BeginTakeoverEntry`, internal `stageWindowRestore`, or a reclaim (`RecordExecutionProcess` exists only as a test-compatibility helper).
 - **Attempt originals are immutable.** `pending.json` and `result.json` of the attempt never change.
 - **The record keeps the completion fact.** A synthesized record of a running attempt copies `FinishedRevision`, because the reader refuses a running record below its revision.
 - **The record equals the card.** `OWNER`, `SESSION` and `WINDOW` come from the card.

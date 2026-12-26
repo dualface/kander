@@ -20,7 +20,7 @@ Kander 2.0 將看板資料從儲存庫內的 `kanban/` 目錄移至常駐背景�
 
 ### 多機執行
 
-一台 `kander server` 可接入多台機器上的 `kander worker`。使用 `kander host list` 查看線上主機，啟動任務時透過 `kander start --host <主機名稱>` 指定執行主機。參見 [Distributed server](distributed-server.md)。
+一台 `kander server` 可接入多台機器上的 `kander worker`。使用 `kander host list` 查看線上主機，啟動任務時透過 `kander start --host <主機名稱> <task-id>` 指定執行主機。參見 [Distributed server](distributed-server.md)。
 
 ### 模型路由與審查模式
 

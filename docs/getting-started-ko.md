@@ -115,7 +115,7 @@ kander install
 마법사의 안내에 따라 기본 설정을 마칩니다.
 
 - 화면 언어를 선택합니다.
-- 내장 규칙을 `---/.agents/kander/`에 풉니다. 각 에이전트의 전역 설정 파일은 그대로 사용할 수 있습니다.
+- 내장 규칙을 `~/.agents/kander/`에 풉니다. 각 에이전트의 전역 설정 파일은 그대로 사용할 수 있습니다.
 - 서비스 모드를 선택합니다. 혼자 로컬에서 쓴다면 이 컴퓨터에 서비스를 설치하는 옵션을 선택합니다. 기본 수신 주소는 `127.0.0.1:7878`이며 로컬 server와 worker가 서비스로 등록됩니다.
 
 설치 후 진단을 실행해 Kander가 에이전트와 터미널 실행기를 감지했는지 확인합니다.
@@ -145,8 +145,8 @@ kander init --project todo-demo
 
 1. `kander server`에 `todo-demo`를 등록하고 현재 저장소의 `origin` URL을 연결합니다. v2는 보드를 서버의 프로젝트별 `project.sqlite` 데이터베이스에서 통합 관리하므로 로컬 프로젝트에 `kanban/` 디렉터리를 만들지 않습니다.
 2. 프로젝트 루트의 `.kander-config.json`에 연결에 필요한 설정만 기록합니다.
-3. `AGENTS.md`에 `---/.agents/kander/KANDER-AGENTS.md` 참조를 추가합니다. 기존 `CLAUDE.md`가 있으면 해당 형식에 맞게 처리합니다.
-4. `kander project policy init`으로 프로젝트 정책을 설정하도록 안내합니다. 브랜치 모델, 카드 규모별 리뷰 단계 사용 여부, 에이전트 대화 언어를 정합니다. 연습용으로는 `main-only`, 실제 프로젝트에서는 흔히 `main-develop`을 씁니다. 여기서는 `main-only`를 선택해 작업 브랜치를 `main`에 직접 병합합니다.
+3. `AGENTS.md`에 `~/.agents/kander/KANDER-AGENTS.md` 참조를 추가합니다. 기존 `CLAUDE.md`가 있으면 해당 형식에 맞게 처리합니다.
+4. 이 호스트에 현재 적용된 4가지 프로젝트 정책 값(`git.branch_mode`, `review_stages`, `agent_language`, `issue.result_on_done`, 기본 `git.branch_mode`는 `main-develop`)을 미리 보여 주고 `y`로 확인하면 리비전 1로 업로드합니다(나중에 `kander project policy init`으로 초기화할 수도 있습니다). 연습용 프로젝트에서 작업 브랜치를 `main`에 직접 병합하려면 초기화 후 `kander project policy set git.branch_mode main-only`(또는 보드에서 `o` → Branch and issues)를 실행해 `main-only`로 전환합니다.
 
 **꼭 커밋하세요.** `kander init`은 Git에 직접 쓰지 않습니다. 생성된 규칙 참조는 직접 커밋해야 합니다. `kander init`이 출력하는 변경 파일 목록에 `CLAUDE.md`가 있다면 `git add`에 포함하세요.
 
@@ -172,20 +172,22 @@ git push
 
 ![작업 실행 모델과 대화 모델 설정](images/getting-started/02-execution-models.png)
 
-작업은 변경 파일 수가 아니라 난이도(`DIFFICULTY`), 위험(`RISK`), 범위(`SCALE`) 세 축으로 평가합니다. 실행 단계에서는 `DIFFICULTY` 4단계(`routine` / `standard` / `hard` / `frontier`)별로 에이전트와 모델을 라우팅하고, 리뷰 단계에서는 파생된 `SIZE`(Large / Small)로 리뷰 절차를 제어합니다. 아래 항목 중 하나라도 해당하거나 판단이 어려우면 Large로 분류합니다.
+> 참고: 이 스크린샷은 이전 베타(대형/소형 2단계) 화면입니다. 현재 v2의 `Execution and models` 화면에서는 `DIFFICULTY` 4단계(`frontier` / `hard` / `standard` / `routine`), 대화 에이전트, 실행기를 설정합니다.
 
-- 여러 모듈이나 단계에 걸칩니다.
-- 모듈 간 또는 프로세스 간 프로토콜이나 인터페이스를 추가하거나 변경합니다.
-- 동시성, 재시도 또는 상태 머신을 다룹니다.
-- 인증이나 자격 증명 등 보안 경계를 다룹니다.
-- 카드를 만들 때 아직 결정하지 않은 설계 사항이 있습니다.
+작업은 변경 파일 수가 아니라 난이도(`DIFFICULTY`), 위험(`RISK`), 범위(`SCALE`) 세 축으로 평가합니다. 실행 단계에서는 `DIFFICULTY` 4단계(`routine` / `standard` / `hard` / `frontier`)별로 에이전트와 모델을 라우팅하고, 리뷰 단계에서는 파생된 `SIZE`(Large / Small)로 리뷰 절차를 제어합니다. `SIZE`는 `DIFFICULTY`와 `SCALE`에서만 파생됩니다. `DIFFICULTY`가 `hard` / `frontier`이거나 `SCALE`이 `L`일 때 `large`, 그 외에는 `small`이 되며 `RISK`는 `SIZE`에 영향을 주지 않습니다. 판단이 모호할 때 상위 등급을 고르는 규칙도 **`RISK`에만 적용**되며, `DIFFICULTY`와 `SCALE`은 조건만으로 판정합니다. 각 축의 대표적인 예는 다음과 같습니다.
 
-리뷰는 기본적으로 두 단계로 진행합니다(설정에서 `review_mode`를 `combined`로 지정하면 단일 통합 리뷰로 실행할 수도 있습니다).
+- `DIFFICULTY`(`hard` / `frontier`): 동시성, 재시도, 상태 머신 또는 모듈 간 불변 조건을 다루는 작업(`hard`), 카드 작성 시점에 설계가 미확정이거나 조사·실험이 필요한 작업(`frontier`).
+- `SCALE`(`M` / `L`): 여러 모듈에 걸친 순차 의존 작업이나 데이터 마이그레이션(`M`), 단계별 진행 또는 릴리스·롤백 계획이 필요한 작업(`L`).
+- `RISK`(`high` / `critical`): 모듈 간·프로세스 간 프로토콜이나 인터페이스 변경, 영속 상태 및 호환성(`high`), 인증·자격 증명 등 보안 경계나 되돌릴 수 없는 데이터 변경(`critical`).
+
+리뷰는 기본적으로 역할별로 두 단계로 진행합니다(`Review and models` 화면이나 설정에서 규모별로 `review_mode.large` / `review_mode.small`을 `combined`로 지정하면 단일 통합 리뷰로 묶을 수 있으며, 각 단계의 `review_stages`는 `auto`, `required`, `skip` 외에 실행 에이전트가 직접 검토하는 `self`도 지원합니다).
 
 - PMQA는 결과물이 작업 목표에 부합하는지 확인하고 오류와 누락을 지적합니다.
 - Security는 구현상의 보안 문제와 외부 공격 위험을 검토합니다.
 
 ![리뷰 역할과 모델 설정](images/getting-started/03-review-models.png)
+
+> 참고: 이 스크린샷은 이전 베타 화면입니다. 현재 v2의 `Review and models` 화면에는 규모별 `review_mode`(`separate` / `combined`)가 추가되었으며, `review_stages`(`auto` / `required` / `skip` / `self`)는 별도의 `Review stages` 화면(서버 Project Policy로 공유)에서 설정합니다.
 
 예시로 요구사항 논의와 작업 생성에는 최상위 모델(예: `opus-5.5-high`), 실행에는 난이도 단계에 맞춰 고성능 모델과 빠른 모델(예: `gpt-6.2-sol-high`)을 조합하고, 리뷰에서는 구현과 다른 벤더 모델로 교차 검토(예: PMQA는 `opus-5.5-medium`, Security는 보안 분석에 강하고 작업을 과도하게 막지 않는 모델)하는 구성을 권장합니다. 실제 모델 이름은 현재 사용 가능한 모델에 맞춰 지정하세요.
 
@@ -224,6 +226,8 @@ Kander의 작업 흐름에서는 **가장 뛰어난 모델을 계획 단계에 �
 표준 라이브러리만 쓸지, SQLite가 안정화된 후 일반 텍스트 구현을 정리할지 등 기술적인 선택 사항은 모델이 먼저 제시합니다. 간단히 답해 결정하면 됩니다.
 
 ![기술 세부 사항과 구현 방식 확인](images/getting-started/06-plan-confirm-details.png)
+
+> 참고: 이전 베타 스크린샷에는 종료된 작업 그룹(`G1`/`G2`) 언급이 남아 있지만, 현재 v2에서는 작업 그룹이 종료되었으며 `PREREQUISITES`와 `HANDOFF_TO`로 여러 카드를 직접 스케줄링합니다.
 
 이렇게 나눌 수 있는 이유는 카드 2에서 세 계층의 파일 경계를 미리 정했기 때문입니다.
 
@@ -297,15 +301,15 @@ todo-demo/
 모델과 계획을 확정하면 Kander 규칙을 읽은 에이전트가 코드를 변경하기 전에 표준 실행 옵션을 제시합니다.
 
 1. 계획을 승인하고 보드에 카드를 만든 뒤 현재 세션에서 직접 맡아 실행합니다.
-2. Create cards and authorize Kander to launch their executors.
+2. 계획을 승인해 카드를 생성하고 의존 순서에 따라 실행 에이전트를 시작하도록 Kander에 승인합니다.
 3. 계획을 승인하고 카드만 만들어 지시할 때까지 백로그에 둡니다.
 4. 계획을 승인하고 보드를 건너뛰어 현재 세션에서 직접 변경합니다.
 
-With option 2, preview the dependencies and authorize the selected cards together. The host schedules them as their prerequisites become available.
+2번을 선택하면 의존 관계를 미리 확인한 뒤 선택한 카드를 한꺼번에 승인할 수 있습니다. 선행 조건이 충족되면 호스트가 순서대로 자동 스케줄링합니다.
 
-> 1---3번을 선택하면 카드가 생성되어 보드에 표시됩니다. 이 실습에서는 4번을 선택하지 마세요.
+> 1~3번을 선택하면 카드가 생성되어 보드에 표시됩니다. 이 실습에서는 4번을 선택하지 마세요.
 
-실행 방식을 선택하면 에이전트가 카드를 생성하고 자체 리뷰와 독립 리뷰를 진행합니다.
+실행 방식을 선택하면 에이전트가 카드를 생성하고 모든 카드에 자체 리뷰를 진행하며, 필요한 조건(`DIFFICULTY: frontier`, `SCALE: L`, `RISK: critical` 또는 요청 카드)에 해당하면 독립 카드 리뷰도 함께 진행합니다.
 
 아무리 뛰어난 모델도 첫 계획에서 빠뜨리는 부분이 있습니다. 경험상 한 차례 리뷰만으로도 확실히 개선됩니다. 모든 문제를 한 번에 찾기는 어렵지만 계획 자체를 반복해서 리뷰할수록 추가 효과는 줄어듭니다. 실행 중에 드러난 문제는 이후에도 고칠 기회가 있습니다.
 
@@ -313,9 +317,11 @@ With option 2, preview the dependencies and authorize the selected cards togethe
 
 ![카드 생성이 끝나고 카드 1이 진행 중인 상태](images/getting-started/08-board-running.png)
 
+> 참고: 이전 베타 스크린샷에는 종료된 작업 그룹 카드와 `3:or-...` 오케스트레이터 tmux 창이 보이지만, 현재 v2에서는 독립 카드와 자동 이어받기만 사용합니다.
+
 보드는 백로그(Backlog), 대기 중(Todo), 진행 중(Working), 리뷰 중(Review), 완료(Done)의 다섯 열로 구성됩니다.
 
-A newly created card stays in backlog until authorized. Creation alone cannot start an executor.
+새로 생성된 카드는 승인되기 전까지 백로그에 머뭅니다. 카드를 만드는 것만으로는 실행 에이전트가 시작되지 않습니다.
 
 ---
 
@@ -347,21 +353,23 @@ A newly created card stays in backlog until authorized. Creation alone cannot st
 각 에이전트가 하는 일을 보려면 `tmux`에서 `Ctrl+b`를 누른 뒤 `w`를 누르세요. 창 목록을 열어 실행 중인 창을 미리 보고 전환할 수 있습니다.
 ![tmux에서 Ctrl+b w로 창 목록 보기](images/getting-started/09-tmux-windows.png)
 
+> 참고: 이전 베타 스크린샷에는 종료된 `3:or-...` 오케스트레이터 창이 포함되어 있지만, 현재 v2에서는 오케스트레이터 창을 열지 않고 보드, 대화, `kb-...` 실행 창만 사용합니다.
+
 Kander는 역할마다 별도 창을 할당하고 자동으로 이름을 붙여 서로 간섭하지 않도록 합니다.
 
 - `1:kander`는 터미널 보드의 기본 화면입니다.
 - `2:chat-...`는 방금 계획을 논의한 대화 세션입니다.
-- `4:kb-...`는 개별 카드를 실행하는 에이전트 창입니다. 창 이름은 카드 제목에 대응합니다.
+- `3:kb-...`는 개별 카드를 실행하는 에이전트 창입니다. 창 이름은 카드 제목에 대응합니다.
 
 커서를 위아래로 움직이면 아래쪽에서 실시간 출력을 미리 볼 수 있습니다. `Enter`를 눌러 해당 창으로 들어가 관찰하거나 직접 개입하세요. `Ctrl+b` + `w`(또는 `Ctrl+b` + `1`)로 보드에 돌아옵니다.
 
-After card 1 delivers, Kander can start card 2 under the same authorization.
+카드 1이 인도되면 같은 승인 아래 Kander가 카드 2를 자동으로 시작할 수 있습니다.
 
 ---
 
 ## 리뷰 주기
 
-For a repository-bound task, the executor closes review in the working state. The review column holds the published delivery during integration.
+저장소에 연결된 작업에서는 실행 에이전트가 '진행 중(Working)' 상태에서 리뷰를 마무리합니다. '리뷰 중(Review)' 열은 통합을 위해 공개된 결과물을 보관하는 단계입니다.
 
 같은 에이전트가 코드와 테스트를 모두 작성하고 '전부 통과했다'고 보고해도 문제가 숨어 있을 수 있습니다. 정상 경로만 테스트했거나 테스트를 통과시키기 위해 검증 조건을 완화했을 수 있습니다.
 
@@ -423,17 +431,17 @@ Kander는 **실행 환경과 리뷰 환경을 물리적으로 분리합니다.**
 2. 카드를 완료로 옮깁니다. Kander가 해당 카드의 리뷰 증빙을 위해 원격 저장소에 만든 참조를 자동으로 정리합니다.
 3. Worktree를 정리합니다. `kander gc`는 종료된 카드의 로컬 Worktree, 작업 브랜치, 실행 기록 중 남아 있는 것을 정리합니다. 기본적으로 종료 후 7일이 지난 카드가 대상입니다. 더 일찍 정리하려면 `kander gc --dry-run --older-than 1h`로 대상을 미리 확인하고 문제가 없을 때 `kander gc --older-than 1h`를 실행합니다.
 
-Read the executor’s completion report and verify the integrated branch. For a shared checkout use `kander start report <task-id>` to inspect the final report, predecessor cleanup and recovery status.
+실행 에이전트의 완료 보고서를 읽고 통합된 브랜치를 검증하세요. 공유 워크트리를 사용했다면 `kander start report <task-id>`로 최종 보고서, 선행 카드 정리 및 복구 상태를 확인할 수 있습니다.
 
 로컬에서 서버를 실행하고 브라우저로 `http://127.0.0.1:8000`을 엽니다. 완성된 Todo 앱은 현대적인 테마를 적용했고 추가, 필터링, 편집, 삭제, SQLite 영구 저장을 지원합니다.
 
 ![브라우저에서 실행 중인 최종 Todo 앱](images/getting-started/14-todo-app-result.png)
 
-Authorize follow-up work separately. Confirm the owning host and terminal state before dismissing a finished executor.
+후속 추가 작업은 별도로 승인하세요. 완료된 실행 에이전트를 종료하기 전에 담당 호스트와 종료 상태를 먼저 확인합니다.
 
 카드 5장을 마치면 SQLite 기반 Todo 앱과 함께 다음 결과를 얻습니다.
 
-- `git log --graph` shows the independent commits and integrations in the target branch.
+- `git log --graph`에서 대상 브랜치에 기록된 개별 커밋과 통합 이력을 확인할 수 있습니다.
 
 ![git log --graph에서 병렬 브랜치, 독립 리뷰 후 수정, 주 브랜치 병합까지 확인](images/getting-started/16-git-log.png)
 

@@ -22,11 +22,15 @@ An issue's work set is its anchor card plus every sibling card that declares
 `SOURCE_ISSUE: <canonical source key> (anchor: <anchor-task-id>)` in `DISCUSSION`
 with the anchor's key and task ID. The line is matched after trimming whitespace and
 one optional `- ` list prefix, inside or outside a code block; any other text voids
-it. A card already bound as an anchor is never a sibling. `internal/issue.WorkSet`
-derives the set from one board scan (`LoadWorkSets`); `LoadIndex` adds the progress
-(`WorkDone`/`WorkTotal`), readiness and a "reply pending" hint to each `LocalCard`.
+it. A card already bound as an anchor is never a sibling. On the server, `LoadIndexStore` computes every `internal/issue.WorkSet` in one
+SQLite read transaction (`workSetsFrom`) and attaches progress
+(`WorkDone`/`WorkTotal`), readiness and a "reply pending" hint to each
+`LocalCard`; clients fetch that index via `RemoteIndex`.
 
-A member is complete in `done/`, or in `archived/` with `RESULT: completed`. A sibling
+A member is complete in `done/`, in `archived/` with `RESULT: completed`, or in
+`handed_off` with `HandoffOutcome` equal to `delivered` or `no_delivery` (any
+other non-empty `HandoffOutcome` keeps the member incomplete even in `done/` or
+`archived/`). A sibling
 in `trash/`, or archived with any other result, is excluded and reported in the
 inspection's `excluded` list. The set is ready when every member is complete; a
 withdrawn anchor keeps it from becoming ready. Every result action refuses an
@@ -48,9 +52,11 @@ evidence version. For a ready work set, the service checks the published evidenc
 
 ## Completion handoff
 
-`issue.result_on_done` (`auto`, `ask`, `off`; default `auto`, overridable in the
-project overlay and editable on the Options workflow page) selects the handoff after
-the last card completes. `internal/remote` exposes `RegisterMoveObserver`; the issue
+`issue.result_on_done` (`auto`, `ask`, `off`; default `auto`) selects the handoff after
+the last card completes. In bound v2 projects it is one of the four server-owned
+[project policy](project-policy.md) fields (taking precedence over `.kander-config.json`
+overlays; managed via `kander project policy set issue.result_on_done <value>`,
+TUI Options Workflow, or Web UI `#/settings/workflow`). `internal/remote` exposes `RegisterMoveObserver`; the issue
 package registers an observer at init. It records whether the moved card's work set
 was ready before a CLI `kander move` into `done/`, `archived/` or `trash/`, and after
 a successful, non-replayed move prints a stderr notice when the set became ready and

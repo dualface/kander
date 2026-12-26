@@ -1,6 +1,6 @@
 # GitHub Issue 导入与结果协议
 
-`kander issue import NUMBER` 命令用于将远端 GitHub Issue 转换为本地 `backlog/` 下的标准任务卡，并将未经修改的原始文本妥善存放在专属附件中。
+`kander issue import NUMBER` 命令用于在 `kander server` 上将远端 GitHub Issue 转换为项目 `backlog` 状态的标准任务卡，并将未经修改的原始文本妥善存放在专属附件中。
 
 导入操作具备**幂等性**、**有界性**，并在**单次独占板锁事务**中原子发布，确保卡片永远不会脱离其来源数据孤立出现。
 
@@ -13,30 +13,24 @@ kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments]
                            [--type feature|bug|chore|research] [--large]
                            [--difficulty <routine|standard|hard|frontier>]
                            [--risk <low|medium|high|critical>]
-                           [--scale <S|M|L>] [--language 语言] [--json]
+                           [--scale <S|M|L>] [--language 语言]
 ```
 
 - `--repo`：目标仓库标识（如 `github.com/owner/repo` 或 `owner/repo`）。直接复用本地 `gh` CLI 登录凭证，绝不索要 Token。
 - `--comments`：同时拉取 Issue 评论讨论串。默认不拉取以节省流量与开销。
 - `--type`：覆盖根据标签自动推断的 TYPE 类型。
-- `--large`：兼容选项，显式指定 `SIZE: large`（与派生 `SIZE` 确定值冲突时拒绝）。所有导入卡片均以目录形式创建。
+- `--large`：兼容选项，显式指定 `SIZE: large`（与派生 `SIZE` 确定值冲突时拒绝）。导入卡片的来源附件与 `spec.md` 一同存放在 `project.sqlite` 中。
 - `--difficulty`、`--risk`、`--scale`：初始评估字段（`routine|standard|hard|frontier`、`low|medium|high|critical`、`S|M|L`），行为与 `kander new` 相同。
 - `--language`：设定卡片 `LANGUAGE`（默认继承当前配置的 `agent_language`）。
-- `--json`：输出机器可读 JSON，包含 `task_id`、`state`、`path`、`existing`、`source_key`、`source_url`、`comments_loaded`。
+- 全局选项 `--json` 输出机器可读 JSON，包含 `task_id`、`state`、`path`、`existing`、`source_key`、`source_url`、`comments_loaded`。
 
-### Interactive TUI Overlay (`g`)
+### 看板交互式 Issues 浮层（`g`）
 
-- `i` imports the selected issue with comments and immediately starts the configured agent to complete the new card. `I` is an alias; help shows one import action.
-- `g` jumps to the linked card.
-- `s` starts triage for an unbound issue, completes an existing backlog card, or starts [result reconciliation](github-issue-results.md) for a done card.
+- `i` 连同评论一并导入选中的 Issue，并立即启动配置的 Agent 完善新任务卡。`I` 为别名；帮助栏仅展示一项导入操作。
+- `g` 跳转到已绑定的任务卡。
+- `s` 对未绑定的 Issue 启动分诊调研，对已有的 `backlog` 卡片启动细化完善，或对已完成的卡片启动[结果回写与核对](github-issue-results.md)。
 
-Refinement reads the stored attachments and repository evidence, completes the
-contract, and leaves the card in backlog. It asks only for missing facts or genuine
-user decisions. It does not implement code or write to GitHub. A launch failure
-keeps the imported card; select it and press `s` to retry. Existing-card imports
-do not auto-launch, add comments, or refresh the snapshot. Repeated keys are
-suppressed while this TUI's import or launch is in flight, including after closing
-and reopening the overlay; separate TUI processes do not share a session lock.
+细化会话会读取已保存的附件与仓库证据、补全任务契约，并将卡片留在 `backlog`。它仅在缺少事实或需要真正的用户决策时提问，不会编写实现代码或向 GitHub 写入任何内容。若 Agent 启动失败，已导入的卡片会保留；选中它再按 `s` 即可重试。对已存在卡片的导入不会自动启动 Agent、追加评论或刷新快照。当前 TUI 进程存在进行中的导入或启动操作时，重复按键会被抑制（即使关闭并重新打开浮层）；彼此独立的 TUI 进程不共享会话锁。
 
 ---
 
@@ -79,7 +73,7 @@ github://HOST/OWNER/REPO/issues/NUMBER
 |---|---|---|
 | Issue 正文 | 512 KiB | 拒绝并给出错误建议 |
 | 单条评论 | 64 KiB | 拒绝并给出错误建议 |
-| 评论总条数 | 50 条 | Rejected with error; never truncated |
+| 评论总条数 | 50 条 | 报错拒绝，绝不截断 |
 | 单卡总快照体积 | 1 MiB | 拒绝并给出错误建议 |
 
 ---
@@ -93,7 +87,7 @@ Issues 浮层在客户端的私有项目目录中缓存快照。
 ```
 
 - **极速首屏绘制**：选中行时立即自缓存绘制正文与评论，网络请求在后台静默刷新。
-- **权限与配额**：以 `0600` 私有权限保存，最大上限 200 条记录或 16 MiB 总容量，LRU 淘汰。
+- **权限与配额**：以 `0600` 私有权限保存，最大上限 200 条记录或 16 MiB 总容量，按拉取时间优先淘汰最旧条目。
 
 ---
 

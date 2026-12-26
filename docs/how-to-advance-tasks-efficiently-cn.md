@@ -44,6 +44,8 @@
 
 ![kander TUI 看板: Backlog / Todo / Working / Review / Done 五列](images/how-to-advance-tasks/board.png)
 
+> 注：截图来自早期 TUI 界面；当前 v2 卡片不再显示 `Unassigned` 占位，快捷键改为 `m` 打开卡片操作菜单、`g` 查看 GitHub Issues。
+
 ## 用 Kander v2 查看项目进度
 
 在已绑定的项目目录运行 `kander list working` 查看进行中的卡片，运行 `kander list review` 查看审核中的卡片。装有 `jq` 时，可用下面的命令统计每一列的卡数。
@@ -59,14 +61,18 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 - 按四个 `DIFFICULTY` 档位（`routine` / `standard` / `hard` / `frontier`）为任务指派不同的 Agent 和模型.
 - 平衡质量和成本.
 
-![执行 Agent 与模型设置: 大任务和小任务分别指定 Agent、模型和推理档位](images/how-to-advance-tasks/execution-agents.png)
+![任务执行与模型设置: 按 routine / standard / hard / frontier 四个 DIFFICULTY 档位指定 Agent、模型和推理档位](images/how-to-advance-tasks/execution-agents.png)
+
+> 注：截图来自早期两档界面（含旧版内联可执行文件与进程名字段）；当前 v2 的「任务执行与模型」页按 `routine` / `standard` / `hard` / `frontier` 四个 `DIFFICULTY` 档位配置执行模型，外加对话 Agent 与启动器，可执行文件与进程定义已迁至 Schema v2 Agent JSON 文件。
 
 ## 调整审核 Agent
 
 - 为不同的审核角色指派不同的 Agent 和模型.
 - 交叉审核能够获得更好的效果.
 
-![审核 Agent 与模型设置: 每个审核角色分别指定 Agent、模型和审核环节](images/how-to-advance-tasks/review-agents.png)
+![审核与模型设置: 按大/小卡配置 PMQA 与 Security 角色及 review_mode](images/how-to-advance-tasks/review-agents.png)
+
+> 注：截图来自早期四角色（`PM` / `CSA` / `Hacker` / `QA`）及页内审核开关界面；当前 v2 已收拢为 `PMQA` 与 `Security` 两个角色，在「审核与模型」页按大/小卡配置审核员与 `review_mode`（`separate` / `combined`），而 `review_stages`（`auto` / `required` / `skip` / `self`）移至独立的「审核环节」页并由服务端项目策略同步。
 
 ## 完整工作流始终生效
 

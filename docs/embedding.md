@@ -41,8 +41,11 @@ These project routes can select tasks via the body without a `{task}` path param
 | `GET /residuals`, `GET /residuals/{item}` | Residual items of any task, or of the task in the `task` query and the item ID |
 | `POST /residuals/triage/agent`, `POST /residuals/triage/human`, `POST /residuals/triage/leader` | The tasks of the item IDs in the records; one route per author kind, so proposals, human decisions, and Leader decisions are authorized separately |
 | `POST /residuals/accept/human`, `POST /residuals/accept/leader` | The task in the body, or every task with a pending proposal |
+| `POST /start-orders` | Target task (`task_id`) in the body |
+| `GET /start-authorizations`, `POST /start-authorizations` | Tasks selected by the `task` query parameter or `cards` in the body |
+| `GET /handoff-intents`, `POST /handoff-intents` | Tasks selected by the `task` query parameter or `from_task_id` / `to_task_id` in the body |
 
-The same project-level limit applies to routes that resolve task membership from a review plan, run, batch, publication, issue, or integration record. Project list, creation, and event routes (`GET /events`, `GET /events/history`, and project-scoped `GET /projects/{project}/events` and `GET /projects/{project}/events/history`) are not scoped to a task. The host must not infer task permission from an ID found outside the matched route metadata.
+The same project-level limit applies to routes that resolve task membership from a review plan, run, batch, publication, issue, integration, start-order (`GET /start-orders/{order}`, `POST /start-orders/{order}/{accept|fail|cancel}`), or start-authorization (`POST /start-authorizations/{authorization}/{revoke|check-failure}`) record. Project list, creation, and event routes (`GET /events`, `GET /events/history`, and project-scoped `GET /projects/{project}/events` and `GET /projects/{project}/events/history`) are not scoped to a task. The host must not infer task permission from an ID found outside the matched route metadata.
 
 ### Assignment authorization
 
@@ -120,7 +123,7 @@ Use `Project.Document(ctx, taskID, path)` to read `spec.md`, `plan.md`, `report.
 
 For Protocol 19 event queries, use `Client.Events(ctx, api.EventStreamOptions{...})` and `Client.EventsHistory(ctx, api.EventHistoryOptions{...})` for server-wide reads, or `Project.Events(ctx, cursor, wait)`, `Project.EventsWithOptions(ctx, api.EventStreamOptions{...})`, and `Project.EventsHistory(ctx, api.EventHistoryOptions{...})` for project-scoped reads.
 
-For idempotent document writes over HTTP (`PUT /api/v1/projects/{project}/tasks/{task}/documents`), reuse the original `Idempotency-Key` and payload after a transport failure. The service replays the recorded result, including a revision conflict. After a conflict, reread the card, reconcile the change and send the new expected revision with a fresh key.
+For idempotent document writes over HTTP (`PUT /api/v1/projects/{project}/tasks/{task}/documents/{path...}`), reuse the original `Idempotency-Key` and payload after a transport failure. The service replays the recorded result, including a revision conflict. After a conflict, reread the card, reconcile the change and send the new expected revision with a fresh key.
 
 Set `api.NewTask.Description` in `Project.NewTask` to create a request card.
 Use `Project.Document(ctx, taskID, "request.md")` to read the protected

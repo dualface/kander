@@ -24,8 +24,10 @@ The approach follows the QuickTUI server Store package: an MSIX bundle for x64 a
 
 All of this applies only while `install.Packaged()` is true; every other install behaves as before.
 
-- Updates belong to the Store. Kander has no update check or self-update of its own.
+- Updates belong to the Store. Packaged installs skip Kander's background TUI upgrade reminder check (`install.Packaged()` resolves to `InstallMethodStore`), and Kander never downloads or replaces its own executable.
 - No PATH copy. The bare-TUI startup copy question (`install.CheckStartupCopy`) is skipped, and `kander install` does not copy the binary and prints no PATH hint: the execution alias is already on PATH, and a copy outside the package would leave the Store's update channel. Kander has no project install, so the Store package is the only `kander` of such a machine.
+- No managed boot service. `kander service install server|worker` explicitly refuses Microsoft Store installs (`service.msix_refused`).
+- Uninstall leaves binary removal to Windows Settings. `kander uninstall` cleans managed rules and global references, skips removing the packaged MSIX executable, and prints the hint to uninstall via Windows Settings.
 
 ## Build
 
@@ -75,7 +77,7 @@ pwsh packaging/msix/build-msix.ps1 -Version 1.0.0 -BinDir bin -OutDir out -TestI
 
 1. In Partner Center, create a product of type **MSIX or PWA app** (not "EXE or MSI app") and reserve the name Kander.
 2. Copy the three package identity values from the product's identity page and store them as the repository variables above, for example `gh variable set KANDER_MSIX_IDENTITY_NAME --repo dualface/kander --body '...'`.
-3. Release a new version through the normal release order in `AGENTS.md` "Releases" (this needs the `develop` to `main` fast-forward and the tag). The version needs a first part of at least 1, so the first Store release cannot be a `0.Y.Z` tag. After the release is published, the Release published workflow attaches `kander_<X.Y.Z>.0.msixbundle` to the GitHub Release; for a `0.Y.Z` tag with the variables set, the MSIX job fails on the version rule and the release itself stays published.
+3. Release a stable `v2.Y.Z` version through the normal release order in `AGENTS.md` "Releases". After the GitHub Release is published, the Release published workflow validates the tag in its `resolve` job (rejecting non-`v2.*` tags such as `0.Y.Z` before `msix` runs, and skipping `msix` for any prerelease tag containing `-`) and attaches `kander_<2.Y.Z>.0.msixbundle` to the GitHub Release. Running `build-msix.ps1` or `msix.yml` `workflow_dispatch` directly for a non-test Store bundle still enforces a first version part of at least 1 (rejecting `0.Y.Z`).
 4. After a release that contains `msix.yml`, `workflow_dispatch` with `test_identity` off can rebuild the Store bundle for an existing tag as a run artifact, for example after the variables were set too late.
 5. Upload the bundle in a new submission and fill in the submission materials below. The first submission is manual.
 
@@ -130,4 +132,4 @@ Record each result:
 
 ## v2 service component
 
-The v2 bundle contains only `kander.exe` for both architectures. One application and one execution alias expose client commands and `kander server`. The Store owns replacement; packaged processes refuse self-copy, and Kander has no self-update. `kander server start` can detach a background process, with authenticated loopback HTTP stop and logs in the private data directory. The package installs no boot service. Alpha release tags skip MSIX, preserving the v1 stable channel.
+The v2 bundle contains only `kander.exe` for both architectures. One application and one execution alias expose client commands and `kander server`. The Store owns replacement; packaged processes refuse self-copy, skip Kander's TUI upgrade reminder check, and never self-update. `kander server start` can detach a background process, with authenticated loopback HTTP stop and logs in the private data directory. The package installs no boot service, `kander service install` refuses Store installs, and `kander uninstall` skips the packaged executable and leaves binary removal to Windows Settings. Prerelease tags (`alpha`, `beta`, `rc` — any tag containing `-`) skip MSIX, preserving the stable channel.

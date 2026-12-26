@@ -20,7 +20,7 @@ Kander 2.0은 보드 데이터 저장 위치를 저장소 내 `kanban/` 디렉�
 
 ### 멀티 호스트 실행
 
-하나의 `kander server`에 여러 머신의 `kander worker`를 연결할 수 있습니다. `kander host list`로 온라인 호스트를 확인하고, `kander start --host <호스트명>`으로 작업을 실행할 머신을 지정할 수 있습니다. 자세한 내용은 [Distributed server](distributed-server.md)를 참고하세요.
+하나의 `kander server`에 여러 머신의 `kander worker`를 연결할 수 있습니다. `kander host list`로 온라인 호스트를 확인하고, `kander start --host <호스트명> <task-id>`로 작업을 실행할 머신을 지정할 수 있습니다. 자세한 내용은 [Distributed server](distributed-server.md)를 참고하세요.
 
 ### 모델 라우팅 및 리뷰 모드
 

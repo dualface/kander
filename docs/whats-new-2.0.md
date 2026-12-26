@@ -20,7 +20,7 @@ Run `kander web` to open a local browser view of the board with live updates, ta
 
 ### Multi-host execution
 
-Connect `kander worker` instances on multiple machines to a single `kander server`. Check online hosts with `kander host list` and target a specific machine with `kander start --host <name>`. See [Distributed server](distributed-server.md).
+Connect `kander worker` instances on multiple machines to a single `kander server`. Check online hosts with `kander host list` and target a specific machine with `kander start --host <name> <task-id>`. See [Distributed server](distributed-server.md).
 
 ### Model routing and review modes
 

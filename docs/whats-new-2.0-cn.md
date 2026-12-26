@@ -20,7 +20,7 @@ Kander 2.0 将看板数据从仓库内的 `kanban/` 目录迁移到常驻后台�
 
 ### 多机执行
 
-一台 `kander server` 可以接入多台机器上的 `kander worker`。使用 `kander host list` 查看在线主机，启动任务时通过 `kander start --host <主机名>` 指定运行主机。参见 [Distributed server](distributed-server.md)。
+一台 `kander server` 可以接入多台机器上的 `kander worker`。使用 `kander host list` 查看在线主机，启动任务时通过 `kander start --host <主机名> <task-id>` 指定运行主机。参见 [Distributed server](distributed-server.md)。
 
 ### 模型路由与审查模式
 

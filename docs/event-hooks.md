@@ -20,7 +20,7 @@ One JSON file per hook: `<name>.json`. The filename stem must match `name` (`^[a
 | `display_name` | No | `name` | Human-readable label |
 | `enabled` | No | `true` | Boolean |
 | `mode` | Yes | — | `"webhook"` or `"exec"` (`worker` scope runs `"exec"` only) |
-| `match.events` | Yes | — | Non-empty list of canonical event types or `<prefix>.*` / `*` (max 64) |
+| `match.events` | Yes | — | Non-empty list of canonical event types or `<domain>.*` for canonical domains (max 64; bare `*` is rejected) |
 | `match.projects` | No | all | Project names or IDs (max 64) |
 | `match.servers` | No | all | Worker scope only; disallowed on server scope (max 64) |
 | `match.states` | No | all | Target task states (max 64) |
@@ -28,7 +28,7 @@ One JSON file per hook: `<name>.json`. The filename stem must match `name` (`^[a
 | `match.exclude_sources` | No | none | Event sources to skip (max 64) |
 | `concurrency` | No | `1` | `1..8` |
 | `ignore_self` | No | `true` | Skip events where `event.source == "hook:<name>"` |
-| `max_hop` | No | `4` | Positive integer; skip events where `event.hop >= max_hop` |
+| `max_hop` | No | `4` | `1..16` (`api.MaxEventHop`); skip events where `event.hop >= max_hop` |
 | `webhook.url` | When `webhook` | — | `http://` or `https://` URL; supports `${ENV_VAR}` placeholders |
 | `webhook.method` | No | `"POST"` | `"POST"` or `"PUT"` |
 | `webhook.headers` | No | none | Map of header name -> value (`${ENV_VAR}` allowed); `Kander-*`, `Content-Type`, `Host`, `Content-Length` are reserved |
@@ -154,9 +154,10 @@ By default in embedded servers (`AllowPrivateWebhookTargets: false`), the webhoo
 
 Exec hooks run with a scrubbed base environment (`process.DaemonEnvironmentOf`) plus Kander-injected metadata:
 
-- `KANDER_EVENT_ID`, `KANDER_EVENT_TYPE`, `KANDER_EVENT_PROJECT`, `KANDER_EVENT_PROJECT_ID`, `KANDER_EVENT_TASK_ID`, `KANDER_EVENT_GROUP_ID`, `KANDER_EVENT_STATE`, `KANDER_EVENT_PREV_STATE`, `KANDER_EVENT_SOURCE`, `KANDER_EVENT_HOP`
+- `KANDER_EVENT_ID`, `KANDER_EVENT_SEQ`, `KANDER_EVENT_TYPE`, `KANDER_EVENT_KIND`, `KANDER_EVENT_AT`, `KANDER_EVENT_PROJECT`, `KANDER_EVENT_PROJECT_ID`, `KANDER_EVENT_TASK_ID`, `KANDER_EVENT_GROUP_ID`, `KANDER_EVENT_STATE`, `KANDER_EVENT_PREV_STATE`, `KANDER_EVENT_ACTOR`
+- `KANDER_EVENT_SOURCE` (`hook:<name>`) and `KANDER_EVENT_HOP` (`event.hop + 1`), propagating loop-prevention provenance to child `kander` CLI mutations
 - `KANDER_HOOK_NAME`, `KANDER_DELIVERY_ID`, `KANDER_DELIVERY_ATTEMPT`
-- `KANDER_SERVER_URL` (worker scope)
+- `KANDER_SERVER_URL` (set in both scopes; empty on server scope), `KANDER_PROJECT_ROOT`
 
 To prevent feedback loops when a hook invokes `kander` CLI mutations:
 

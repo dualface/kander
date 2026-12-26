@@ -1,6 +1,6 @@
 # Structured JSON output
 
-Every command except the bare `kander`, `web`, and the internal `worker` accepts the global flag `--json`. It is declared once, on the root command, next to `--lang`; no command declares it again and no Syntax line of a contract lists it. The result of a command with `--json` is for an agent or a program to parse, never for a person to read. Non-exempt commands bind the configured language before startup notices and their command body. Argument errors occur before that binding and keep their existing flag/environment language; `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, `guard-write` and foreground server commands keep their existing language handling.
+Every command except the bare `kander`, `web`, and the internal `worker` accepts the global flag `--json`. It is declared once, on the root command, next to `--lang`; no command declares it again and no Syntax line of a contract lists it. The result of a command with `--json` is for an agent or a program to parse, never for a person to read. Non-exempt commands bind the configured language before startup notices and their command body. Argument errors occur before that binding and keep their existing flag/environment language; `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, `host retirement`, `server retirement`, internal `service run`, `guard-write`, and foreground server commands keep their existing language handling.
 
 ## Output convention
 
@@ -25,7 +25,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `interactive_required` | 2 | The form needs a terminal; see "Interactive forms" |
 | `not_configured` | 1 | The checkout is not bound to a service project (`kander init`) |
 | `unreachable` | 1 | The service did not answer |
-| the service code | 1 (or 2 for `review` evidence subcommands) | A service rejection: `invalid_request`, `route_not_found`, `method_not_allowed`, `not_found`, `revision_conflict`, `policy_revision_conflict`, `policy_revision_stale` (after the one automatic retry), `policy_requirement_unmet`, `held_by_other`, `lease_invalid`, `lease_active`, `taken_over`, `claim_required`, `evidence_incomplete`, `protocol_incompatible`, `idempotency_mismatch`, `project_mismatch`, `binding_busy`, `project_not_empty`, `board_rejected`, `not_ready`, `index_rebuilding`, `decision_reserved`, `confirmation_required`, `roster_observation_expired`, `roster_incomplete`, `quota_exceeded`, `review_compacted`, `event_hop_limit`, `host_name_conflict`, `gc_running`, `import_canceled`, the start order codes `remote_required`, `task_not_todo`, `host_unknown`, `host_offline`, `host_unsupported`, `host_project_missing`, `host_agent_unavailable`, `host_launcher_unavailable`, `start_order_open`, `start_order_refused`, `internal`, or the embedding codes `forbidden` and `attribution_required` |
+| the service code | 1 (or 2 for `review` evidence subcommands) | A service rejection: `invalid_request`, `route_not_found`, `method_not_allowed`, `not_found`, `revision_conflict`, `policy_revision_conflict`, `policy_revision_stale` (after the one automatic retry), `policy_requirement_unmet`, `held_by_other`, `lease_invalid`, `lease_active`, `taken_over`, `claim_required`, `evidence_incomplete`, `protocol_incompatible`, `idempotency_mismatch`, `project_mismatch`, `project_exists`, `binding_busy`, `project_not_empty`, `board_rejected`, `not_ready`, `index_rebuilding`, `decision_reserved`, `confirmation_required`, `roster_observation_expired`, `roster_incomplete`, `quota_exceeded`, `review_compacted`, `event_hop_limit`, `host_name_conflict`, `gc_running`, `import_canceled`, the handoff and authorization codes `handoff_invalid`, `handoff_conflict`, `stop_write_required`, `stop_write_expired`, `authorization_required`, `authorization_revoked`, `contract_drift`, the start order codes `remote_required`, `task_not_todo`, `host_unknown`, `host_offline`, `host_unsupported`, `host_project_missing`, `host_agent_unavailable`, `host_launcher_unavailable`, `start_order_open`, `start_order_refused`, `internal`, or the embedding codes `forbidden` and `attribution_required` |
 | the board code | 1 (or 2 for `review` evidence subcommands) | A board rejection, for example `board.document_not_found` or `board.transaction_conflict`; the message keys of `internal/i18n` are the values |
 | `issue_<kind>` | 1 | A failure of the GitHub provider: `issue_invalid_query`, `issue_not_repository`, `issue_no_remote`, `issue_ambiguous_remotes`, `issue_cli_unavailable`, `issue_unauthenticated`, `issue_not_found`, `issue_rate_limited`, `issue_timeout`, and the other kinds of `internal/issue` with `-` written as `_` |
 | `check_<kind>` | 2 or 3 (1 for `deliver`) | An analysis of `check delivery`, `check overlap`, or `deliver` that could not finish: `check_invalid_ref`, `check_not_ancestor`, `check_not_repository`, `check_git_unavailable`, `check_no_merge_base`, `check_output_limit`, `check_parse`, `check_internal` |
@@ -48,6 +48,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `project_policy_unset` | 1 | `project policy set`: the project has no policy yet; use `project policy init` |
 | `project_local_sync_failed` | 1 | `project rename` or `project rebind`: the server accepted the change, but a local file or the host registration was not updated; the message names each file and how to finish |
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
+| `section_not_found` | 1 | `show --section`: one or more requested card sections were not found |
 | `timeout` | 3 | `event tail`: `--timeout` expired before `--limit` matching events were received |
 | `failed` | 1 (or 2 for `review` evidence subcommands) | A failure without a more specific class |
 
@@ -59,7 +60,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `reconcile_verify_interrupted`, `reconcile_not_sent`, `reconcile_result_unknown`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_local_sync_failed`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -87,6 +88,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work or the board scan was incomplete |
 | `binding_change` | `project rebind` | The current and target repository bindings of the requested change |
 | `binding_sync_missing`, `binding_sync_unchecked` | `project rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
+| `host_registration_change` | `project rebind` | Preview of the checkout directory registration change in `host.json` before confirmation |
 | `project_rename` | `project rename` | The old and new name, the project ID and the server of the requested change |
 | `project_rename_followup` | `project rename` | What other checkouts, hosts and event hooks need after the rename |
 | `project_rename_directory_skipped` | `project rename` | The registered checkout cannot be read, so its overlay was not updated |
@@ -102,7 +104,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `launch_blocked_dialog` | failed `start` or takeover `resume` | A failure screen matches a startup dialog rule; gives its reason and outcome-specific next step, even if the diagnostic cannot be saved |
 | `launch_diagnostics` | failed `start` or takeover `resume` | Stable launch failure code and absolute path of the host-private diagnostic file |
 | `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: it is not a built-in agent with a project rules file |
-| `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
+| `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, `host retirement`, `server retirement`, internal `service run`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
 | `check_diagnostic` | `check` | An error of the structural check; it makes the exit code 1 |
 | `check_warning` | `check` | A warning of the structural check: a review plan target that differs from its batch and concerns only cards in `done`, `archived` or `trash`; it does not change the exit code |
 | `launch_warning` | `start`, `resume`, `issue triage` | A warning of the launch |
@@ -115,7 +117,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `review_archive_identity`, `review_card_published`, `review_interpretation_pending`, `review_process_evidence`, `review_output`, `review_error` | `review` | The remarks of a review run |
 | `review_error_log` | `review` | A successful reviewer of a task-bound run wrote to its stderr: the command that reads the archived `error.log`. An unbound run puts the last 10 lines into `review_output` |
 | `card_revision_unavailable` | `review` evidence subcommands that write | The write stands, but the card revision after it could not be read, so `card_revision` is left out |
-| `review_delivery_stats` | `review open`, `review plan`, `review extend-plan` | Delivery size (`delivery_stats`) was not measured for a new Git batch (measurement failed, timed out, or server protocol is older than 9); the plan was still created or extended |
+| `review_delivery_stats` | `review open`, `review skip`, `review plan`, `review extend-plan` | Delivery size (`delivery_stats`) was not measured for a new Git batch (measurement failed, timed out, or server protocol is older than 9); the plan was still created or extended |
 | `version_refreshed`, `version_refresh_failed`, `version_refresh_skipped` | startup version refresh | Status of automatic rules-root refresh when running a newer global `kander` |
 | `server_self_started` | any command opening a local loopback server | Local `kander server` was started automatically in the background |
 | `worker_version_warning` | `move --owner`, `start`, `resume` | The running background worker is a different `kander` version |
@@ -123,6 +125,9 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `worktree_kept`, `worktree_reclaim_failed`, `worktree_reclaim_pending` | `move done` | Automatic local task worktree cleanup kept, deferred, or failed to remove entries |
 | `gc_close`, `gc_journal` | `gc`, `server gc` | Closing the offline GC target failed, or a launch-failure diagnostic journal entry was handled |
 | `contract_missing`, `contract_outdated` | `help`, `--help` | The installed command contract file is missing or differs from the embedded copy |
+| `legacy_task_groups` | `server import` | The imported v1 board contains unfinished legacy task groups, with conversion guidance |
+| `worker` | `start authorize` | Background worker warning when ensuring the local worker runs for a scheduled handoff targeting this host |
+| `handoff_report` | `start recover` | Partial finish report emitted alongside an error when scheduled tail recovery fails after generating a report |
 | `event_stream_reset` | `event tail` | The server reset the event stream cursor (epoch change, pruning, or project reset); tail continues from the new cursor |
 
 `kander config --brief` merges the notices of one code into one: the message is that of the first notice, followed by the number of further ones. No code appears twice.

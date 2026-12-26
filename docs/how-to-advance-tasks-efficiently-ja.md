@@ -44,6 +44,8 @@
 
 ![kander TUI ボード: Backlog / Todo / Working / Review / Done の 5 列](images/how-to-advance-tasks/board.png)
 
+> 注：このスクリーンショットは旧バージョンの TUI 画面です。現在の v2 ではカード上の `Unassigned` 表記がなくなり、`m` でカード操作メニュー、`g` で GitHub Issues を開きます。
+
 ## Kander v2 で進捗を確認する
 
 登録済みのリポジトリで `kander list working` を実行すると作業中のカード、`kander list review` でレビュー中のカードを確認できます。`jq` があれば、次のコマンドで列ごとの枚数を集計できます。
@@ -59,14 +61,18 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 - 4 段階の `DIFFICULTY`（`routine` / `standard` / `hard` / `frontier`）ごとに異なる Agent とモデルを割り当てる.
 - 品質とコストのバランスを取る.
 
-![実行設定: 大タスクと小タスクごとの Agent, モデル, 推論レベル](images/how-to-advance-tasks/execution-agents.png)
+![実行とモデルの設定: routine / standard / hard / frontier の 4 段階 DIFFICULTY ごとの Agent, モデル, 推論レベル](images/how-to-advance-tasks/execution-agents.png)
+
+> 注：このスクリーンショットは旧 2 段階レイアウト（インラインの実行ファイル／プロセス名欄を含む）です。現在の v2 の「実行とモデル」画面では `routine` / `standard` / `hard` / `frontier` の 4 段階の `DIFFICULTY`、会話エージェント、ランチャーを設定し、実行ファイルとプロセス定義は Schema v2 の Agent JSON ファイルへ移行しています。
 
 ## レビュー Agent の調整
 
 - レビュー役割ごとに異なる Agent とモデルを割り当てる.
 - クロスレビューでより良い結果が得られる.
 
-![レビュー設定: レビュー役割ごとの Agent, モデル, レビュー段階](images/how-to-advance-tasks/review-agents.png)
+![レビューとモデルの設定: 規模別の PMQA / Security 役割と review_mode](images/how-to-advance-tasks/review-agents.png)
+
+> 注：このスクリーンショットは旧 4 役割（`PM` / `CSA` / `Hacker` / `QA`）と同一画面内のレビュー段階選択です。現在の v2 では「レビューとモデル」画面に規模別（`large` / `small`）の `PMQA`・`Security` と `review_mode`（`separate` / `combined`）をまとめ、`review_stages`（`auto` / `required` / `skip` / `self`）はサーバーの Project Policy と同期する独立した「レビューステージ」画面で設定します。
 
 ## フルワークフローは常に有効
 

@@ -14,5 +14,7 @@ For scheduling and supervised checkout recovery, see [Linear worktree handoff](h
 
 Low-level behavior keeps its original ownership; the implementation is not duplicated and no parallel tests are added for the same assertions. Full and targeted acceptance keeps running:
 
-- Transactions and migration: `TestCrashRestartRecoveryAndReadVisibility`, `TestMigrationKillRestart`, `TestMigrationLinkKillRestart`, `TestMigrationRecoveryAfterSecondCardPublishes`, `TestStaleRecoveryDoesNotOverwriteNewRevision`, verifying transaction/migration replay, the single entry point, and that new revisions are not lost.
+- SQLite transactions, outbox replay, and recovery: `board.TestSQLiteSubprocessCrashRollback` (uncommitted SQLite WAL writes roll back on subprocess crash), `server.TestOutboxCrashZeroLossAndIdempotency` (durable `event_outbox` replay on restart with zero event loss), `server.TestPendingBoardRecoveryDoesNotPoisonTheOperationReceipt`, and `server.TestClaimInterruptedAfterTheMoveRecovers`.
+- Legacy v2-beta `board/` migration recovery: `server.TestV2BetaOfflineMigrationAndServerOpenIsolation`, `server.TestV2BetaMigrationResumesInterruptedBackup`, `server.TestAutoMigrationStartupAndLogs`, `server.TestAutoMigrationFinalizesPendingBackupAndMetaOnly`, `server.TestAutoMigrationCleansUpInterruptedTmpFiles`, and `server.TestAutoMigrationFailureIsolatesProjectAndReopenNeverMigrates`.
+
 A verification report must give the actual commands run, the final commit, and the test counts. This mapping is an acceptance description, not an independent PASS claim. Native POSIX tests, Windows cross builds, native Windows runs, fake terminals, and real tmux/herdr/Agent smoke tests are reported separately; a missing environment is recorded as a gap.

@@ -110,7 +110,7 @@ same pattern that the confirmation check uses.
 | Awaiting submitter answers | `backlog` | Has the marker |
 | Awaiting confirmation | `backlog` | No marker; has both `SELF_REVIEW:` and `CARD_REVIEW:` |
 | Awaiting completion | `backlog` | No marker; lacks `SELF_REVIEW:`, `CARD_REVIEW:`, or both |
-| Confirmed | `todo`, `working`, `review`, or `done` | Any |
+| Confirmed | `todo`, `working`, `handed_off`, `review`, or `done` | Any |
 | Terminated | `archived` or `trash` | Any |
 
 The five states cover every request card and do not overlap. "Awaiting
@@ -182,6 +182,8 @@ authenticated submitter only. See [Confirmation authorization](embedding.md#conf
 | `todo` → `working` | Existing claim and start rules apply. |
 | `todo` → `archived` or `trash` | Existing termination rules apply. |
 | `working` → `review`, `done`, `archived`, or `trash` | Existing delivery, completion, and termination rules apply. |
+| `working` → `handed_off` | Only through the server's signed handoff transaction for a confirmed card in a handoff chain. |
+| `handed_off` → `archived` or `trash` | Existing termination rules apply; returning to `working`, `todo`, `review`, or `done` is rejected. |
 | `review` → `working`, `done`, `archived`, or `trash` | Existing completion and termination rules apply. |
 | `working` → `todo` | Existing start rollback applies without a new confirmation. |
 | `working` or `review` → `working` | Existing recovery and reclaim rules apply. |

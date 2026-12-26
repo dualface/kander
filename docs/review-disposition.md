@@ -48,7 +48,7 @@ The decisions of this section and of sections 5 and 6 (plan creation, cycle rebi
 ### Plan Management Commands
 
 ```sh
-kander review open <absolute-CWD> <task-id> --role PMQA=<requirement> --role Security=<requirement> [--base <full-SHA>]
+kander review open <absolute-CWD> <task-id> --role PMQA=<requirement> --role Security=<requirement> [--base <full-SHA>] [--requirement-decision <ROLE>=<decision-id>]...
 kander review plan <absolute-CWD> <absolute-plan.json>
 kander review extend-plan <absolute-CWD> <absolute-extension.json>
 kander review extend-plan --seal <absolute-CWD> <plan-id>

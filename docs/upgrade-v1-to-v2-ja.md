@@ -64,11 +64,12 @@ kander migrate --from ~/works/demo-app
 
 | カテゴリ | v1 の扱い | v2 の扱い | ユーザー操作 |
 | --- | --- | --- | --- |
-| 個人設定（`language`、`agent_language`、`launcher`、`tui.*`、`agents.<name>.config_dir`、`agents.claude.executor_code_mode`） | グローバル `config.json` | グローバル `config.json` にそのまま保持 | 不要。 |
+| 個人設定（`language`、`launcher`、`tui.*`、`agents.<name>.config_dir`、`agents.claude.executor_code_mode`；ローカル `agent_language` のフォールバック） | グローバル `config.json` | グローバル `config.json` にそのまま保持（Project Policy 未設定時はローカルの `agent_language` がフォールバック兼初期値として使われる） | 不要。 |
 | 実行ティア（`kanban_agents.large`/`small`、`models.kanban.<agent>.large_*`/`small_*`） | 2 段階（`large` / `small`） | 4 段階（`routine` / `standard` / `hard` / `frontier`） | 修復時に自動変換（`large` → `hard`/`frontier`、`small` → `routine`/`standard`）。元ファイルは `config.json.bak.<timestamp>` へバックアップ。 |
 | 廃止キー（`install_rules`、`rules`、`agents.<name>.install_rules`） | グローバルルール注入制御 | 廃止（プロジェクト単位の `kander init` へ移行） | 修復時に自動削除（元ファイルはバックアップ済み）。 |
 | `config.json` 内インラインカスタム Agent（`agents.<name>.dialect`、`path`、`args` 等） | インライン Schema v1 形式 | `~/.local/share/kander/agents/<name>.json` の Schema v2 ファイル | `kander migrate` ステップ 1 で移行するか、後で `kander agent migrate` を実行。詳細は [Agent 定義](agent-definitions.md)。 |
-| チーム／プロジェクト共通レビュー設定（`review_stages`、`review_mode`、`reviewers`、`combined_review`、`git.branch_mode`、`issue.result_on_done`） | ローカル設定 / overlay | サーバー上の **Project Policy**（`kander project policy show\|set`） | 各プロジェクトのバインド時にローカルの有効設定から自動初期化可能（または `kander project policy init`）。詳細は [Project Policy](project-policy.md)。 |
+| ホストローカルのレビュー設定（`review_mode`、`reviewers`、`combined_review`） | ローカル設定 / overlay | ホストごとのグローバル `config.json` / overlay に保持（Project Policy の対象外） | 不要（ホストごとにローカル保持）。 |
+| チーム／プロジェクト共通ポリシー（`git.branch_mode`、`review_stages`、`agent_language`、`issue.result_on_done`） | ローカル設定 / overlay | サーバー上の **Project Policy**（`kander project policy show\|set`） | 各プロジェクトのバインド時にローカルの有効設定から自動初期化可能（または `kander project policy init`）。詳細は [Project Policy](project-policy.md)。 |
 | グローバル Agent ルール注入（`~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.cursor/rules/kander.mdc`、`~/.agents/*.md`、pi 拡張、`kander-leader` skill） | v1 がグローバルへ書き込み | `kander install` / `kander doctor` が自動整理。v2 は Agent のグローバル設定を変更しない | 各リポジトリで `kander init` を実行し `AGENTS.md`/`CLAUDE.md` をコミット。 |
 | 廃止されたプロジェクト単位の `.kander/` | `.kander/bin/`、`.kander/rules/`、`.kander/config.json`、`.kander/share/terminals/` | グローバルインストールのみ | `kander migrate` で整理を選択すると許可された `.kander/config.json` の設定を `.kander-config.json` へ移行し、`.kander/share/terminals/*.json` を `~/.local/share/kander/terminals/` へ上書きせずコピー（リポジトリ内の `.kander/bin/kander` は一切実行しません）。 |
 

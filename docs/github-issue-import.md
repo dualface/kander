@@ -1,6 +1,6 @@
 # GitHub Issue Import
 
-The `kander issue import NUMBER` command converts a remote GitHub issue into a local Kander card in `backlog/`, storing the raw, untouched remote text in dedicated attachments.
+The `kander issue import NUMBER` command converts a remote GitHub issue into a Kander card in the project's `backlog` state on `kander server`, storing the raw, untouched remote text in dedicated attachments.
 
 The import operation is **idempotent**, **bounded**, and published within a **single exclusive-board transaction**, ensuring a card is never published without its source snapshot.
 
@@ -19,7 +19,7 @@ kander issue import NUMBER [--repo HOST/OWNER/REPO] [--comments]
 - `--repo`: Target repository identity (e.g. `github.com/owner/repo` or `owner/repo`). Reuses existing `gh` CLI credentials without asking for tokens.
 - `--comments`: Fetches the issue conversation thread. Omitted by default to minimize bandwidth.
 - `--type`: Overrides automatic label inference.
-- `--large`: Compatibility option for `SIZE: large` (must agree with derived `SIZE` when decided). Imported cards are always created in directory form.
+- `--large`: Compatibility option for `SIZE: large` (must agree with derived `SIZE` when decided). Imported cards store their source attachments alongside `spec.md` in `project.sqlite`.
 - `--difficulty`, `--risk`, `--scale`: Initial assessment fields (`routine|standard|hard|frontier`, `low|medium|high|critical`, `S|M|L`), working as for `kander new`.
 - `--language`: Sets the card's `LANGUAGE` field (defaults to the configured `agent_language`).
 - The global `--json` emits machine-readable output: `task_id`, `state`, `path`, `existing`, `source_key`, `source_url`, `comments_loaded`.

@@ -115,7 +115,7 @@ kander install
 向导会引导你完成几项基础设置：
 
 - 选择界面语言。
-- 将内置规则文件释放到 `---/.agents/kander/`。Kander v2 不会修改各个 Agent 的全局配置文件。
+- 将内置规则文件释放到 `~/.agents/kander/`。Kander v2 不会修改各个 Agent 的全局配置文件。
 - 选择服务模式。本机单人使用直接选“在本机安装服务”，默认监听 `127.0.0.1:7878`，并注册本地的 server 和 worker 服务。
 
 安装完成后，顺手跑一次体检，确认 Kander 检测到了你的 Agent 和终端启动器：
@@ -145,8 +145,8 @@ kander init --project todo-demo
 
 1. 在 `kander server` 上注册 `todo-demo` 项目，并绑定当前仓库的 `origin` 地址。v2 不再在项目目录下生成本地 `kanban/` 目录，看板数据统一由服务端托管在各项目的 `project.sqlite` 数据库中。
 2. 在项目根目录写入稀疏配置文件 `.kander-config.json`，记录项目绑定信息。
-3. 写入项目规则入口引用：在 `AGENTS.md` 中添加指向 `---/.agents/kander/KANDER-AGENTS.md` 的引用。如果项目已有 `CLAUDE.md`，也会按对应格式处理。
-4. 引导初始化项目策略（`kander project policy init`），包括分支模式、大小卡的审核阶段开关以及 Agent 对话语言。练手项目可选 `main-only` 分支模式，正式项目常用 `main-develop`。本文选 `main-only`，任务分支直接合入 `main`。
+3. 写入项目规则入口引用：在 `AGENTS.md` 中添加指向 `~/.agents/kander/KANDER-AGENTS.md` 的引用。如果项目已有 `CLAUDE.md`，也会按对应格式处理。
+4. 预览本机当前生效的四项项目策略配置（`git.branch_mode`、`review_stages`、`agent_language`、`issue.result_on_done`，其中 `git.branch_mode` 默认为 `main-develop`），输入 `y` 确认上传为项目策略版本 1（也可稍后运行 `kander project policy init`）。练手项目可切换为 `main-only` 让任务分支直接合入 `main`，初始化完成后执行 `kander project policy set git.branch_mode main-only`（或在看板按 `o` →「流程设置」修改）即可。
 
 **记得提交。** `kander init` 不会自动执行任何 Git 写操作。你需要手动把生成的规则入口提交到仓库。`kander init` 的输出会列出它改动的文件。如果其中有 `CLAUDE.md`，也要一起加进 `git add`：
 
@@ -172,20 +172,22 @@ git push
 
 ![配置任务执行与对话模型](images/getting-started/02-execution-models.png)
 
-任务按难度（`DIFFICULTY`）、风险（`RISK`）和范围（`SCALE`）三轴评估，而不只看改动的文件数。执行阶段按 `DIFFICULTY` 分为 `routine` / `standard` / `hard` / `frontier` 四个档位路由到对应的 Agent 与模型；审核阶段按派生的 `SIZE`（Large / Small）控制流程。满足下面任意一条通常算高风险或大卡（Large），拿不准时按大卡处理：
+> 注：截图来自早期 beta 版本（旧的两档布局）；当前 v2 在「任务执行与模型」页按 `DIFFICULTY` 提供 `frontier` / `hard` / `standard` / `routine` 四档执行配置，以及对话 Agent 与启动器设置。
 
-- 涉及多个模块或阶段。
-- 新增或修改跨模块、跨进程的协议或接口。
-- 涉及并发、重试或状态机。
-- 涉及认证、凭据等安全边界。
-- 建卡时还有没定下来的设计选择。
+任务按难度（`DIFFICULTY`）、风险（`RISK`）和范围（`SCALE`）三轴评估，而不只看改动的文件数。执行阶段按 `DIFFICULTY` 分为 `routine` / `standard` / `hard` / `frontier` 四个档位路由到对应的 Agent 与模型；审核阶段按派生的 `SIZE`（Large / Small）控制流程。`SIZE` 仅由 `DIFFICULTY` 和 `SCALE` 派生：当 `DIFFICULTY` 为 `hard` / `frontier` 或 `SCALE` 为 `L` 时派生为 `large`，其余为 `small`；`RISK` 不影响 `SIZE`。拿不准时取高一档的原则**仅适用于 `RISK`**，`DIFFICULTY` 和 `SCALE` 只按具体条件判定。常见三轴示例：
 
-审核默认分为两个阶段（也可在配置中将 `review_mode` 设为 `combined` 合并为单次审核运行）：
+- `DIFFICULTY`（`hard` / `frontier`）：涉及并发、重试、状态机或跨模块不变量（`hard`）；建卡时设计尚未定型或需研究实验（`frontier`）。
+- `SCALE`（`M` / `L`）：跨越多个模块且存在先后依赖或数据迁移（`M`）；分阶段推进或含发布/回滚计划（`L`）。
+- `RISK`（`high` / `critical`）：新增或修改跨模块、跨进程的协议或接口、持久化状态与兼容性（`high`）；涉及认证、凭据等安全边界或不可逆数据变更（`critical`）。
+
+审核默认按角色分为两个阶段（也可在「审核与模型」页或配置中按大/小卡分别将 `review_mode.large` / `review_mode.small` 设为 `combined` 合并为单次审核；各审核阶段的开关 `review_stages` 支持 `auto`、`required`、`skip` 以及由执行 Agent 自审的 `self`）：
 
 - PMQA：关注任务结果是否对齐了任务目标，发现错漏都会提出来。
 - Security：关注代码实现的安全问题，以及被外部攻击的风险点。
 
 ![配置审核角色与模型](images/getting-started/03-review-models.png)
+
+> 注：截图来自早期 beta 版本；当前 v2 的「审核与模型」页已按大/小卡增加「审核模式」（`review_mode`：`separate` / `combined`），而 `review_stages`（`auto` / `required` / `skip` / `self`）在独立的「审核环节」页配置并由服务端项目策略同步。
 
 举例来说，可以用旗舰强模型（如 `opus-5.5-high`）讨论需求和创建任务，执行阶段按难度档位分别搭配强模型与快模型（如 `gpt-6.2-sol-high`），审核阶段用不同厂商的模型做交叉审核（如 PMQA 用 `opus-5.5-medium`，Security 选擅长安全分析又不过度阻断的模型）。具体模型名以当前可用模型为准。
 
@@ -224,6 +226,8 @@ git push
 对于技术细节，比如只用标准库、SQLite 稳定后是否清理纯文本实现，模型会主动列出来让你拍板。你只需简短回复确认：
 
 ![确认技术细节与实现偏好](images/getting-started/06-plan-confirm-details.png)
+
+> 注：早期 beta 截图中提到的任务组（`G1`/`G2`）已在当前 v2 退役；现在的多卡规划直接通过卡片的 `PREREQUISITES` 与 `HANDOFF_TO` 声明依赖和接力顺序。
 
 之所以能这样拆，全靠卡片 2 提前把三层目录边界约束好了：
 
@@ -297,15 +301,15 @@ todo-demo/
 和模型把计划敲定后，加载了 Kander 规则的 Agent 会先给出标准的任务执行选项让你拍板，不会直接冲上去改代码：
 
 1. 确认计划并走看板流程（建卡后由当前会话亲自认领并执行）。
-2. Create cards and authorize Kander to launch their executors.
+2. 确认计划并走看板流程（建卡并授权 Kander 按依赖自动拉起各卡执行 Agent）。
 3. 确认计划并走看板流程（只建卡并留在“待办池”，等你下令再启动）。
 4. 确认计划，跳过看板直接在当前会话修改。
 
-With option 2, preview the dependencies and authorize the selected cards together. The host schedules them as their prerequisites become available.
+选 2 时，可以先预览依赖关系并对选中的卡片一次性授权；前置依赖就绪后，主机将按序自动调度启动后续卡片。
 
 > 选 1 到 3 都会创建任务卡，并出现在任务看板上。为了教程效果，不要选 4。
 
-选好执行方式后，Agent 会创建任务卡，并对任务卡做一遍自审和独立审核。
+选好执行方式后，Agent 会创建任务卡并对每张卡做一遍自审；若卡片满足独立审卡条件（`DIFFICULTY: frontier`、`SCALE: L`、`RISK: critical` 或需求卡），还会追加一次独立审卡。
 
 即便是顶级模型，一次写出来的计划也可能有疏漏。从实践看，走一遍审核有明显改进。一次审核未必能发现所有问题，但反复审核计划本身的边际收益不高。执行过程中暴露出来的问题，后续也有机会修正。
 
@@ -313,9 +317,11 @@ With option 2, preview the dependencies and authorize the selected cards togethe
 
 ![任务卡创建完成，卡片 1 已进入进行中](images/getting-started/08-board-running.png)
 
+> 注：早期 beta 截图中出现的任务组卡片和 `3:or-...` 编排窗口已在当前 v2 退役；现在看板只展示独立任务卡，并通过自动接力调度后续卡片。
+
 看板分为五列：“待办池（Backlog）”、“待处理（Todo）”、“进行中（Working）”、“审核中（Review）”、“已完成（Done）”。
 
-A newly created card stays in backlog until authorized. Creation alone cannot start an executor.
+新建的卡片在获得授权前会停留在“待办池”；仅创建卡片不会自动拉起执行 Agent。
 
 ---
 
@@ -347,21 +353,23 @@ A newly created card stays in backlog until authorized. Creation alone cannot st
 如果你好奇各个 Agent 正在干嘛，在 `tmux` 里按 `Ctrl+b` 再按 `w`，就能打开窗口列表，直接预览和切换所有运行中的窗口：
 ![在 tmux 中按 Ctrl+b w 查看窗口列表](images/getting-started/09-tmux-windows.png)
 
+> 注：截图来自早期 beta，其中高亮的 `3:or-...` 编排窗口已在当前 v2 退役；当前 v2 不会开启编排窗口，只保留看板、对话和任务执行窗口。
+
 可以看到，Kander 为每类角色自动命名并分配了独立窗口，互不干扰：
 
 - `1:kander`：终端看板主界面。
 - `2:chat-...`：刚才讨论规划的对话会话。
-- `4:kb-...`：正在执行具体任务卡的 Agent 窗口，窗口名直接对应卡片标题。
+- `3:kb-...`：正在执行具体任务卡的 Agent 窗口，窗口名直接对应卡片标题。
 
 上下移动光标，就能在下方预览窗口的实时输出。按 `Enter` 可以切进去旁观或手动介入。看完再按 `Ctrl+b` + `w`（或 `Ctrl+b` + `1`）就能切回看板。
 
-After card 1 delivers, Kander can start card 2 under the same authorization.
+卡片 1 交付后，Kander 会在同一份授权下自动启动卡片 2。
 
 ---
 
 ## 审核循环
 
-For a repository-bound task, the executor closes review in the working state. The review column holds the published delivery during integration.
+对于绑定仓库的任务，执行 Agent 会在“进行中（Working）”状态下完成审核闭环；“审核中（Review）”列承载的是已发布待集成的交付物。
 
 很多时候，执行 Agent 自己写代码、自己写测试、自己说“全绿了”，其实暗藏隐患。比如测试只测了 happy path，或者为了过测试顺手把断言写弱了。
 
@@ -423,17 +431,17 @@ Kander 的做法是**把执行和审核物理隔离：**
 2. 卡片完结：卡片移入“已完成”，Kander 自动清理该卡在远程仓库产生的审核证据引用。
 3. Worktree 回收：`kander gc` 回收已完结卡片遗留的本地 Worktree、任务分支和执行记录。它默认只回收完结超过 7 天的卡片。任务全部跑完后想马上回收，先运行 `kander gc --dry-run --older-than 1h` 预览，确认无误后再运行 `kander gc --older-than 1h`。
 
-Read the executor’s completion report and verify the integrated branch. For a shared checkout use `kander start report <task-id>` to inspect the final report, predecessor cleanup and recovery status.
+阅读执行 Agent 的完成报告并核对已合入的目标分支。若使用了共享工作树接力，可运行 `kander start report <task-id>` 查看最终报告、前置清理与恢复状态。
 
 本地启动服务，在浏览器打开 `http://127.0.0.1:8000`，就能看到最终交付的现代风格 Todo 应用，支持添加、筛选、编辑、删除与 SQLite 持久化：
 
 ![浏览器中运行最终交付的 Todo 应用](images/getting-started/14-todo-app-result.png)
 
-Authorize follow-up work separately. Confirm the owning host and terminal state before dismissing a finished executor.
+后续追加的工作应单独授权。在遣散已完成的执行 Agent 前，先确认其所属主机与终态状态。
 
 走完这 5 张卡，你拿到的不只是一个能用的 SQLite 版 Todo 应用，还包括：
 
-- `git log --graph` shows the independent commits and integrations in the target branch.
+- `git log --graph` 清晰呈现了目标分支中的独立提交与集成记录。
 
 ![git log --graph 展示并行分支、独立审核修复与干净合入主干的完整提交历史](images/getting-started/16-git-log.png)
 

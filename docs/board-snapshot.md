@@ -33,7 +33,7 @@ kander list [--agent-status] [--assignee NAME] [--submitter NAME]
 
 ### Task
 
-The optional `claim` field is omitted when there is no claim. The remaining keys are present even when the value is empty. The CLI keeps the schema-1 `size` field. The REST summary also carries explicit `difficulty`, `risk` and `scale` for the [TUI](tui-board-refresh.md).
+The optional `claim`, `flow`, and `handoff_outcome` fields are omitted when absent or empty. The remaining keys are present even when the value is empty. The CLI keeps the schema-1 `size` field. The REST summary also carries explicit `difficulty`, `risk` and `scale` for the [TUI](tui-board-refresh.md).
 
 | Key           | Type           | Value                                                  |
 | ------------- | -------------- | ------------------------------------------------------ |
@@ -42,6 +42,7 @@ The optional `claim` field is omitted when there is no claim. The remaining keys
 | `state`       | string         | `backlog`, `todo`, `working`, `handed_off`, `review`, `done`, `archived`, `trash` |
 | `size`        | string         | `small` or `large` (derived from `DIFFICULTY` and `SCALE` on cards with the assessment lines) |
 | `type`        | string         | the `TYPE` field, for example `Feature`                |
+| `task_group`  | string         | legacy task group ID, empty string for standalone cards |
 | `owner`       | string         | the `OWNER` field (executing agent)                    |
 | `submitter`   | string         | the `SUBMITTER` field (submission identity)           |
 | `request`     | boolean        | true for a [request card](request-cards.md)           |
@@ -52,11 +53,12 @@ The optional `claim` field is omitted when there is no claim. The remaining keys
 | `launcher`    | string         | the part of `window` before the first colon            |
 | `created_at`  | string         | the `CREATED_AT` field                                 |
 | `flow` | object, optional | [Handoff and schedule facts](handoff-contract.md#scheduled-execution-and-reports) including predecessor, successor, authorization and next action |
+| `handoff_outcome` | string, optional | shared-worktree handoff chain outcome (`pending`, `terminated`, `delivered`, or `no_delivery`), omitted when empty |
 | `started_at`  | string         | the `STARTED_AT` field                                 |
 | `finished_at` | string         | the `FINISHED_AT` field                                |
 | `result`      | string         | the `RESULT` field                                     |
 | `revision`    | integer        | the committed revision, equal to `kander show --json`  |
-| `claim`       | object         | optional service claim described below |
+| `claim`       | object, optional | service claim described below |
 | `agent`       | object or null | see [Claim and agent](#claim-and-agent)                                            |
 
 Tasks are ordered by state in board order, then by sort time descending, then by task ID descending. The sort time is `STARTED_AT` for `working` and `review`, `FINISHED_AT` (or the `spec.md` modification time when it is empty) for `done`, and `CREATED_AT` for every other state; a missing value is `-` and sorts after every time. The JSON and text views preserve the same service order.

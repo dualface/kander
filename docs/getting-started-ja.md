@@ -115,7 +115,7 @@ kander install
 ウィザードに従って基本設定を行います。
 
 - 表示言語を選びます。
-- 組み込みルールを `---/.agents/kander/` に展開します。各エージェントのグローバル設定ファイルはそのまま使えます。
+- 組み込みルールを `~/.agents/kander/` に展開します。各エージェントのグローバル設定ファイルはそのまま使えます。
 - サービスの構成を選びます。1 台で使うなら「このマシンにサービスをインストール」を選びます。標準の待受アドレスは `127.0.0.1:7878` で、ローカルの server と worker がサービスとして登録されます。
 
 インストール後は診断を実行し、エージェントとターミナルランチャーが検出されたことを確認します。
@@ -145,8 +145,8 @@ kander init --project todo-demo
 
 1. `kander server` に `todo-demo` を登録し、リポジトリの `origin` URL を紐付けます。v2 はボードをサーバーの各プロジェクト用 `project.sqlite` データベースで一元管理するため、手元のプロジェクトには `kanban/` ディレクトリを作りません。
 2. プロジェクトのルートの `.kander-config.json` に紐付けに必要な設定だけを書き込みます。
-3. `AGENTS.md` に `---/.agents/kander/KANDER-AGENTS.md` への参照を追加します。`CLAUDE.md` があれば、そちらも対応する形式で処理します。
-4. `kander project policy init` でプロジェクトポリシーを設定するよう案内します。ブランチの運用方式、大小のカードごとのレビュー段階、エージェントの会話言語を決めます。練習用には `main-only`、本番では `main-develop` がよく使われます。ここでは `main-only` を選び、タスクブランチを直接 `main` にマージします。
+3. `AGENTS.md` に `~/.agents/kander/KANDER-AGENTS.md` への参照を追加します。`CLAUDE.md` があれば、そちらも対応する形式で処理します。
+4. このホストで現在有効な 4 つのプロジェクトポリシー項目（`git.branch_mode`、`review_stages`、`agent_language`、`issue.result_on_done`。既定の `git.branch_mode` は `main-develop`）をプレビューし、`y` でリビジョン 1 としてアップロードするかを尋ねます（後で `kander project policy init` で初期化することもできます）。練習用プロジェクトでタスクブランチを直接 `main` にマージしたい場合は、初期化後に `kander project policy set git.branch_mode main-only`（またはボードで `o` →「ワークフロー設定」）を実行して `main-only` に切り替えます。
 
 **コミットを忘れずに。** `kander init` は Git への書き込みを行いません。生成されたルール参照は手動でコミットします。`kander init` が表示する変更ファイルに `CLAUDE.md` があれば、それも `git add` に含めます。
 
@@ -172,20 +172,22 @@ git push
 
 ![実装用と会話用のモデル設定](images/getting-started/02-execution-models.png)
 
-タスクは変更ファイル数ではなく、難易度（`DIFFICULTY`）、リスク（`RISK`）、規模（`SCALE`）の 3 軸で評価します。実行時は `DIFFICULTY` の 4 段階（`routine` / `standard` / `hard` / `frontier`）ごとに担当エージェントとモデルを振り分け、レビュー時は派生した `SIZE`（Large / Small）で段階を制御します。次のどれかに当てはまる場合や迷う場合は Large として扱います。
+> 注：このスクリーンショットは初期ベータ版（大小 2 段階）の画面です。現在の v2 の「実行とモデル」画面では `DIFFICULTY` の 4 段階（`frontier` / `hard` / `standard` / `routine`）、会話エージェント、ランチャーを設定します。
 
-- 複数のモジュールや工程にまたがる。
-- モジュール間やプロセス間のプロトコルやインターフェースを追加・変更する。
-- 並行処理、再試行、状態機械を扱う。
-- 認証や認証情報などのセキュリティ境界に関わる。
-- カード作成時に未決の設計判断が残っている。
+タスクは変更ファイル数ではなく、難易度（`DIFFICULTY`）、リスク（`RISK`）、規模（`SCALE`）の 3 軸で評価します。実行時は `DIFFICULTY` の 4 段階（`routine` / `standard` / `hard` / `frontier`）ごとに担当エージェントとモデルを振り分け、レビュー時は派生した `SIZE`（Large / Small）で段階を制御します。`SIZE` は `DIFFICULTY` と `SCALE` からのみ派生し、`DIFFICULTY` が `hard` / `frontier` または `SCALE` が `L` のとき `large`、それ以外は `small` になります（`RISK` は `SIZE` に影響しません）。迷ったときに上位を選ぶルールも **`RISK` にのみ適用**され、`DIFFICULTY` と `SCALE` は条件のみで判断します。各軸の代表例は次のとおりです。
 
-レビューは既定で次の二段階です（設定で `review_mode` を `combined` にすると 1 回のレビュー実行にまとめることもできます）。
+- `DIFFICULTY`（`hard` / `frontier`）：並行処理、再試行、状態機械、モジュール横断の不変条件を扱う（`hard`）；カード作成時に未決の設計判断や調査が残っている（`frontier`）。
+- `SCALE`（`M` / `L`）：複数モジュールにまたがる依存作業やデータ移行を含む（`M`）；段階的な進行やリリース・ロールバック計画を伴う（`L`）。
+- `RISK`（`high` / `critical`）：モジュール間・プロセス間のプロトコルやインターフェース変更、永続状態や互換性に関わる（`high`）；認証や認証情報などのセキュリティ境界や不可逆なデータ変更に関わる（`critical`）。
+
+レビューは既定で役割ごとに二段階で実行します（「レビューとモデル」画面または設定で規模別に `review_mode.large` / `review_mode.small` を `combined` にすると 1 回のレビューにまとめることもできます。各段階の `review_stages` は `auto`、`required`、`skip` に加え、実装担当自身が確認する `self` にも対応しています）。
 
 - PMQA は成果物をタスクの目標と照らし合わせ、誤りや抜けを指摘します。
 - Security は実装上のセキュリティ問題や、外部から攻撃を受けるリスクを調べます。
 
 ![レビューの役割とモデルの設定](images/getting-started/03-review-models.png)
+
+> 注：このスクリーンショットは初期ベータ版の画面です。現在の v2 の「レビューとモデル」画面には規模別の「レビューモード」（`review_mode`：`separate` / `combined`）があり、`review_stages`（`auto` / `required` / `skip` / `self`）は別の「レビューステージ」画面（サーバーの Project Policy で共有）で設定します。
 
 一例として、要件の相談とカード作成には最上位モデル（例: `opus-5.5-high`）、実装には難易度段階に応じて高性能モデルと高速モデル（例: `gpt-6.2-sol-high`）を使い分け、レビューでは実装と別ベンダーのモデルでクロスレビュー（例: PMQA に `opus-5.5-medium`、Security にセキュリティ分析が得意で作業を過度に止めないモデル）を行うと効果的です。具体的なモデル名は利用可能な最新モデルに合わせて調整してください。
 
@@ -224,6 +226,8 @@ Web の Todo アプリをゼロから作ります。
 標準ライブラリだけを使うか、SQLite が安定した後にプレーンテキスト版を削除するか、といった技術的な選択肢はモデルが提示します。短く答えて決めましょう。
 
 ![技術的な選択肢と実装方針を確認](images/getting-started/06-plan-confirm-details.png)
+
+> 注：初期ベータ版の画面には廃止された旧タスクグループ（`G1`/`G2`）の表記がありますが、現在の v2 ではタスクグループを廃止し、`PREREQUISITES` と `HANDOFF_TO` で複数カードを直接スケジュールします。
 
 この分割が可能なのは、カード 2 の時点で三つの層の境界をファイル単位で決めたからです。
 
@@ -297,15 +301,15 @@ Todo の追加、完了と未完了の切り替え、削除ができる基本的
 モデルと計画を固めると、Kander のルールを読み込んだエージェントは、コードを変更する前に実行方法を選ぶよう求めます。
 
 1. 計画を承認し、ボードにカードを作って現在のセッションで引き受け、実行する。
-2. Create cards and authorize Kander to launch their executors.
+2. 計画を承認してカードを作成し、依存順での実行エージェント起動を Kander に認可する。
 3. 計画を承認してカードだけ作り、指示があるまでバックログに置く。
 4. 計画を承認し、ボードを経由せず現在のセッションで直接変更する。
 
-With option 2, preview the dependencies and authorize the selected cards together. The host schedules them as their prerequisites become available.
+2 を選ぶと、依存関係をプレビューしたうえで選択したカードをまとめて認可できます。前提タスクが揃い次第、ホストが順にスケジュールして起動します。
 
 > 1～3 ならカードが作成され、ボードに表示されます。このガイドでは 4 は選ばないでください。
 
-実行方法を選ぶと、エージェントはカードを作成し、自己レビューと独立レビューを行います。
+実行方法を選ぶと、エージェントはカードを作成してすべてのカードに自己レビューを行い、必要な条件（`DIFFICULTY: frontier`、`SCALE: L`、`RISK: critical`、またはリクエストカード）に該当する場合は独立したカードレビューも実施します。
 
 高性能なモデルでも、最初の計画には抜けがあり得ます。経験上、一度レビューすると大きく改善します。一度ですべての問題を見つけられるとは限りませんが、計画のレビューだけを繰り返しても効果は次第に小さくなります。実装中に判明した問題はその段階でも修正できます。
 
@@ -313,9 +317,11 @@ With option 2, preview the dependencies and authorize the selected cards togethe
 
 ![カードの作成が完了し、カード 1 が作業中になった状態](images/getting-started/08-board-running.png)
 
+> 注：初期ベータ版の画面には廃止された旧タスクグループと `3:or-...` オーケストレーターウィンドウが写っていますが、現在の v2 では通常のカードと自動ハンドオフのみを使用します。
+
 ボードにはバックログ（Backlog）、着手待ち（Todo）、作業中（Working）、レビュー中（Review）、完了（Done）の五つの列があります。
 
-A newly created card stays in backlog until authorized. Creation alone cannot start an executor.
+新しく作成したカードは認可されるまでバックログにとどまります。カードを作成しただけでは実行エージェントは起動しません。
 
 ---
 
@@ -347,21 +353,23 @@ A newly created card stays in backlog until authorized. Creation alone cannot st
 各エージェントの作業を見たいときは、`tmux` で `Ctrl+b` に続けて `w` を押します。ウィンドウ一覧から各画面をプレビューして切り替えられます。
 ![tmux で Ctrl+b w を押してウィンドウ一覧を表示](images/getting-started/09-tmux-windows.png)
 
+> 注：初期ベータ版のスクリーンショットには廃止された `3:or-...` オーケストレーターウィンドウが含まれていますが、現在の v2 ではオーケストレーターウィンドウは開かず、ボード・チャット・`kb-...` 実行ウィンドウのみを使用します。
+
 Kander が役割ごとに独立したウィンドウを割り当て、自動で名前を付けています。
 
 - `1:kander` はターミナルのボード本体です。
 - `2:chat-...` は先ほど計画を相談したチャットです。
-- `4:kb-...` は個々のカードの実装担当です。ウィンドウ名はカードのタイトルに対応します。
+- `3:kb-...` は個々のカードの実装担当です。ウィンドウ名はカードのタイトルに対応します。
 
 カーソルを上下に動かすと、下部にリアルタイムの出力が表示されます。`Enter` で選んだ画面に入り、様子を見たり手動で介入したりできます。`Ctrl+b` + `w`（または `Ctrl+b` + `1`）でボードに戻ります。
 
-After card 1 delivers, Kander can start card 2 under the same authorization.
+カード 1 の引き渡しが終わると、同じ認可のもとで Kander がカード 2 を自動起動できます。
 
 ---
 
 ## レビューの流れ
 
-For a repository-bound task, the executor closes review in the working state. The review column holds the published delivery during integration.
+リポジトリに紐付けたタスクでは、実装担当が「作業中（Working）」状態の間にレビューを完了させます。「レビュー中（Review）」列は、統合に向けて公開済みの成果物を保持する状態です。
 
 同じエージェントが実装とテストの両方を書いて「すべて通った」と報告しても、正常系しかテストしていなかったり、テストを通すためにアサーションを弱めていたりすることがあります。
 
@@ -423,17 +431,17 @@ Kander は**実装とレビューの実行環境を分離します。**
 2. カードを完了へ移します。Kander がこのカードのレビュー証跡用にリモートリポジトリに作った参照を自動で整理します。
 3. Worktree を整理します。`kander gc` は終了したカードのローカル Worktree、タスクブランチ、実行記録のうち残っているものを削除します。既定では終了から 7 日を過ぎたカードが対象です。もっと早く片付けるには、`kander gc --dry-run --older-than 1h` で対象を確認し、問題がなければ `kander gc --older-than 1h` を実行します。
 
-Read the executor’s completion report and verify the integrated branch. For a shared checkout use `kander start report <task-id>` to inspect the final report, predecessor cleanup and recovery status.
+実装担当の完了報告を確認し、統合先ブランチを検証します。共有ワークツリーを使った場合は `kander start report <task-id>` で最終報告、前段カードのクリーンアップ、リカバリー状態を確認できます。
 
 ローカルでサーバーを起動し、ブラウザーで `http://127.0.0.1:8000` を開きます。完成した Todo アプリにはモダンなテーマが適用され、追加、絞り込み、編集、削除、SQLite への永続化ができます。
 
 ![ブラウザーで動く完成版 Todo アプリ](images/getting-started/14-todo-app-result.png)
 
-Authorize follow-up work separately. Confirm the owning host and terminal state before dismissing a finished executor.
+後続の追加作業は改めて認可します。完了した実装担当を終了する前に、担当ホストと終了状態を確認してください。
 
 5 枚を終えると、SQLite 版の Todo アプリとともに次のものが手に入ります。
 
-- `git log --graph` shows the independent commits and integrations in the target branch.
+- `git log --graph` で、統合先ブランチに残った個別のコミットと統合履歴を確認できます。
 
 ![git log --graph に並行ブランチ、独立レビュー後の修正、メインへのマージが並ぶ](images/getting-started/16-git-log.png)
 

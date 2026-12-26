@@ -163,7 +163,7 @@ A manual `rebuild` request can attach an unclaimed designated successor to a dif
 
 ## Formal Verification and Downstream Integration
 
-The core handoff invariants are formalized and proved in [HandoffContract](../formal/KanderFormal/Machines/HandoffContract.lean) and [HandoffContract proofs](../formal/KanderFormal/Proofs/HandoffContract.lean), with generated Go kernel `internal/statemachine/handoffcontract/zz_generated.go`, and integrated into the unified production route model ([workflow-entry-coverage.md](workflow-entry-coverage.md)). Ordinary CLI/TUI `start` and manual `claim` refuse handoff cards until the user-facing launch flow is enabled. The [client worktree model](formal-verification-worker-client.md#client-worktree-continuation-cleanup-rebind-and-delivery) covers the host-side transitions.
+The core handoff invariants are formalized and proved in [HandoffContract](../formal/KanderFormal/Machines/HandoffContract.lean) and [HandoffContract proofs](../formal/KanderFormal/Proofs/HandoffContract.lean), with generated Go kernel `internal/statemachine/handoffcontract/zz_generated.go`, and integrated into the unified production route model ([workflow-entry-coverage.md](workflow-entry-coverage.md)). Direct `kander start <task-id>`, manual `claim`, and ordinary `resume` refuse handoff cards; handoff chains start through the scheduled authorization flow (`kander start plan`/`authorize`, or the TUI/Web preview confirmation). The [client worktree model](formal-verification-worker-client.md#client-worktree-continuation-cleanup-rebind-and-delivery) covers the host-side transitions.
 
 ## Cumulative tail delivery
 

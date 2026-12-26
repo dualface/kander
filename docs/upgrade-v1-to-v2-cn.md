@@ -64,11 +64,12 @@ kander migrate --from ~/works/demo-app
 
 | 配置类别 | v1 存储方式 | v2 行为 | 你需要做什么 |
 | --- | --- | --- | --- |
-| 个人偏好（`language`、`agent_language`、`launcher`、`tui.*`、`agents.<name>.config_dir`、`agents.claude.executor_code_mode`） | 全局 `config.json` | 完整保留在全局 `config.json` | 无需手动操作。 |
+| 个人偏好（`language`、`launcher`、`tui.*`、`agents.<name>.config_dir`、`agents.claude.executor_code_mode`；本地 `agent_language` 作为回退） | 全局 `config.json` | 完整保留在全局 `config.json`（项目未设置 Project Policy 时以本地 `agent_language` 作为回退与初始值） | 无需手动操作。 |
 | 执行档位（`kanban_agents.large`/`small`、`models.kanban.<agent>.large_*`/`small_*`） | 两档（`large` / `small`） | 四档（`routine` / `standard` / `hard` / `frontier`） | 修复时自动折叠（`large` → `hard`/`frontier`，`small` → `routine`/`standard`），原文件备份至 `config.json.bak.<timestamp>`。 |
 | 退役配置键（`install_rules`、`rules`、`agents.<name>.install_rules`） | 控制全局规则写入 | 已退役（改为项目级 `kander init` 显式启用） | 修复时自动清理，原文件已备份。 |
 | `config.json` 内联自定义 Agent（`agents.<name>.dialect`、`path`、`args` 等） | 内联 Schema v1 字段 | `~/.local/share/kander/agents/<name>.json` 独立 Schema v2 文件 | 在 `kander migrate` 第 1 步确认迁移，或稍后运行 `kander agent migrate`。详见 [Agent 定义](agent-definitions.md)。 |
-| 团队/项目审核策略（`review_stages`、`review_mode`、`reviewers`、`combined_review`、`git.branch_mode`、`issue.result_on_done`） | 本地配置 / 项目 overlay | 服务端 **项目策略（Project Policy）**（`kander project policy show\|set`） | 绑定各项目时可自动从本地有效配置初始化（或运行 `kander project policy init`）。详见 [项目策略](project-policy.md)。 |
+| 本机审核配置（`review_mode`、`reviewers`、`combined_review`） | 本地配置 / 项目 overlay | 保留在各主机全局 `config.json` / 项目 overlay（不属于 Project Policy） | 无需手动操作，按主机本地保留。 |
+| 团队/项目策略配置（`git.branch_mode`、`review_stages`、`agent_language`、`issue.result_on_done`） | 本地配置 / 项目 overlay | 服务端 **项目策略（Project Policy）**（`kander project policy show\|set`） | 绑定各项目时可自动从本地有效配置初始化（或运行 `kander project policy init`）。详见 [项目策略](project-policy.md)。 |
 | 全局 Agent 规则注入（`~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.cursor/rules/kander.mdc`、扁平 `~/.agents/*.md`、pi 扩展、`kander-leader` skill） | v1 写入全局目录 | `kander install` / `kander doctor` 自动清理；v2 不再修改任何 Agent 全局配置目录 | 在各仓库执行 `kander init` 并提交 `AGENTS.md`/`CLAUDE.md`。 |
 | 已退役的项目级 `.kander/` 安装 | `.kander/bin/`、`.kander/rules/`、`.kander/config.json`、`.kander/share/terminals/` | 仅保留单机全局安装 | 在 `kander migrate` 中选择清理：允许的 `.kander/config.json` 键自动迁入 `.kander-config.json`，`.kander/share/terminals/*.json` 可选不覆盖复制到 `~/.local/share/kander/terminals/`，且**绝不执行**仓库内 `.kander/bin/kander`。 |
 
@@ -83,7 +84,7 @@ kander migrate --from ~/works/demo-app
    - **绑定到 `origin` 远程仓库**（有安全 `origin` 时推荐）：支持多主机协同。
    - **仅本机绑定（`--local`）**：适用于单机仓库，或 `origin` 含多 URL / 凭据的场景。
 3. 若检测到旧 `.kander/` 或 `.kander/share/terminals/`，按提示选择清理配置或复制自定义终端定义。
-4. 选择是否自动将本地有效审核配置初始化为服务端 **Project Policy**。
+4. 选择是否自动将本地有效策略配置初始化为服务端 **Project Policy**。
 5. 向导会自动探测本机运行中服务端的实际数据目录（兼容自定义 `--data` 端口）或上传至远端服务端完成导入，随后执行绑定（写入 `.kander-config.json`、登记 `host.json`、写入 `AGENTS.md`/`CLAUDE.md` 规则引用）。在本机服务器模式且没有可用服务管理器（或本机服务端尚未启动）且未被 `HostInstallPolicy` 禁用时，向导会在导入前沿用所选监听地址自动启动本机 `kander server`。
 6. **处理未完成的旧版任务组**：若导入的 v1 看板包含未完成任务组（`unfinished_task_groups`），`kander migrate` 会输出与 `kander server import` 相同的提示与可复制给 Agent 的转换提示词（指向 `rules/snippets/legacy-group-conversion.md`），不阻塞导入或其他非任务组卡片（即使后续绑定失败也会输出）。
 7. **按提示将规则文件提交到启动分支**（任务按 `git.branch_mode` 从 `develop` 或 `main` 启动，规则文件须提交到该分支；命令限定了 `--only`，不会把你此前暂存的其他代码一并提交）：

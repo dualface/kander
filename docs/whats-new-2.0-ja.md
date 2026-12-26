@@ -20,7 +20,7 @@ Kander 2.0 ではボードデータの保存先をリポジトリ内の `kanban/
 
 ### 複数ホスト実行
 
-1台の `kander server` に複数マシンの `kander worker` を接続できます。`kander host list` でオンラインのホストを確認し、`kander start --host <ホスト名>` で実行先マシンを指定できます。詳細は [Distributed server](distributed-server.md) を参照してください。
+1台の `kander server` に複数マシンの `kander worker` を接続できます。`kander host list` でオンラインのホストを確認し、`kander start --host <ホスト名> <task-id>` で実行先マシンを指定できます。詳細は [Distributed server](distributed-server.md) を参照してください。
 
 ### モデルルーティングとレビューモード
 

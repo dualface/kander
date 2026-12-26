@@ -55,7 +55,7 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 | `tasks_fts` | `tasks` と同期する FTS5 trigram 仮想テーブル（タイトルの部分一致検索）。 |
 | `task_documents` | `spec.md`、`plan.md`、`report.md`、レビューコピーおよびバイナリ添付（`BLOB`）。 |
 | `group_documents` | 内部制御データ、レビュー証跡および読み取り専用の履歴記録。 |
-| `claims`, `start_orders` | タスクの担当権リースおよび認可済み開始オーダー。 |
+| `claims`, `group_claims`, `start_orders` | タスクの担当権リース、保持されている履歴タスクグループリース（読み取り専用、`kander server retirement` で検査）、および認可済み開始オーダー。 |
 | `receipts`, `roster_parts`, `import_records` | 冪等レシート、生存名簿パート、v1 インポート記録。 |
 | `project_policy`, `project_policy_audit`, `binding_audit`, `rename_audit` | プロジェクトポリシー、監査ログ、リポジトリ再バインドとプロジェクト名変更の監査ログ。 |
 | `event_outbox`, `pending_control_events` | `<data>/events.sqlite` へ再生されるイベントアウトボックスおよび制御イベント引き継ぎ行。 |
@@ -93,6 +93,20 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 
 ---
 
-## Review artifacts
+## 5. レビューアーティファクト
 
-**バイナリアーティファクト**：`Tx.PutTaskDocument` / `Tx.PutGroupDocument` は base64 変換なしでバイナリ添付を `BLOB` として無損保存します。
+**バイナリアーティファクト**：`Tx.PutDocument` / `Tx.PutGroupDocument` は base64 変換なしでバイナリ添付を `BLOB` として無損保存します。
+
+## 6. 旧カードへの初回台帳書き込み
+
+旧カードとは、旧バイナリで開始されたカードを指します。スキーマ 1 の開始試行（start attempt）を持ちますが、永続化された遷移記録はありません。現在の実行レコードは読み取りのたびに合成され、初回書き込みによって永続レコードへ変換されます。以下の規則により、それ以降もカードが正しく動作し続けます：
+
+- **書き込み元**：初回書き込みは `RecordExecutionWindowEntry`、`RecordExecutionSessionEntry`、`BeginTakeoverEntry`、内部の `stageWindowRestore`、または再取得（reclaim）から発生します（`RecordExecutionProcess` はテスト互換用の補助関数としてのみ存在します）。
+- **試行原本は不変**：開始試行の `pending.json` と `result.json` は決して変更されません。
+- **レコードは完了事実を保持**：実行中の試行から合成されたレコードは `FinishedRevision` を引き継ぎます。読み取り側はそのリビジョンを下回る実行中レコードを拒否するためです。
+- **レコードはカードと一致**：`OWNER`、`SESSION`、`WINDOW` はカードから取得します。
+- **旧引き継ぎ（takeover）には専用レコードを付与**：`OWNER` は試行原本が固定するアイデンティティの一部であるため、カードの `OWNER` が試行と異なる場合は派生 ID を持つレコードとして読み取られます。初回書き込みは、そのレコード、試行の `handed-off` 原本、および試行からそのレコードへの `handoff` リンク 1 件を保存し、呼び出し元自身のリンクをその後に続けます。`SESSION` や `WINDOW` のみの変更では新しいレコードは不要です。
+- **合成プレフィックスは固定**：永続化されたリンクはプレフィックスの後ろから採番されるため、プレフィックスは現在のカード状態に依存せず、長さは開始試行によって定まります。永続リンクが 1 件でも存在すると、claim や reclaim が追加するリンクは先頭の永続リンクからカードの事実を読み取ります。このため旧引き継ぎリンクは合成せず必ず永続化します。
+- **旧再取得（reclaim）にはマーク付きリンクを付与**：1.0.0 の `kander move <id> working --owner <agent>` を解放前の `review/` カードへ実行した場合、handoff なしで `OWNER`、`STARTED_AT` と claim 行のみが書き込まれ、`SESSION` と `WINDOW` はそのまま残りました。このようなカードのプレフィックス末尾には、`Unrecorded` が設定されカードのサイクルを指す合成 `reclaim` リンクが付き、現在レコードはそのサイクルの `reclaim` レコードになります。カード独自のセッションは持たず、`kander resume --agent` で置き換えられます。`OWNER` は同一のままでも構いません。
+- **旧再取得として読み取られる条件**：開始試行が生存レコードまたは handoff を残しており、プレフィックス末尾のサイクルが現在と異なり、かつカードに 2 行以上の claim 行があることが条件です。2 行目の claim 行なしにサイクルだけが変わった場合はチェーンに含めません。永続リンクがある場合は、プレフィックス末尾のサイクルは先頭永続リンクの `FromCycle` となり、先頭リンクが派生レコードを指すため、初回書き込み後も同じプレフィックスが維持されます。`Unrecorded` マークは永続化されません（JSON 表現を持たず、永続リンクに載せることもできません）。
+- **検証は一切緩和されない**：読み取り側はすべての永続レコードを原本と照合し続けるため、`FinishedRevision` を失ったレコードや `OWNER` が変わった永続レコードは引き続き破損として扱われます。

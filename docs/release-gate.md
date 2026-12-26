@@ -18,7 +18,7 @@ Each platform has:
 - `filters`: a fixed `-run` or `-skip` pattern per package. macOS skips `^TestModelCompositeStates$` in `internal/board`; Windows skips `^TestModel` in `internal/board` and runs only `^TestWindows` in `internal/remote` (`docs/model-test.md`).
 - `shards`: each with a name, an estimate in seconds, and entries.
 
-An entry names a package by its repository-relative directory and selects tests in one of three ways:
+An entry names a package by its repository-relative directory and selects tests in one of four ways:
 
 | Entry | Runs |
 | --- | --- |
@@ -33,7 +33,7 @@ One shard per platform is `common`: it also runs the build, `go vet ./...`, the 
 
 `go run ./scripts/gateshards matrix` checks the plan and prints the matrix; the gate's `plan` job runs it, so a plan that breaks a rule fails the gate before any test starts. The rules: one common and one rest shard per platform; a package is listed whole once, or split with exactly one owner whose skip list equals the union of its disjoint `tests` entries; a package with a `-run` filter is never split; a package split on one platform is whole on another. `TestCommittedPlanIsValid` checks the committed plan too.
 
-The last rule exists for checks a `TestMain` makes over a whole-package run: `internal/server` fails when its tests together did not compare every write route, unless `-run` is set. An owner call passes `-run .`, so a split package skips that check; ubuntu never splits a package, so the check runs there in every gate.
+The last rule exists as a safeguard for any whole-package checks a `TestMain` makes when `-run` is unset (the former `internal/server` task-index write-route `TestMain` check was retired during the SQLite cutover, with route and workflow coverage now checked by `server/routes_test.go` and `internal/server/workflow_coverage_gate_test.go`). An owner call passes `-run .`, so a split package skips whole-package `TestMain` checks; `scripts/gateshards/plan.go` still enforces that every split package runs whole on at least one platform, and ubuntu never splits a package, so whole-package runs happen there in every gate.
 
 ## Running a shard
 
