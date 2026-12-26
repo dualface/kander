@@ -51,6 +51,7 @@
   "setup.server_unreachable": "无法连接 {{.V0}}",
   "setup.service_failed": "失败",
   "setup.service_install_failed": "安装 {{.V0}} 服务失败：{{.V1}}",
+  "setup.msix_services": "Microsoft Store 版不注册自启动服务。",
   "setup.service_manager_unavailable": "服务管理器不可用：{{.V0}}",
   "setup.service_newer": "运行 {{.V0}}，比当前 kander（{{.V1}}）新，未降级",
   "setup.service_restarted": "已升级并重启",

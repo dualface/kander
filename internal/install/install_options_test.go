@@ -450,9 +450,14 @@ func TestHostWizardSkipsServerAndListsOnlyEnabledServices(t *testing.T) {
 
 func stubPackaged(t *testing.T, value bool) {
 	t.Helper()
-	previous := packaged
-	packaged = func() bool { return value }
-	t.Cleanup(func() { packaged = previous })
+	SetPackagedForTest(t, value)
+}
+
+func TestPackagedWizardShowsNoServiceRegistration(t *testing.T) {
+	stubPackaged(t, true)
+	summary := confirmSummary(WizardInput{Manager: "Task Scheduler"}, WizardChoice{Local: true, Listen: DefaultListen})
+	testassert.Contains(t, summary, config.Text("setup.msix_services"), "summary: %s", summary)
+	testassert.NotContains(t, summary, "Task Scheduler", "summary: %s", summary)
 }
 
 func TestPackagedIsFalseForTestProcess(t *testing.T) {

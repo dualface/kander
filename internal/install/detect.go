@@ -31,6 +31,13 @@ var packaged = detectPackaged
 
 func Packaged() bool { return packaged() }
 
+func SetPackagedForTest(t testing.TB, value bool) {
+	t.Helper()
+	previous := packaged
+	packaged = func() bool { return value }
+	t.Cleanup(func() { packaged = previous })
+}
+
 type HostInstallPolicy struct {
 	IgnoreHomebrewKander bool
 	NoServer             bool

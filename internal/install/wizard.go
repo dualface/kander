@@ -376,7 +376,9 @@ func confirmSummary(in WizardInput, choice WizardChoice) string {
 		kinds = append(kinds, "worker")
 	}
 	services := strings.Join(kinds, ", ")
-	if len(kinds) == 0 {
+	if Packaged() {
+		services = config.Text("setup.msix_services")
+	} else if len(kinds) == 0 {
 		services = config.Text("setup.wizard_summary_none")
 	} else if in.Manager != "" {
 		services += " (" + in.Manager + ")"

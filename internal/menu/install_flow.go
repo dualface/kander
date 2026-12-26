@@ -235,20 +235,22 @@ func wizardInput() install.WizardInput {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if serviceManagerAvailable(ctx) == nil {
+	if ServiceManagerAvailable(ctx) == nil {
 		in.Manager = svcinstall.Manager()
 	}
 	in.Listen = install.DefaultListen
-	if !in.NoServer {
-		if inst, found, err := lookupService(ctx, svcinstall.KindServer); err == nil && found && inst.Managed {
-			in.ServerService = true
-			if listen := servicectl.ServiceListen(inst.Spec); listen != "" {
-				in.Listen = listen
+	if !install.Packaged() {
+		if !in.NoServer {
+			if inst, found, err := lookupService(ctx, svcinstall.KindServer); err == nil && found && inst.Managed {
+				in.ServerService = true
+				if listen := servicectl.ServiceListen(inst.Spec); listen != "" {
+					in.Listen = listen
+				}
 			}
 		}
-	}
-	if inst, found, err := lookupService(ctx, svcinstall.KindWorker); err == nil && found && inst.Managed {
-		in.WorkerService = true
+		if inst, found, err := lookupService(ctx, svcinstall.KindWorker); err == nil && found && inst.Managed {
+			in.WorkerService = true
+		}
 	}
 	in.Upgrades = pendingUpgrades(in.ServerURL)
 	cwd, _ := os.Getwd()
@@ -381,6 +383,9 @@ func RunPendingV1Guide() StartupInstallOutcome {
 }
 
 func pendingUpgrades(serverURL string) []install.ProcessUpgrade {
+	if install.Packaged() {
+		return nil
+	}
 	var out []install.ProcessUpgrade
 	running := version.String()
 	policy := install.CurrentHostInstallPolicy()

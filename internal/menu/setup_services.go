@@ -72,6 +72,9 @@ var (
 var serviceStepTimeout = 2 * time.Minute
 
 func ServiceManagerAvailable(ctx context.Context) error {
+	if install.Packaged() {
+		return errors.New(config.Text("setup.msix_services"))
+	}
 	return serviceManagerAvailable(ctx)
 }
 
@@ -132,8 +135,11 @@ func setupServicesWith(choice ServerChoice, quietProgress bool, r *SetupResult) 
 		}
 		out = append(out, server)
 	}
-	if err := serviceManagerAvailable(ctx); err != nil {
-		reason := config.Text("setup.service_manager_unavailable", err.Error())
+	if err := ServiceManagerAvailable(ctx); err != nil {
+		reason := err.Error()
+		if !install.Packaged() {
+			reason = config.Text("setup.service_manager_unavailable", reason)
+		}
 		return append(out, ServiceOutcome{Kind: svcinstall.KindWorker, Skipped: reason})
 	}
 	if choice.Mode == ServerModeLocal {

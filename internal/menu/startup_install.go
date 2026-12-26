@@ -71,7 +71,7 @@ func servicesMissing() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if serviceManagerAvailable(ctx) != nil {
+	if ServiceManagerAvailable(ctx) != nil {
 		return false
 	}
 	for _, kind := range kinds {

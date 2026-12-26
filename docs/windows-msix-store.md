@@ -26,7 +26,7 @@ All of this applies only while `install.Packaged()` is true; every other install
 
 - Updates belong to the Store. Packaged installs skip Kander's background TUI upgrade reminder check (`install.Packaged()` resolves to `InstallMethodStore`), and Kander never downloads or replaces its own executable.
 - No PATH copy. The bare-TUI startup copy question (`install.CheckStartupCopy`) is skipped, and `kander install` does not copy the binary and prints no PATH hint: the execution alias is already on PATH, and a copy outside the package would leave the Store's update channel. Kander has no project install, so the Store package is the only `kander` of such a machine.
-- No managed boot service. `kander service install server|worker` explicitly refuses Microsoft Store installs (`service.msix_refused`).
+- The installer and doctor skip scheduled task registration. You can run `kander server start` for a local board or connect to a remote server. Kander starts the worker on demand. Starting Kander again does not reopen setup to register missing services or restart older processes. `kander service install server|worker` explicitly refuses Microsoft Store installs (`service.msix_refused`).
 - Uninstall leaves binary removal to Windows Settings. `kander uninstall` cleans managed rules and global references, skips removing the packaged MSIX executable, and prints the hint to uninstall via Windows Settings.
 
 ## Build

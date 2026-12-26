@@ -51,6 +51,7 @@
   "setup.server_unreachable": "cannot reach {{.V0}}",
   "setup.service_failed": "failed",
   "setup.service_install_failed": "Installing the {{.V0}} service failed: {{.V1}}",
+  "setup.msix_services": "Microsoft Store edition skips startup services.",
   "setup.service_manager_unavailable": "no service manager: {{.V0}}",
   "setup.service_newer": "runs {{.V0}}, newer than this kander ({{.V1}}); not downgraded",
   "setup.service_restarted": "upgraded and restarted",

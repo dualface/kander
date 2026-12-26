@@ -51,6 +51,7 @@
   "setup.server_unreachable": "{{.V0}} に接続できません",
   "setup.service_failed": "失敗",
   "setup.service_install_failed": "{{.V0}} サービスのインストールに失敗しました：{{.V1}}",
+  "setup.msix_services": "Microsoft Store 版は自動起動サービスを登録しません。",
   "setup.service_manager_unavailable": "サービスマネージャーを使えません：{{.V0}}",
   "setup.service_newer": "{{.V0}} を実行中。この kander（{{.V1}}）より新しいため、ダウングレードしません",
   "setup.service_restarted": "アップグレードして再起動しました",
