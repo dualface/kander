@@ -4,30 +4,38 @@
 
 ## Kander v2 Server Snapshot
 
-On 2026-12-14 at 10:02 Singapore time (UTC+8), one Kander v2 server (`2.0.0-beta.17`) hosted **9 registered projects with 4,377 task cards**. **4,222 cards were completed (96.5%)**. Of those, 262 had a completion date in the past 7 calendar days and 1,387 in the past 30.
+On 2026-12-26 at 22:18 Singapore time (UTC+8), one Kander 2.0 server (`2.0.0-rc.6`) hosted **17 registered projects** (13 with cards) and **5,544 task cards**. **5,373 cards were completed (96.9%)**. Of those, 743 had a completion date in the past 7 calendar days and 2,031 in the past 30.
 
 | Project | Cards | Completed | Completion rate | Open | Archived | Trash | Completed in 7 days | Completed in 30 days |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `quicktui` | 2,990 | 2,877 | 96.2% | 25 | 76 | 12 | 161 | 593 |
-| `kander` | 664 | 638 | 96.1% | 3 | 20 | 3 | 51 | 408 |
-| `zos-go` | 331 | 329 | 99.4% | 0 | 2 | 0 | 18 | 46 |
-| `golf` | 329 | 316 | 96.0% | 0 | 12 | 1 | 29 | 278 |
-| `kander-commercial` | 33 | 32 | 97.0% | 1 | 0 | 0 | 1 | 32 |
-| `golf-api` | 16 | 16 | 100.0% | 0 | 0 | 0 | 0 | 16 |
-| `golf-legacy-server` | 14 | 14 | 100.0% | 0 | 0 | 0 | 2 | 14 |
+| `quicktui` | 3,342 | 3,235 | 96.8% | 18 | 77 | 12 | 237 | 755 |
+| `kander` | 820 | 796 | 97.1% | 1 | 20 | 3 | 89 | 392 |
+| `golf` | 441 | 428 | 97.1% | 0 | 12 | 1 | 28 | 275 |
+| `zos-go` | 378 | 376 | 99.5% | 0 | 2 | 0 | 9 | 86 |
+| `zombie-v2` | 186 | 177 | 95.2% | 3 | 6 | 0 | 177 | 177 |
+| `quick-pixijs` | 157 | 150 | 95.5% | 3 | 4 | 0 | 118 | 150 |
+| `game-vauban` | 90 | 82 | 91.1% | 7 | 1 | 0 | 82 | 82 |
+| `golf-api` | 38 | 38 | 100.0% | 0 | 0 | 0 | 0 | 38 |
+| `kander-commercial` | 34 | 33 | 97.1% | 1 | 0 | 0 | 0 | 23 |
+| `golf-legacy-server` | 29 | 29 | 100.0% | 0 | 0 | 0 | 2 | 29 |
+| `quick-pixijs-compare` | 18 | 18 | 100.0% | 0 | 0 | 0 | 0 | 18 |
+| `agy-accounts` | 6 | 6 | 100.0% | 0 | 0 | 0 | 1 | 6 |
+| `quick-compress` | 5 | 5 | 100.0% | 0 | 0 | 0 | 0 | 0 |
+| `golf-miniapp` | 0 | 0 | — | 0 | 0 | 0 | 0 | 0 |
 | `quicktui-marketing` | 0 | 0 | — | 0 | 0 | 0 | 0 | 0 |
 | `quicktui-mono` | 0 | 0 | — | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **4,377** | **4,222** | **96.5%** | **29** | **110** | **16** | **262** | **1,387** |
+| `ullage-win` | 0 | 0 | — | 0 | 0 | 0 | 0 | 0 |
+| **Total** | **5,544** | **5,373** | **96.9%** | **33** | **122** | **16** | **743** | **2,031** |
 
-- The 29 open cards span 12 in `backlog`, 3 in `todo`, 9 in `working`, and 5 in `review`. `quicktui` accounts for 25. Three `kander` cards are in review, and one `kander-commercial` card is in the backlog.
-- The 110 archived cards record 58 cancellations, 39 duplicates, and 13 decisions to leave an issue unfixed. Another 16 cards are in `trash`.
-- `quicktui` accounts for 68.1% of all completed cards and 161 of the 262 completions in the 7-day window.
+- The 33 open cards span 16 in `backlog`, 5 in `todo`, 11 in `working`, and 1 in `review`: `quicktui` (18), `game-vauban` (7), `zombie-v2` (3), `quick-pixijs` (3), `kander` (1, working), and `kander-commercial` (1, backlog).
+- The 122 archived cards record 67 cancellations, 42 duplicates, and 13 decisions to leave an issue unfixed. Another 16 cards are in `trash`.
+- `quicktui` accounts for 60.2% of all completed cards (3,235 of 5,373) and 237 of the 743 completions in the 7-day window.
 
 ### Snapshot method
 
-- Read the local server's project registry and fetched an unfiltered task list for each project through `GET /api/v1/projects/{project}/tasks`. The task IDs in each state matched the card files in the corresponding server board (at the time of the `2.0.0-beta.17` snapshot, boards used per-project card files before migrating to `project.sqlite`). Project names are registry names. See [Listing projects and task cards](distributed-server.md#listing-projects-and-task-cards).
+- Read the local server's project registry via `GET /api/v1/projects` and fetched an unfiltered task list for each project through `GET /api/v1/projects/{project}/tasks` (each project board is stored in `project.sqlite` under the server data directory). Empty boards are included in the project count, and project names are registry names. See [Listing projects and task cards](distributed-server.md#listing-projects-and-task-cards).
 - Completion rate divides cards with result `completed` by the full card count, including open, archived, and trashed cards. Every completed card in this snapshot was in `done`. For an empty board, the completion rate is undefined.
-- The date windows use `completed_at` from December 8 and November 15, respectively, through the December 14 morning snapshot in Singapore time. Six completed cards on `quicktui` lack a completion date. They contribute to the cumulative count and are excluded from both date windows.
+- The date windows use `completed_at` from December 20 and November 27, respectively, through the December 26 snapshot in Singapore time (UTC+8). Six completed cards on `quicktui` lack a completion date. They contribute to the cumulative count and are excluded from both date windows.
 
 ## Historical v1 Review and Model Study
 

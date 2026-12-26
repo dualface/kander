@@ -54,7 +54,7 @@ From a checkout already bound to the project, run `kander list working` to see c
 kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value: length}) | from_entries'
 ```
 
-For a completion count, use the `completed` result. To count completions over a week or month, use the `finished_at` field and set the date window in your time zone. On one server observed on December 14, 2026, `quicktui` had 2,877 completed cards out of 2,990 and recorded 161 completions in the 7-day window. See the [production data and counting method](production-stats.md#kander-v2-server-snapshot).
+For a completion count, use the `completed` result. To count completions over a week or month, use the `finished_at` field and set the date window in your time zone. On one server observed on December 26, 2026, `quicktui` had 3,235 completed cards out of 3,342 and recorded 237 completions in the 7-day window. See the [production data and counting method](production-stats.md#kander-v2-server-snapshot).
 
 ## Tune the Executing Agent
 

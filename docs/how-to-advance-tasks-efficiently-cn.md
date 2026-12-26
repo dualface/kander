@@ -54,7 +54,7 @@
 kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value: length}) | from_entries'
 ```
 
-统计累计完成量时，数一数 `result` 为 `completed` 的卡。统计近期完成量时，再按当地时间筛选 `finished_at`。2026 年 12 月 14 日上午，QuickTUI 的 2,990 张卡里已有 2,877 张完成，其中近 7 天完成 161 张。[数据与口径](production-stats-cn.md)
+统计累计完成量时，数一数 `result` 为 `completed` 的卡。统计近期完成量时，再按当地时间筛选 `finished_at`。2026 年 12 月 26 日，QuickTUI 的 3,342 张卡里已有 3,235 张完成，其中近 7 天完成 237 张。[数据与口径](production-stats-cn.md)
 
 ## 调整执行任务的 Agent
 

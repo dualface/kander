@@ -15,11 +15,11 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 > **Born from real engineering**  
 > Kander has been used in production on [QuickTUI](https://quicktui.ai/) since August 2026. Code conflicts, race conditions, and complex bugs have shaped its agent scheduling, independent review, and crash recovery.
 >
-> On 2026-12-14, one Kander v2 server hosted **9 projects** and **4,377 task cards**. The QuickTUI board accounted for **2,877** completions. [Project counts and definitions](docs/production-stats.md#kander-v2-server-snapshot)
+> On 2026-12-26, one Kander 2.0 server hosted **17 projects** and **5,544 task cards**. The QuickTUI board accounted for **3,235** completions. [Project counts and definitions](docs/production-stats.md#kander-v2-server-snapshot)
 >
 > | Completed cards | In the past 7 days | In the past 30 days |
 > | --- | --- | --- |
-> | **4,222** (96.5%) | **262** | **1,387** |
+> | **5,373** (96.9%) | **743** | **2,031** |
 >
 > The v1 study through 2026-10-29 covered **2,477** completed cards and **2,865** independent review runs across five projects. **51%** of review batches found must-fix issues. [Historical review and model data](docs/production-stats.md#historical-v1-review-and-model-study)
 >

@@ -49,7 +49,7 @@
 kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value: length}) | from_entries'
 ```
 
-누적 완료량은 `result`가 `completed`인 카드를 셉니다. 주간 또는 월간 완료량은 `finished_at`을 현지 시간으로 변환해 기간을 지정합니다. 2026년 12월 14일 오전 `quicktui` 보드의 전체 카드 2,990장 중 2,877장이 완료됐고 그중 최근 7일간 완료된 카드는 161장이었습니다. [프로젝트별 통계와 집계 방법](production-stats-ko.md)
+누적 완료량은 `result`가 `completed`인 카드를 셉니다. 주간 또는 월간 완료량은 `finished_at`을 현지 시간으로 변환해 기간을 지정합니다. 2026년 12월 26일 `quicktui` 보드의 전체 카드 3,342장 중 3,235장이 완료됐고 그중 최근 7일간 완료된 카드는 237장이었습니다. [프로젝트별 통계와 집계 방법](production-stats-ko.md)
 
 ## 실행 에이전트 설정하기
 

@@ -54,7 +54,7 @@
 kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value: length}) | from_entries'
 ```
 
-完了数は `result` が `completed` のカードを数えます。期間を指定する場合は `finished_at` を現地時間に換算して絞り込みます。2026 年 12 月 14 日午前の QuickTUI ボードでは、全 2,990 枚のうち 2,877 枚が完了し、直近 7 日間の完了数は 161 枚でした。[集計方法とデータ](production-stats-ja.md)
+完了数は `result` が `completed` のカードを数えます。期間を指定する場合は `finished_at` を現地時間に換算して絞り込みます。2026 年 12 月 26 日の QuickTUI ボードでは、全 3,342 枚のうち 3,235 枚が完了し、直近 7 日間の完了数は 237 枚でした。[集計方法とデータ](production-stats-ja.md)
 
 ## 実行 Agent の調整
 

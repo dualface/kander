@@ -355,7 +355,7 @@ todo-demo/
 
 在项目目录里运行 `kander list working` 和 `kander list review`，可以分别查看进行中和审核中的卡片。想看整个项目，运行 `kander list --json`；如果想在浏览器里查看看板，也可以运行 `kander web` 启动本地 Web 界面。需要做脚本集成或事件自动化时，所有输入型子命令支持 `--schema` 自描述与 `-` 从标准输入读取，还可以配合 `kander event list/tail`、`kander hook`（Webhook / Exec 事件钩子）与 `kander server export` 使用。按 `state` 分组能看出卡片在哪一列，按 `result` 统计 `completed` 能算出累计完成量。
 
-以 2026 年 12 月 14 日的 QuickTUI 看板为例，2,990 张卡中有 2,877 张已完成，另有 76 张归档、12 张废弃。还需要跟进的是剩下的 **25 张**，其中 9 张进行中、2 张审核中。要看最近一周交付了多少张，再按 `finished_at` 筛选已完成卡。12 月 8 日到 14 日上午，这个看板完成了 **161 张**。[查看 9 个项目的统计明细](production-stats-cn.md)
+以 2026 年 12 月 26 日的 QuickTUI 看板为例，3,342 张卡中有 3,235 张已完成，另有 77 张归档、12 张废弃。还需要跟进的是剩下的 **18 张**，其中 7 张进行中、1 张审核中。要看最近一周交付了多少张，再按 `finished_at` 筛选已完成卡。12 月 20 日到 26 日，这个看板完成了 **237 张**。[查看 17 个项目的统计明细](production-stats-cn.md)
 
 如果你好奇各个 Agent 正在干嘛，在 `tmux` 里按 `Ctrl+b` 再按 `w`，就能打开窗口列表，直接预览和切换所有运行中的窗口：
 ![在 tmux 中按 Ctrl+b w 查看窗口列表](images/getting-started/09-tmux-windows.png)

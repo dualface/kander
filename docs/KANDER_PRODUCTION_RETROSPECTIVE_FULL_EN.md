@@ -10,7 +10,7 @@
 **Task/work-record repository:** `dualface/quicktui-mono-kanban`  
 **Kander repository:** `dualface/kander`
 
-On December 14, 2026, a Kander v2 server hosted 4,377 cards across nine registered projects. Of the 4,222 completed cards, 2,877 belonged to QuickTUI. The [server snapshot](production-stats.md#kander-v2-server-snapshot) gives the project breakdown and completion windows.
+On December 26, 2026, a Kander 2.0 server hosted 5,544 cards across 17 registered projects. Of the 5,373 completed cards, 3,235 belonged to QuickTUI. The [server snapshot](production-stats.md#kander-v2-server-snapshot) gives the project breakdown and completion windows.
 
 ---
 

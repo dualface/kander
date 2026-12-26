@@ -355,7 +355,7 @@ todo-demo/
 
 프로젝트 디렉터리에서 `kander list working`을 실행하면 진행 중인 카드, `kander list review`를 실행하면 리뷰 중인 카드를 볼 수 있습니다. 전체 프로젝트는 `kander list --json`으로 확인하고, 브라우저에서 보드를 보려면 `kander web`으로 로컬 웹 UI를 열 수도 있습니다. 스크립트 자동화나 이벤트 연동이 필요하면 입력 명령의 `--schema` 및 `-` 표준 입력 지원과 함께 `kander event list/tail`, `kander hook`(Webhook / Exec 이벤트 훅), `kander server export`를 활용할 수 있습니다. `state`로 묶으면 열별 분포를 알 수 있고 `result`가 `completed`인 카드를 세면 누적 완료 건수를 알 수 있습니다.
 
-2026년 12월 14일 QuickTUI 보드의 카드 2,990장 중 2,877장은 완료됐고 76장은 보관됐으며 12장은 휴지통에 있었습니다. 계속 확인해야 할 나머지 **25장** 중 9장은 진행 중, 2장은 리뷰 중이었습니다. 최근 한 주의 완료 건수를 보려면 완료된 카드를 `finished_at`으로 필터링하세요. 12월 8일부터 14일 오전까지 **161장**이 완료됐습니다. [9개 프로젝트 통계 보기](production-stats-ko.md)
+2026년 12월 26일 QuickTUI 보드의 카드 3,342장 중 3,235장은 완료됐고 77장은 보관됐으며 12장은 휴지통에 있었습니다. 계속 확인해야 할 나머지 **18장** 중 7장은 진행 중, 1장은 리뷰 중이었습니다. 최근 한 주의 완료 건수를 보려면 완료된 카드를 `finished_at`으로 필터링하세요. 12월 20일부터 26일까지 **237장**이 완료됐습니다. [17개 프로젝트 통계 보기](production-stats-ko.md)
 
 각 에이전트가 하는 일을 보려면 `tmux`에서 `Ctrl+b`를 누른 뒤 `w`를 누르세요. 창 목록을 열어 실행 중인 창을 미리 보고 전환할 수 있습니다.
 ![tmux에서 Ctrl+b w로 창 목록 보기](images/getting-started/09-tmux-windows.png)

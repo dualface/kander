@@ -4,7 +4,7 @@
 
 Kander is not a multi-agent demo. It is a workflow system that has been shaped by real software development.
 
-Since August 2026, Kander has been used continuously on **QuickTUI**, a cross-platform product covering iOS, Android, backend services, networking, authentication, code generation, testing, and integration work. A Kander v2 server snapshot on 2026-12-14 recorded **4,222 completed cards out of 4,377** across nine registered projects. The `quicktui` board accounted for **2,877** completions. See the [v2 server snapshot](production-stats.md#kander-v2-server-snapshot) for the counts and method.
+Since August 2026, Kander has been used continuously on **QuickTUI**, a cross-platform product covering iOS, Android, backend services, networking, authentication, code generation, testing, and integration work. A Kander 2.0 server snapshot on 2026-12-26 recorded **5,373 completed cards out of 5,544** (96.9%) across 17 registered projects. The `quicktui` board accounted for **3,235** completions. See the [server snapshot](production-stats.md#kander-v2-server-snapshot) for the counts and method.
 
 That matters because many of Kander's core ideas did not come from a whiteboard. They came from actual failures, review findings, race conditions, broken assumptions, integration conflicts, and recovery cases encountered during day-to-day development.
 

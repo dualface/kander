@@ -11,7 +11,7 @@
 - **작업과 실행 기록 저장소** `dualface/quicktui-mono-kanban`
 - **Kander 저장소** `dualface/kander`
 
-2026년 12월 14일, Kander v2 서버 한 대에 등록된 9개 프로젝트에는 카드가 4,377장 있었다. 완료한 4,222장 중 2,877장이 QuickTUI 작업이었다. 프로젝트별 내역과 기간별 완료 건수는 [서버 집계](production-stats-ko.md#kander-v2-서버-현황)에서 확인할 수 있다.
+2026년 12월 26일, Kander 2.0 서버 한 대에 등록된 17개 프로젝트에는 카드가 5,544장 있었다. 완료한 5,373장 중 3,235장이 QuickTUI 작업이었다. 프로젝트별 내역과 기간별 완료 건수는 [서버 집계](production-stats-ko.md#kander-v2-서버-현황)에서 확인할 수 있다.
 
 ---
 
