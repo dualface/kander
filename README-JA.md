@@ -4,7 +4,7 @@
 
 # Kander
 
-厳格なルール駆動型マルチ Agent 並行開発。独立レビューと品質ゲートを標準装備し、自動化された納品品質を徹底担保。
+ルール駆動のマルチ Agent 並行開発ツール。独立レビューゲート、タスク自動リレー、複数プロジェクト・複数ホスト対応のボードを提供。
 
 [English](README.md) | [简体中文](README-CN.md) | **日本語** | [한국어](README-KO.md)
 
@@ -29,11 +29,11 @@
 
 ### 主な機能
 
-- **独立レビューゲート・統合レビュー・自己レビュー**：実装とレビューを物理分離。個別（`PMQA` / `Security`）、初回統合レビュー（`combined`）、実行 Agent による自己レビュー（`self`）に対応し、PMQA が仕様不整合やステートマシン欠陥、誤ったテスト通過（false-green）を阻止。
-- **4 段階難易度ルーティングとコンフリクト検知**：3 軸評価（`DIFFICULTY` / `RISK` / `SCALE`）に基づく 4 段階の実行ルーティングと Git ブランチ重複の静的解析で安全な並行実行を実現。
-- **端末・ワークスペース分離とローカル Web UI**：Git Worktree と `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` による並行分離に加え、ターミナルカンバン（`kander`）とローカルブラウザ UI（`kander web`）の両方を提供。
-- **拡張可能なプラグイン・イベント基盤**：宣言的 Schema v2 Agent プラグインとラッパースクリプト（`kander agent`）、永続 Protocol 19 SQLite イベントログ（`kander event`）、サーバー/ワーカー両対応の Webhook・Exec CLI フック（`kander hook`）、CLI の `--json` / `-` `stdin` / `--schema` および HTTP `/api/v1` JSON API を完備。
-- **SQLite 分散サーバーと設定不要の GitHub 連携**：`kander server`（`project.sqlite` + `events.sqlite`）と `kander worker` が複数ホストの実行を調停し、ローカル `gh` 認証で Issue の閲覧・取り込み・進捗同期に対応。
+- **独立レビューゲートと柔軟なレビューモード**：実装とレビューを分離し、個別レビュー（`PMQA` / `Security`）、初回統合レビュー（`combined`）、実行 Agent による自己レビュー（`self`）に対応。マージ前に仕様不整合、ステートマシン欠陥、誤ったテスト通過（false-green）を阻止します。
+- **タスク自動リレーと並行スケジューリング**：`DIFFICULTY` / `RISK` / `SCALE` に基づき 4 段階（`routine` / `standard` / `hard` / `frontier`）へモデルを振り分け。前提タスク（`PREREQUISITES`）や共有ワークツリー引き継ぎ（`HANDOFF_TO`）で複数カードを連結し、認可後は順番に自動起動します。並行作業は Git Worktree で分離し重複チェックを行います。
+- **複数ホスト実行とプロジェクト横断ボード**：1 台の `kander server` で全プロジェクトのボードを管理し、複数マシンの `kander worker` で分担実行（`kander start --host <ホスト名> <task-id>`）。ターミナルボード（`kander`、`p` で全プロジェクトの進行中タスクを表示）とローカル Web UI（`kander web`）の両方を備えています。
+- **マルチ Agent・イベントフック・GitHub 連携**：10 種類の組み込み CLI Agent に加えカスタムプラグイン（`kander agent`）や端末バックエンド（`herdr-core` / `herdr` / `luvus` / `tmux` / `dsh`）に対応。永続イベントストリーム（`kander event`）と Webhook / Exec CLI フック（`kander hook`）、およびローカル `gh` 認証を使った GitHub Issue 連携を提供します。
+- **スクリプト連携と HTTP API**：主要コマンドが `--json` 出力、`-` による標準入力、`--schema` 自己記述に対応し、HTTP `/api/v1` API も利用できます。
 
 ## 1. クイックスタート
 
@@ -64,10 +64,10 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 
 4 ステップで始められます:
 
-1. Agent セッションを新規に開き、そこで要件やタスクを議論し、目標と受け入れ条件を明確にします。Agent の Plan モードの利用を推奨します。
-2. タスクが確定すると、Agent（Kander ルール導入後）がカンバンフローでタスクを起動するか確認します。承認するとタスクが自動作成・起動されます。
-3. 要件が複数ある場合は、要件ごとにステップ 1-2 を繰り返し、継続的にタスクを手配・起動します。
-4. コマンドラインインターフェースでタスクの状態を確認します:
+1. プロジェクトの Git リポジトリで `kander init --project <プロジェクト名>` を実行してサーバーに紐付け、生成された `AGENTS.md`（または `CLAUDE.md`）のルール参照をコミットします。
+2. Agent セッションを開き、要件・目標・受け入れ条件を議論します（Agent の Plan モード推奨）。
+3. 内容が確定すると、Agent がタスクカードを作成して起動を確認します（複数カードの依存・リレー構成もまとめて認可できます）。
+4. `kander`（ターミナルボード）または `kander web`（ローカル Web UI）で進捗とプロジェクト横断状況を確認します:
 
 ```sh
 kander
@@ -98,20 +98,21 @@ kander
 
 - `kander`：対話型ターミナルカンバンを開く。
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：ローカル Web UI（ボード、プロジェクト横断 `Projects` / `In flight` ビュー、GitHub Issues、設定、ワークフロー、Doctor、Agents、Hooks 管理）を起動。既定ではループバックのみで待ち受け、`--listen` で信頼できる LAN・Tailscale・VPN ネットワークに公開し、`--allow-host` で許可するホスト名を追加できます。通信は平文の HTTP のため、公開サーバーでは使用しないでください。
-- `kander doctor`：環境依存、Agent・Hook 定義、ランチャー、サービス、ルール設定の診断と修復。
-- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：Kander 1.x → 2.0 の対話型アップグレードウィザードを実行・再実行（設定移行サマリー、旧 `kanban/` プロジェクトの一括スキャン取り込みとバインド、2.0 利用ガイドの表示。`--guide` は利用ガイドを直接出力し `--json` にも対応）。
+- `kander init --project <プロジェクト名> [--local]`：現在の Git リポジトリをサーバープロジェクトにバインドし、ルール参照ファイル（`AGENTS.md` / `CLAUDE.md`）を書き出す。
+- `kander doctor`：環境依存、Agent・Hook 定義、ランチャー、バックグラウンドサービス、設定を診断・修復。
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：Kander 1.x → 2.0 のアップグレードウィザードを実行・再実行（設定移行サマリー、旧 `kanban/` プロジェクトの一括取り込みとバインド、2.0 ガイド表示。`--guide` はガイドを直接出力し `--json` にも対応）。
 - `kander project <list|show|rename|rebind|policy>`：サーバー上のプロジェクト一覧・詳細確認（オフライン `list --data <DIR>` を含む）、名称変更、リポジトリ再バインド、プロジェクトポリシー管理。
-- `kander agent <list|show|check|migrate>`：組み込みおよびグローバルの Schema v2 Agent 定義の一覧表示、正規 JSON の出力（`show [--builtin] <name>`）、検証と任意の検出プローブ（`check [--probe-discovery] <name>`）、旧 `config.json` 設定の移行（`migrate`）。
-- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：`kander server` / `kander worker` のイベント駆動 Webhook・Exec CLI フックを管理し、配信履歴の確認、テスト実行（`test --event-file -` / `--schema` 対応）、過去イベントの再送を行う。
-- `kander event <list|tail>`：Protocol 19 の過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）を、プロジェクト登録やサービス自動起動なしで読み取り専用実行。
-- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`：分散 SQLite ボードサーバー（`project.sqlite` / `events.sqlite`）の運用、v1 取り込み、読み取り専用エクスポート、廃止封存の確認、オフライン保守。
-- **自動化とスクリプト連携**：単体 `kander`、`web`、`worker`、`service run`、および `--guide` なしの対話型 `kander migrate` を除く全コマンドがグローバル `--json` 出力に対応。22 箇所の単一ファイル入力すべてで `-` による有界 `stdin` をサポートし、16 個の JSON 入力コマンドすべてがプロジェクト未バインドで使える `--schema` 自己記述を提供。
+- `kander agent <list|show|check|migrate>`：組み込みおよびカスタム Agent 定義の一覧表示、JSON 出力（`show [--builtin] <name>`）、検証と検出プローブ（`check [--probe-discovery] <name>`）、旧 `config.json` 設定の移行。
+- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：`kander server` / `kander worker` の Webhook・Exec CLI イベントフックを管理し、配信履歴の確認、テスト実行（`test --event-file -` / `--schema` 対応）、イベント再送を行う。
+- `kander event <list|tail>`：ボードの過去イベント検索（`list`）およびライブイベントのテキスト／NDJSON ストリーミング（`tail`）。
+- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`：バックグラウンドボードサーバーの運用、1.x 取り込み、読み取り専用エクスポート、廃止状態の確認、オフライン保守。
+- **自動化とスクリプト連携**：対話型の `kander`、`web`、`worker`、`service run`、および `--guide` なしの `kander migrate` を除くコマンドがグローバル `--json` 出力に対応。単一ファイル入力は `-` による `stdin` 読み込みを、JSON 入力コマンドはプロジェクト未バインドの `--schema` 自己記述をサポート。
 
 ## 3. GitHub 連携
 
 プロジェクトを GitHub リポジトリに紐づけるには [GitHub CLI](https://cli.github.com/)（`gh`）が必要です。Kander はトークンを要求・読み取り・保存せず、`gh` が管理する認証情報をそのまま利用します。
 
-端末ボードで `g` を押すと、GitHub Issue の一覧がオーバーレイで開きます。
+端末ボードで `g` を押すか、`kander web` の `Issues` 画面を開くと、GitHub Issue の閲覧・取り込み・同期が行えます。
 
 ## 4. よくある質問 (FAQ)
 
@@ -125,7 +126,7 @@ kander
 
 #### Q: 未完了タスクの進捗状況を確認するにはどうすればよいですか？
 
-**A:** Kander ルールを読み込んだ Agent を起動し、「未完了のタスクカードの現在の状態はどうなっていますか？」と直接尋ねてください。
+**A:** `kander`（`p` で全プロジェクトの進行中タスクを表示）や `kander web` の `In flight` 画面で確認するか、Kander ルールを読み込んだ Agent に未完了カードの状況を尋ねてください。
 
 ## 5. 応用ドキュメント
 

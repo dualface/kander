@@ -4,7 +4,7 @@
 
 # Kander
 
-Strict rule-driven multi-agent parallel development with built-in independent review and delivery gates to ensure automated delivery quality.
+Rule-driven multi-agent parallel development with independent review gates, automatic task handoff, and one shared board across projects and machines.
 
 **English** | [简体中文](README-CN.md) | [日本語](README-JA.md) | [한국어](README-KO.md)
 
@@ -29,11 +29,11 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 
 ### Key Features
 
-- **Independent Review Gates, Combined & Self-Review Modes**: Physical isolation between execution and review with separate (`PMQA` / `Security`), first-round combined (`combined`), or executing-agent self-review (`self`) modes. PMQA catches semantic and state-machine bugs, blocking false-green tests.
-- **Four-Tier Routing & Conflict-Aware Scheduling**: 3-axis card assessment (`DIFFICULTY`, `RISK`, `SCALE`) routes execution across four difficulty tiers, while static Git overlap analysis enforces safe parallel execution.
-- **Terminal, Workspace & Browser UI**: Isolated parallel agent execution via Git Worktrees and `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` containers, paired with both the terminal kanban (`kander`) and the local browser UI (`kander web`).
-- **Extensible Plugin & Event Architecture**: Declarative Schema v2 Agent plugins with wrapper scripts (`kander agent`), persistent Protocol 19 SQLite event logs (`kander event`), dual-host Webhook and Exec CLI event hooks (`kander hook`), and full CLI `--json`, `-` `stdin`, `--schema`, and HTTP `/api/v1` JSON interfaces.
-- **SQLite Distributed Server & Zero-Token GitHub Integration**: `kander server` (`project.sqlite` + `events.sqlite`) and `kander worker` coordinate multi-host execution; GitHub integration reuses local `gh` credentials to browse, import, and sync issues directly from the board.
+- **Independent Review Gates & Flexible Modes**: Separate execution from review with independent (`PMQA` / `Security`), first-round combined (`combined`), or executing-agent self-review (`self`) modes—catching logic defects, state-machine bugs, and false-green tests before merge.
+- **Automatic Task Handoff & Parallel Scheduling**: Route cards across four difficulty tiers (`routine` / `standard` / `hard` / `frontier`), chain multi-card work with prerequisites (`PREREQUISITES`) or shared-worktree handoff (`HANDOFF_TO`) so Kander starts steps in order after authorization, and isolate parallel runs in Git Worktrees with branch-overlap checks.
+- **Multi-Host Execution & Cross-Project Boards**: One `kander server` hosts all your projects while `kander worker` runs tasks across multiple machines (`kander start --host <name> <task-id>`). Track progress from the terminal board (`kander`, press `p` for all in-flight tasks) or the local browser UI (`kander web`).
+- **Multi-Agent Ecosystem, Event Hooks & GitHub Issues**: Ships with 10 built-in CLI agents plus custom agent plugins (`kander agent`) and terminal backends (`herdr-core` / `herdr` / `luvus` / `tmux` / `dsh`), ordered event streaming (`kander event`) with Webhook and Exec CLI hooks (`kander hook`), and zero-token GitHub Issue browsing, import, and sync via `gh`.
+- **Scriptable CLI & HTTP API**: Supports global `--json` output, bounded `-` `stdin` file input, board-free `--schema` self-discovery, and a stable HTTP `/api/v1` API.
 
 ## 1. Quick Start
 
@@ -64,10 +64,10 @@ On first launch, if not yet installed, an interactive wizard starts. Once instal
 
 Four steps to get going:
 
-1. Start an agent session and discuss the requirement or task there, making the goal and acceptance criteria clear. The agent's Plan mode is recommended.
-2. Once the task is confirmed, the agent (with Kander rules loaded) confirms whether to launch it through the kanban flow. Confirm, and the task is created and started automatically.
-3. When you have multiple requirements, repeat steps 1-2 for each one, continuously scheduling and launching tasks.
-4. Check task status with the command-line interface:
+1. In your Git repository, run `kander init --project <name>` to bind the project to your server, then commit the generated `AGENTS.md` (or `CLAUDE.md`) rule reference.
+2. Start an agent session and discuss the requirement, making the goal and acceptance criteria clear. The agent's Plan mode is recommended.
+3. Once confirmed, the agent creates the task card(s) and launches them through Kander (including authorized dependency or handoff chains when you queue multiple tasks).
+4. Monitor tasks in the terminal board (`kander`) or local browser UI (`kander web`):
 
 ```sh
 kander
@@ -97,21 +97,22 @@ Further reading: [What's New in Kander 2.0](docs/whats-new-2.0.md) | [How to Adv
 ## 2. Key Commands
 
 - `kander`: Open the interactive terminal kanban board.
-- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`: Start the local Web UI (board, cross-project `Projects` / `In flight` views, GitHub issues, settings, workflow chart, doctor, agents, and hooks). It listens on loopback by default; use `--listen` to serve a trusted LAN, Tailscale, or VPN network, and `--allow-host` to accept additional host names. The connection is plain HTTP, so never expose it on a public server.
-- `kander doctor`: Check and repair environment dependencies, agent and hook definitions, launchers, services, and rules configuration.
-- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`: Run or re-run the interactive Kander 1.x to 2.0 upgrade wizard (configuration migration summary, batch v1 `kanban/` project import and binding, and localized 2.0 usage guide; `--guide` prints the usage guide directly and supports `--json`).
+- `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`: Start the local Web UI (board, cross-project `Projects` / `In flight` views, GitHub issues, settings, workflow chart, doctor, agents, and hooks). Listens on loopback by default; use `--listen` for a trusted LAN, Tailscale, or VPN network and `--allow-host` for additional host names. Plain HTTP—never expose it on a public server.
+- `kander init --project <name> [--local]`: Bind the current Git repository to a server project and write the project rule references (`AGENTS.md` / `CLAUDE.md`).
+- `kander doctor`: Check and repair environment dependencies, agent and hook definitions, launchers, background services, and configuration.
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`: Run or re-run the Kander 1.x to 2.0 upgrade wizard (configuration migration summary, batch `kanban/` import and binding, and 2.0 guide; `--guide` prints the guide directly and supports `--json`).
 - `kander project <list|show|rename|rebind|policy>`: List or inspect server projects (including offline `list --data <DIR>`), rename or rebind repositories, and manage server-backed Project Policy settings.
-- `kander agent <list|show|check|migrate>`: Inspect built-in and global Schema v2 agent plugins, export canonical JSON (`show [--builtin] <name>`), validate definitions and probe discovery (`check [--probe-discovery] <name>`), or migrate legacy `config.json` agent entries (`migrate`).
-- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`: Manage event-driven Webhook and Exec CLI hooks across `kander server` and `kander worker`, inspect deliveries, dry-run/fire tests (`test --event-file -` / `--schema`), and replay historical events.
-- `kander event <list|tail>`: Query Protocol 19 historical events (`list`) or stream live events as text or NDJSON (`tail`) without triggering project registration or service startup.
-- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`: Operate the distributed SQLite board server (`project.sqlite` and `events.sqlite`), import v1 boards, export read-only snapshots, inspect retirement sealing, and run offline maintenance.
-- **Automation & Scripting**: Every command (except bare `kander`, `web`, `worker`, `service run`, and interactive `kander migrate` without `--guide`) supports global `--json` output; all 22 single-file CLI inputs accept `-` for bounded `stdin`; and all 16 JSON-input commands support board-free `--schema` self-discovery.
+- `kander agent <list|show|check|migrate>`: Inspect built-in and custom agent definitions, export JSON (`show [--builtin] <name>`), run preflight checks (`check [--probe-discovery] <name>`), or migrate legacy `config.json` agent entries.
+- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`: Manage Webhook and Exec CLI event hooks on `kander server` and `kander worker`, inspect deliveries, run tests (`test --event-file -` / `--schema`), and replay events.
+- `kander event <list|tail>`: Read historical board events (`list`) or stream live events as text or NDJSON (`tail`).
+- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`: Operate the background board server, import 1.x boards, export read-only snapshots, inspect retirement status, and run offline maintenance.
+- **Automation & Scripting**: Most commands support global `--json` output (excluding interactive `kander`, `web`, `worker`, `service run`, and interactive `migrate` without `--guide`); single-file inputs accept `-` for bounded `stdin`, and JSON-input commands support board-free `--schema` self-discovery.
 
 ## 3. GitHub Integration
 
 Linking a project to a GitHub repository needs the [GitHub CLI](https://cli.github.com/) (`gh`). Kander never asks for, reads, or stores a token; it reuses the credentials `gh` already manages.
 
-On the terminal board, press `g` to open the GitHub issue list in an overlay.
+Press `g` on the terminal board—or open `Issues` in `kander web`—to browse, import, and sync GitHub issues.
 
 ## 4. Frequently Asked Questions (FAQ)
 
@@ -125,7 +126,7 @@ On the terminal board, press `g` to open the GitHub issue list in an overlay.
 
 #### Q: How do I check the progress and status of unfinished tasks?
 
-**A:** Start an agent (with Kander rules loaded) and directly ask for the current status and progress of any unfinished task cards.
+**A:** Open `kander` (press `p` for in-flight tasks across all projects) or `kander web` (`In flight`), or ask any agent session with Kander rules loaded for the current status of unfinished cards.
 
 ## 5. Advanced Documentation
 

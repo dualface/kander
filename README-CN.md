@@ -4,7 +4,7 @@
 
 # Kander
 
-强规则驱动的多 Agent 并行开发，内置独立审查与交付门禁，充分保障自动化交付质量。
+规则驱动的多 Agent 并行开发工具：独立审查门禁、任务自动接力，一个看板管理所有项目与多台主机。
 
 [English](README.md) | **简体中文** | [日本語](README-JA.md) | [한국어](README-KO.md)
 
@@ -30,11 +30,11 @@
 
 ### 核心特性
 
-- **独立审查门禁、合并审查与自审模式**：执行与审查物理隔离，支持分阶段（`PMQA` / `Security`）、首轮合并审查（`combined`）以及执行 Agent 自审（`self`）模式。PMQA 拦截语义与状态机缺陷及假绿测试。
-- **四档难度路由与冲突感知调度**：基于三维度卡片评估（`DIFFICULTY` / `RISK` / `SCALE`）按 4 档难度路由执行器，静态分析 Git 分支重叠与文件边界，受控并发杜绝写冲突。
-- **终端隔离与本地 Web 看板**：基于 Git Worktree 与 `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` 隔离并行执行，同时提供终端看板（`kander`）与本地浏览器看板（`kander web`）。
-- **可扩展插件与事件驱动体系**：支持 Schema v2 声明式 Agent 插件与包装脚本（`kander agent`）、Protocol 19 持久化 SQLite 事件流（`kander event`）、服务端/工作站双宿主 Webhook 与 Exec CLI 钩子（`kander hook`），以及完整的 CLI `--json` / `-` `stdin` / `--schema` 与 HTTP `/api/v1` JSON 接口。
-- **SQLite 分布式服务端与无感 GitHub 集成**：`kander server`（`project.sqlite` + `events.sqlite`）与 `kander worker` 协调多机执行；复用本机 `gh` 凭据直接在看板内浏览、导入并同步 Issue。
+- **独立审查门禁与灵活审查模式**：执行与审查分离，支持独立审查（`PMQA` / `Security`）、首轮合并审查（`combined`）以及执行 Agent 自审（`self`），在合并前拦下逻辑缺陷、状态机问题与假绿测试。
+- **任务自动接力与并行调度**：按 `DIFFICULTY` / `RISK` / `SCALE` 评估任务，并按四档难度（`routine` / `standard` / `hard` / `frontier`）分配不同模型；通过前置依赖（`PREREQUISITES`）与共享工作树接力（`HANDOFF_TO`）串联多张任务卡，授权后按顺序自动启动；并行任务通过 Git Worktree 隔离并执行分支重叠检查。
+- **多机协同与跨项目看板**：一台 `kander server` 托管所有项目的看板数据，多台主机运行 `kander worker` 协同执行（启动任务时可指定运行主机）；同时提供终端看板（`kander`，按 `p` 查看跨项目进行中任务）与本地浏览器看板（`kander web`）。
+- **多 Agent 生态、事件钩子与 GitHub 集成**：内置 10 个主流编码 Agent 并支持自定义 Agent 插件（`kander agent`）与多种终端后端（`herdr-core` / `herdr` / `luvus` / `tmux` / `dsh`）；提供持久化事件流（`kander event`）与 Webhook / Exec CLI 钩子（`kander hook`）；复用本机 `gh` 凭据直接在看板内浏览、导入并同步 GitHub Issue。
+- **脚本与自动化友好**：绝大多数命令支持全局 `--json` 输出、`-` 标准输入与 `--schema` 参数自发现，同时提供稳定的 HTTP `/api/v1` 接口。
 
 ## 1. 快速开始
 
@@ -65,10 +65,10 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 
 4 步上手：
 
-1. 新建一个 Agent 会话，在里面讨论需求或任务，明确目标与验收条件。推荐使用 Agent 的 Plan 模式。
-2. 任务确认后，Agent（安装 Kander 规则后）会确认是否通过看板流程启动任务，确认后自动创建并启动。
-3. 有多个需求时，对每个需求重复步骤 1-2，持续调度并启动任务。
-4. 用命令行界面查看任务状态：
+1. 在项目 Git 仓库中运行 `kander init --project <项目名>` 绑定服务端项目，并按提示提交生成的 `AGENTS.md`（或 `CLAUDE.md`）规则入口文件。
+2. 新建一个 Agent 会话讨论需求，明确目标与验收条件（推荐使用 Agent 的 Plan 模式）。
+3. 任务确认后，Agent 会创建任务卡并询问是否按看板流程启动（也可一次规划多张带依赖或接力关系的任务卡），确认后自动启动执行。
+4. 运行 `kander` 打开终端看板（或 `kander web` 打开本地浏览器看板）查看进度与跨项目总览：
 
 ```sh
 kander
@@ -99,20 +99,21 @@ kander
 
 - `kander`：打开交互式终端看板。
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：启动本地 Web 看板（看板、跨项目 `Projects` / `In flight` 总览、GitHub Issues、设置、工作流视图、Doctor、Agents 与 Hooks 管理）。默认只监听本机回环地址；可用 `--listen` 开放给可信的局域网、Tailscale 或 VPN 网络，用 `--allow-host` 允许更多主机名访问。连接是明文 HTTP，不要暴露在公网服务器上。
-- `kander doctor`：检查并修复环境依赖、Agent 与 Hook 定义、启动器、托管服务与规则配置。
-- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：运行或重新运行 Kander 1.x → 2.0 交互式升级向导（配置迁移摘要、旧版 `kanban/` 项目批量扫描导入与绑定、2.0 使用指引；`--guide` 可直接输出使用指引并支持 `--json`）。
+- `kander init --project <项目名> [--local]`：将当前 Git 仓库绑定到服务端项目，并写入项目规则入口文件（`AGENTS.md` / `CLAUDE.md`）。
+- `kander doctor`：检查并修复环境依赖、Agent 与 Hook 定义、启动器、后台服务与配置。
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：运行或重新运行 Kander 1.x → 2.0 升级向导（配置迁移摘要、旧版 `kanban/` 项目批量扫描导入与绑定、2.0 使用指引；`--guide` 可直接输出指引并支持 `--json`）。
 - `kander project <list|show|rename|rebind|policy>`：查看服务端项目列表与详情（支持离线 `list --data <DIR>`）、项目改名、仓库重绑及管理服务端项目策略。
-- `kander agent <list|show|check|migrate>`：列出内置与全局 Schema v2 Agent 定义、导出规范 JSON（`show [--builtin] <name>`）、校验定义与只读发现探针（`check [--probe-discovery] <name>`），或迁移旧版 `config.json` Agent 配置（`migrate`）。
-- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：管理 `kander server` 与 `kander worker` 的事件驱动 Webhook / Exec CLI 钩子、查看投递历史、预览/实发测试（支持 `test --event-file -` 与 `--schema`）以及重放历史事件。
-- `kander event <list|tail>`：只读查询 Protocol 19 事件历史（`list`）或以文本/NDJSON 实时跟踪事件流（`tail`），不触发项目注册或服务自启。
-- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`：运维分布式 SQLite 看板服务端（`project.sqlite` 与 `events.sqlite`），支持 v1 导入、只读目录导出、退役封存检查与离线维护。
-- **自动化与脚本支持**：除裸 `kander`、`web`、`worker`、`service run` 以及不带 `--guide` 的交互式 `kander migrate` 外全部命令均支持全局 `--json`；全部 22 处单文件输入支持 `-` 从 `stdin` 有界读取；全部 16 个 JSON 输入命令支持无项目绑定的 `--schema` 自发现。
+- `kander agent <list|show|check|migrate>`：列出内置与自定义 Agent 定义、导出 JSON（`show [--builtin] <name>`）、运行定义与发现探针检查（`check [--probe-discovery] <name>`），或迁移旧版 `config.json` Agent 配置。
+- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：管理 `kander server` 与 `kander worker` 上的 Webhook / Exec CLI 事件钩子、查看投递历史、运行测试（支持 `test --event-file -` 与 `--schema`）以及重放历史事件。
+- `kander event <list|tail>`：查询历史看板事件（`list`）或以文本/NDJSON 实时跟踪事件流（`tail`）。
+- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`：运维后台看板服务端，支持 1.x 看板导入、只读目录导出、退役状态检查与离线维护。
+- **自动化与脚本支持**：除交互式 `kander`、`web`、`worker`、`service run` 以及不带 `--guide` 的 `kander migrate` 外均支持全局 `--json` 输出；单文件输入支持 `-` 有界读取 `stdin`，JSON 输入命令支持无项目绑定的 `--schema` 自发现。
 
 ## 3. GitHub 集成
 
 把项目关联到 GitHub 仓库需要 [GitHub CLI](https://cli.github.com/)（`gh`）。Kander 不会索要、读取或保存 token，只复用 `gh` 已管理的凭据。
 
-在终端看板中按 `g` 会以弹窗形式打开 GitHub Issue 列表。
+在终端看板中按 `g`（或在 `kander web` 中打开 `Issues` 页面）即可浏览、导入并同步 GitHub Issue。
 
 ## 4. 常见问题 (FAQ)
 
@@ -126,7 +127,7 @@ kander
 
 #### Q: 如何搞清楚未完成任务的状态？
 
-**A:** 启动任意已安装 Kander 规则的 Agent，直接询问它未完成任务卡的当前状态与进展即可。
+**A:** 直接打开 `kander`（按 `p` 查看所有项目的进行中任务）或 `kander web` 的 `In flight` 视图，也可以在任意已加载 Kander 规则的 Agent 会话里直接询问未完成任务卡的进展。
 
 ## 5. 搭配 ste-zh，任务汇报一眼看懂
 

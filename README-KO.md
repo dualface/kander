@@ -4,7 +4,7 @@
 
 # Kander
 
-Kander는 여러 에이전트가 규칙에 따라 병렬로 개발할 수 있게 합니다. 독립 리뷰와 통합 전 검증을 거쳐 작업을 완료합니다.
+규칙 기반 멀티 에이전트 병렬 개발 도구. 독립 리뷰 게이트, 작업 자동 이어받기, 멀티 프로젝트·멀티 호스트 통합 보드를 제공합니다.
 
 [English](README.md) | [简体中文](README-CN.md) | [日本語](README-JA.md) | **한국어**
 
@@ -30,11 +30,11 @@ Kander는 여러 에이전트가 규칙에 따라 병렬로 개발할 수 있게
 
 ### 주요 기능
 
-- **독립 리뷰 게이트, 통합 리뷰 및 자체 리뷰 모드**. 구현과 리뷰를 물리적으로 분리하며, 역할별 분리 리뷰(`PMQA` / `Security`), 1라운드 통합 리뷰(`combined`), 실행 에이전트 자체 리뷰(`self`) 모드를 모두 지원합니다. PMQA는 논리·상태 전이 결함과 형식적인 통과(false-green) 테스트를 차단합니다.
-- **4단계 난이도 라우팅 및 충돌 인식 스케줄링**. 3축 카드 평가(`DIFFICULTY`, `RISK`, `SCALE`)로 4개 난이도 단계별 실행 에이전트를 배정하고, Git 브랜치·파일 겹침을 정적 분석해 안전한 병렬 작업을 조정합니다.
-- **터미널·작업 공간 격리 및 로컬 Web UI**. Git 워크트리와 `herdr-core` / `herdr` / `luvus` / `tmux` / `dsh` 컨테이너로 에이전트를 격리 실행하며, 터미널 칸반(`kander`)과 로컬 브라우저 UI(`kander web`)를 함께 제공합니다.
-- **확장 가능한 플러그인 및 이벤트 아키텍처**. 선언형 Schema v2 에이전트 플러그인과 래퍼 스크립트(`kander agent`), 영구 Protocol 19 SQLite 이벤트 로그(`kander event`), 서버·워커 양쪽에서 동작하는 Webhook 및 Exec CLI 훅(`kander hook`), 그리고 CLI `--json` / `-` `stdin` / `--schema`와 HTTP `/api/v1` JSON API를 제공합니다.
-- **SQLite 분산 서버 및 토큰 없는 GitHub 연동**. `kander server`(`project.sqlite` + `events.sqlite`)와 `kander worker`가 멀티 호스트 작업을 조율하며, 기존 `gh` 인증을 그대로 활용해 이슈를 조회·가져오기·동기화합니다.
+- **독립 리뷰 게이트 및 유연한 리뷰 모드**. 구현과 리뷰를 분리해 역할별 분리 리뷰(`PMQA` / `Security`), 1라운드 통합 리뷰(`combined`), 실행 에이전트 자체 리뷰(`self`)를 지원하며 병합 전에 논리 결함, 상태 전이 버그, 형식적 통과(false-green) 테스트를 걸러냅니다.
+- **작업 자동 이어받기 및 병렬 스케줄링**. `DIFFICULTY` / `RISK` / `SCALE` 기준으로 4단계(`routine` / `standard` / `hard` / `frontier`)에 맞춰 모델을 배정하고, 선행 작업(`PREREQUISITES`)이나 공유 워크트리 체인(`HANDOFF_TO`)을 승인하면 Kander가 순서대로 자동 시작합니다. 병렬 작업은 Git 워크트리로 격리하고 겹침을 검사합니다.
+- **멀티 호스트 실행 및 프로젝트 통합 보드**. `kander server` 하나로 모든 프로젝트 보드를 관리하고 여러 머신의 `kander worker`가 작업을 나누어 실행합니다(`kander start --host <호스트명> <task-id>`). 터미널 보드(`kander`, `p`로 전체 진행 중 작업 조회)와 로컬 웹 UI(`kander web`)를 함께 제공합니다.
+- **멀티 에이전트 생태계, 이벤트 훅 및 GitHub 연동**. 10종의 내장 CLI 에이전트와 사용자 정의 플러그인(`kander agent`), 다양한 터미널 백엔드(`herdr-core` / `herdr` / `luvus` / `tmux` / `dsh`), 영구 이벤트 스트림(`kander event`)과 Webhook·Exec CLI 훅(`kander hook`), 그리고 `gh` 인증을 재사용하는 GitHub 이슈 연동을 지원합니다.
+- **스크립트 친화적 CLI 및 HTTP API**. 주요 명령에서 전역 `--json` 출력, `-` 표준 입력, `--schema` 스키마 조회와 안정적인 HTTP `/api/v1` API를 제공합니다.
 
 ## 1. 빠른 시작
 
@@ -63,10 +63,10 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 
 처음 실행할 때 설치가 필요하면 마법사가 열립니다. Kander 1.x에서 업그레이드한 경우 기존 `kanban/` 보드를 감지해 원키 가져오기 대화 상자나 업그레이드 마법사로 설정 마이그레이션 및 프로젝트 바인딩을 안내합니다(`kander migrate`로 언제든 다시 실행할 수 있으며, 자세한 내용은 [Kander 2.0 새로운 기능](docs/whats-new-2.0-ko.md)과 [Kander 1.x → 2.0 업그레이드 가이드](docs/upgrade-v1-to-v2.md) 참고). 설치를 마치면 다음 순서로 시작하세요.
 
-1. 에이전트와 요구 사항을 논의하고 목표와 인수 조건을 정합니다. 계획 모드 사용을 권장합니다.
-2. Kander 규칙을 읽은 에이전트가 칸반에서 작업을 시작할지 물으면 확인합니다. 에이전트가 카드를 만들고 작업을 시작합니다.
-3. 요구 사항이 여러 개라면 각각 1~2단계를 반복해 작업을 배정합니다.
-4. 터미널에서 보드를 열어 진행 상황을 확인합니다.
+1. 프로젝트 Git 저장소에서 `kander init --project <프로젝트명>`으로 서버 프로젝트에 연결하고 생성된 `AGENTS.md`(또는 `CLAUDE.md`) 규칙 참조를 커밋합니다.
+2. 에이전트와 요구 사항을 논의하고 목표와 인수 조건을 정합니다(계획 모드 권장).
+3. 확정되면 에이전트가 작업 카드를 만들고 시작을 확인합니다(여러 카드의 의존·이어받기 체인도 한 번에 승인할 수 있습니다).
+4. `kander`(터미널 보드) 또는 `kander web`(로컬 웹 UI)에서 진행 상황과 전체 프로젝트 현황을 확인합니다.
 
 ```sh
 kander
@@ -97,20 +97,21 @@ kander
 
 - `kander`로 대화형 터미널 칸반 보드를 엽니다.
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`으로 로컬 웹 UI(보드, 프로젝트 통합 `Projects` / `In flight` 보기, GitHub 이슈, 설정, 워크플로, Doctor, Agents, Hooks 관리)를 실행합니다. 기본적으로 루프백 주소에서만 수신하며, `--listen`으로 신뢰할 수 있는 LAN, Tailscale 또는 VPN 네트워크에 공개하고 `--allow-host`로 허용할 호스트 이름을 추가할 수 있습니다. 연결은 암호화되지 않은 HTTP이므로 공개 서버에 노출하지 마세요.
-- `kander doctor`로 의존성, 에이전트·훅 정의, 실행기, 서비스 및 규칙 설정을 점검하고 복구합니다.
-- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`로 대화형 Kander 1.x → 2.0 업그레이드 마법사(설정 마이그레이션 요약, 기존 `kanban/` 프로젝트 일괄 스캔·가져오기 및 바인딩, 2.0 사용 안내)를 실행하거나 다시 실행합니다(`--guide`로 사용 안내만 바로 출력하며 `--json`을 지원합니다).
+- `kander init --project <프로젝트명> [--local]`로 현재 Git 저장소를 서버 프로젝트에 연결하고 프로젝트 규칙 참조(`AGENTS.md` / `CLAUDE.md`)를 작성합니다.
+- `kander doctor`로 의존성, 에이전트·훅 정의, 실행기, 백그라운드 서비스 및 설정을 점검하고 복구합니다.
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`로 Kander 1.x → 2.0 업그레이드 마법사(설정 마이그레이션 요약, 기존 `kanban/` 프로젝트 일괄 가져오기 및 바인딩, 2.0 사용 안내)를 실행하거나 다시 실행합니다(`--guide`로 안내만 바로 출력하며 `--json`을 지원합니다).
 - `kander project <list|show|rename|rebind|policy>`로 서버 프로젝트 목록·상세 조회(오프라인 `list --data <DIR>` 포함), 이름 변경, 저장소 재바인딩, 서버 프로젝트 정책 관리를 수행합니다.
-- `kander agent <list|show|check|migrate>`로 내장 및 전역 Schema v2 에이전트 플러그인을 조회(`list`), 출력(`show [--builtin] <name>`), 검증 및 탐색 프로브 실행(`check [--probe-discovery] <name>`), 기존 `config.json` 설정 마이그레이션(`migrate`)합니다.
-- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`로 `kander server`와 `kander worker`의 이벤트 기반 Webhook·Exec CLI 훅을 관리하고, 전달 이력 조회·드라이런/실전 테스트(`test --event-file -`, `--schema`)·과거 이벤트 재처리를 수행합니다.
-- `kander event <list|tail>`로 프로젝트 등록이나 서비스 자동 시작 없이 Protocol 19 과거 이벤트를 조회(`list`)하거나 실시간 이벤트를 텍스트·NDJSON으로 스트리밍(`tail`)합니다.
-- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`로 분산 SQLite 보드 서버(`project.sqlite`, `events.sqlite`)를 운영하고 v1 가져오기, 읽기 전용 내보내기, 레지스트리 봉인 확인, 오프라인 유지보수를 실행합니다.
-- **자동화 및 스크립트 지원**: 기본 `kander`, `web`, `worker`, `service run`, 그리고 `--guide` 없는 대화형 `kander migrate`를 제외한 모든 명령이 전역 `--json` 출력을 지원합니다. 22개 단일 파일 입력 인자 모두 `-`로 제한된 `stdin` 읽기를 지원하며, 16개 JSON 입력 명령 모두 프로젝트 바인딩 없이 `--schema` 스키마 조회를 제공합니다.
+- `kander agent <list|show|check|migrate>`로 내장 및 사용자 정의 에이전트 플러그인을 조회(`list`), 출력(`show [--builtin] <name>`), 검증 및 탐색 프로브 실행(`check [--probe-discovery] <name>`), 기존 `config.json` 설정 마이그레이션(`migrate`)합니다.
+- `kander hook <list|show|check|test|deliveries|retry|replay|reload>`로 `kander server`와 `kander worker`의 Webhook·Exec CLI 이벤트 훅을 관리하고, 전달 이력 조회·테스트(`test --event-file -`, `--schema`)·과거 이벤트 재처리를 수행합니다.
+- `kander event <list|tail>`로 과거 보드 이벤트를 조회(`list`)하거나 실시간 이벤트를 텍스트·NDJSON으로 스트리밍(`tail`)합니다.
+- `kander server <start|stop|restart|status|import|export|maintain|retirement|gc>`로 백그라운드 보드 서버를 운영하고 1.x 가져오기, 읽기 전용 내보내기, 레지스트리 봉인 확인, 오프라인 유지보수를 실행합니다.
+- **자동화 및 스크립트 지원**: 대화형 `kander`, `web`, `worker`, `service run`, `--guide` 없는 `kander migrate`를 제외한 주요 명령이 전역 `--json` 출력을 지원합니다. 단일 파일 입력은 `-`로 제한된 `stdin` 읽기를, JSON 입력 명령은 프로젝트 바인딩 없는 `--schema` 스키마 조회를 제공합니다.
 
 ## 3. GitHub 연동
 
 GitHub 저장소를 연결하려면 [GitHub CLI](https://cli.github.com/)가 필요합니다. Kander는 `gh`가 관리하는 인증 정보를 그대로 활용하며 토큰을 직접 요청하거나 읽거나 저장하지 않습니다.
 
-터미널 보드에서 `g`를 누르면 GitHub 이슈 목록이 열립니다.
+터미널 보드에서 `g`를 누르거나 `kander web`의 `Issues` 화면을 열어 GitHub 이슈를 조회·가져오기·동기화할 수 있습니다.
 
 ## 4. 자주 묻는 질문
 
@@ -124,7 +125,7 @@ GitHub 저장소를 연결하려면 [GitHub CLI](https://cli.github.com/)가 필
 
 #### 끝나지 않은 작업의 진행 상황은 어떻게 확인하나요?
 
-Kander 규칙을 읽은 에이전트에게 미완료 카드의 현재 상태와 진행 상황을 알려 달라고 요청하세요.
+`kander`(`p`로 전체 프로젝트 진행 중 작업 확인)나 `kander web`의 `In flight` 화면을 열거나, Kander 규칙을 읽은 에이전트에게 미완료 카드의 상태를 물어보세요.
 
 ## 5. 심화 문서
 
