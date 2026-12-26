@@ -92,7 +92,7 @@ kander
 | `r`               | Refresh board data                                                      |
 | `w` / `u` / `?`   | Open What's new (`w`), upgrade instructions (`u`), or full help (`?`)   |
 
-Further reading: [What's New in Kander 2.0](docs/whats-new-2.0.md) | [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-efficiently-en.md) ([PDF slides](docs/how-to-advance-tasks-efficiently-en.pdf)).
+Further reading: [What's New in Kander 2.0](docs/whats-new-2.0.md) | [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-efficiently-en.md).
 
 ## 2. Key Commands
 

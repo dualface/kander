@@ -92,7 +92,7 @@ kander
 | `r`               | カンバンデータの最新化                                         |
 | `w` / `u` / `?`   | 2.0 の新機能（`w`）、アップグレード手順（`u`）、ヘルプ（`?`）  |
 
-さらに詳しく: [Kander 2.0 の新機能](docs/whats-new-2.0-ja.md) | [Kander 2.0 入門](docs/getting-started-ja.md) | [タスクを効率的に進める方法](docs/how-to-advance-tasks-efficiently-ja.md) ([PDF スライド](docs/how-to-advance-tasks-efficiently-ja.pdf)) を参照してください。
+さらに詳しく: [Kander 2.0 の新機能](docs/whats-new-2.0-ja.md) | [Kander 2.0 入門](docs/getting-started-ja.md) | [タスクを効率的に進める方法](docs/how-to-advance-tasks-efficiently-ja.md) を参照してください。
 
 ## 2. 主なコマンド
 

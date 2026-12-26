@@ -93,7 +93,7 @@ kander
 | `r`               | 手动刷新看板数据                                    |
 | `w` / `u` / `?`   | 查看 2.0 更新内容（`w`）、升级指令（`u`）或帮助（`?`） |
 
-进阶阅读：[Kander 2.0 更新内容](docs/whats-new-2.0-cn.md) | [Kander 2.0 入门指南](docs/getting-started-cn.md) | [如何高效推进任务](docs/how-to-advance-tasks-efficiently-cn.md) ([PDF 幻灯片](docs/how-to-advance-tasks-efficiently-cn.pdf))。
+进阶阅读：[Kander 2.0 更新内容](docs/whats-new-2.0-cn.md) | [Kander 2.0 入门指南](docs/getting-started-cn.md) | [如何高效推进任务](docs/how-to-advance-tasks-efficiently-cn.md)。
 
 ## 2. 常用命令
 
