@@ -92,14 +92,14 @@ kander
 | `r`               | Refresh board data                                                      |
 | `w` / `u` / `?`   | Open What's new (`w`), upgrade instructions (`u`), or full help (`?`)   |
 
-Further reading: [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-efficiently-en.md) ([PDF slides](docs/how-to-advance-tasks-efficiently-en.pdf)).
+Further reading: [What's New in Kander 2.0](docs/whats-new-2.0.md) | [How to Advance Tasks Efficiently](docs/how-to-advance-tasks-efficiently-en.md) ([PDF slides](docs/how-to-advance-tasks-efficiently-en.pdf)).
 
 ## 2. Key Commands
 
 - `kander`: Open the interactive terminal kanban board.
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`: Start the local Web UI (board, cross-project `Projects` / `In flight` views, GitHub issues, settings, workflow chart, doctor, agents, and hooks). It listens on loopback by default; use `--listen` to serve a trusted LAN, Tailscale, or VPN network, and `--allow-host` to accept additional host names. The connection is plain HTTP, so never expose it on a public server.
 - `kander doctor`: Check and repair environment dependencies, agent and hook definitions, launchers, services, and rules configuration.
-- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`: Run or re-run the interactive Kander 1.x to 2.0 upgrade wizard (configuration migration summary, batch v1 `kanban/` project import and binding, and localized v2 usage guide; `--guide` prints the usage guide directly and supports `--json`).
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`: Run or re-run the interactive Kander 1.x to 2.0 upgrade wizard (configuration migration summary, batch v1 `kanban/` project import and binding, and localized 2.0 usage guide; `--guide` prints the usage guide directly and supports `--json`).
 - `kander project <list|show|rename|rebind|policy>`: List or inspect server projects (including offline `list --data <DIR>`), rename or rebind repositories, and manage server-backed Project Policy settings.
 - `kander agent <list|show|check|migrate>`: Inspect built-in and global Schema v2 agent plugins, export canonical JSON (`show [--builtin] <name>`), validate definitions and probe discovery (`check [--probe-discovery] <name>`), or migrate legacy `config.json` agent entries (`migrate`).
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`: Manage event-driven Webhook and Exec CLI hooks across `kander server` and `kander worker`, inspect deliveries, dry-run/fire tests (`test --event-file -` / `--schema`), and replay historical events.

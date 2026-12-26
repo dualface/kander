@@ -1,4 +1,4 @@
-# Kander v2 입문 가이드 — 여러 에이전트로 처음부터 병렬 개발하기
+# Kander 2.0 입문 가이드 — 여러 에이전트로 처음부터 병렬 개발하기
 
 [简体中文](getting-started-cn.md) | [日本語](getting-started-ja.md) | **한국어**
 
@@ -12,9 +12,9 @@
 
 [Kander](https://github.com/dualface/kander)는 이런 문제를 해결하기 위해 **명확한 규칙에 따라 여러 에이전트의 작업을 칸반 보드에서 조율하는 시스템**입니다. 코드 작성은 에이전트가 맡습니다. Kander는 요구사항을 인수 조건이 담긴 작업 카드로 나누고 분리된 Git Worktree에서 병렬로 실행합니다. 독립적인 리뷰 에이전트가 결과물을 검토한 후 차례대로 주 브랜치에 병합합니다.
 
-Kander v2는 클라이언트와 서버로 구성됩니다. 로컬 컴퓨터나 LAN에서 상시 실행되는 `kander server`가 보드와 작업 담당권을 관리합니다. 클라이언트와 백그라운드 worker는 에이전트 실행, Worktree 관리, Git 상태 동기화를 맡습니다.
+Kander 2.0은 클라이언트와 서버로 구성됩니다. 로컬 컴퓨터나 LAN에서 상시 실행되는 `kander server`가 보드와 작업 담당권을 관리합니다. 클라이언트와 백그라운드 worker는 에이전트 실행, Worktree 관리, Git 상태 동기화를 맡습니다.
 
-이 가이드에서는 웹 할 일 관리 앱(Todo)을 처음부터 만들며 Kander v2의 전체 작업 흐름을 익힙니다. 백엔드는 Python으로, 프런트엔드는 복잡한 빌드 도구 없이 순수 JavaScript로 작성합니다.
+이 가이드에서는 웹 할 일 관리 앱(Todo)을 처음부터 만들며 Kander 2.0의 전체 작업 흐름을 익힙니다. 백엔드는 Python으로, 프런트엔드는 복잡한 빌드 도구 없이 순수 JavaScript로 작성합니다.
 
 **목차**
 
@@ -38,7 +38,7 @@ Kander v2는 클라이언트와 서버로 구성됩니다. 로컬 컴퓨터나 L
 1. Git과 원격 저장소(이 예제에서는 `origin` 필수)
     - `git config user.name`과 `git config user.email`을 설정합니다.
     - GitHub, GitLab 또는 자체 Git 서버에 빈 원격 저장소를 준비합니다.
-    - 이 예제에서는 `origin`을 통해 작업 커밋과 리뷰 증빙을 동기화합니다. 한 컴퓨터에서만 개발한다면 v2에서는 `kander init --local --project todo-demo`로 로컬 저장소를 연결할 수도 있습니다.
+    - 이 예제에서는 `origin`을 통해 작업 커밋과 리뷰 증빙을 동기화합니다. 한 컴퓨터에서만 개발한다면 Kander 2.0에서는 `kander init --local --project todo-demo`로 로컬 저장소를 연결할 수도 있습니다.
 2. 코딩 에이전트 CLI 하나 이상
     - Kander는 10개의 주요 CLI 에이전트 정의(Claude Code, Codex, Grok, Cursor, Pi, Devin, Droid, Kimi, OpenCode, Antigravity/`agy`)를 기본 내장하고 있으며, Schema v2 플러그인(`kander agent`)으로 사용자 정의 에이전트도 추가할 수 있습니다. 적어도 하나에 로그인하고 터미널에서 정상적으로 실행되는지 확인합니다.
     - **서로 다른 회사의 에이전트나 모델 두 개를 준비하는 것을 권장합니다.** 구현과 리뷰에 다른 회사의 모델을 사용하면 양쪽이 같은 문제를 놓칠 가능성이 줄어듭니다. 계획은 고성능 모델에, 간단한 구현은 빠른 모델에 맡기세요.
@@ -95,14 +95,21 @@ git push -u origin main
 macOS(Homebrew)
 
 ```bash
-brew install dualface/tap/kander-beta
+brew install dualface/tap/kander
 ```
 
-Linux / Windows
+Linux
 
-[GitHub Releases](https://github.com/dualface/kander/releases)에서 운영체제에 맞는 v2 압축 파일을 내려받아 압축을 풉니다. `kander`(Windows는 `kander.exe`)를 `PATH`에 등록된 디렉터리에 넣습니다.
+```bash
+ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64; [ "$ARCH" = aarch64 ] && ARCH=arm64
+curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-linux-${ARCH}.tar.gz" | tar xz
+```
 
-> Homebrew로 Kander 1.x를 설치했다면 먼저 `brew uninstall kander`를 실행해 `PATH`에 두 버전이 함께 남지 않도록 합니다.
+Windows
+
+WinGet(`winget install Dualface.Kander`)으로 설치하거나 [GitHub Releases](https://github.com/dualface/kander/releases)에서 `kander-windows-amd64.zip` 또는 `kander-windows-arm64.zip`을 내려받아 압축을 풀고 `kander.exe`를 실행합니다.
+
+> Homebrew로 Kander 1.x를 설치했다면 `brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r`로 업그레이드할 수 있습니다. 프리릴리스 `kander-beta`를 사용 중이었다면 먼저 `brew uninstall kander-beta && hash -r`를 실행한 뒤 `dualface/tap/kander`를 설치하세요.
 
 ### 2. 설치 마법사 실행하기
 
@@ -143,7 +150,7 @@ kander init --project todo-demo
 
 이 명령은 네 가지 작업을 수행합니다.
 
-1. `kander server`에 `todo-demo`를 등록하고 현재 저장소의 `origin` URL을 연결합니다. v2는 보드를 서버의 프로젝트별 `project.sqlite` 데이터베이스에서 통합 관리하므로 로컬 프로젝트에 `kanban/` 디렉터리를 만들지 않습니다.
+1. `kander server`에 `todo-demo`를 등록하고 현재 저장소의 `origin` URL을 연결합니다. Kander 2.0은 보드를 서버의 프로젝트별 `project.sqlite` 데이터베이스에서 통합 관리하므로 로컬 프로젝트에 `kanban/` 디렉터리를 만들지 않습니다.
 2. 프로젝트 루트의 `.kander-config.json`에 연결에 필요한 설정만 기록합니다.
 3. `AGENTS.md`에 `~/.agents/kander/KANDER-AGENTS.md` 참조를 추가합니다. 기존 `CLAUDE.md`가 있으면 해당 형식에 맞게 처리합니다.
 4. 이 호스트에 현재 적용된 4가지 프로젝트 정책 값(`git.branch_mode`, `review_stages`, `agent_language`, `issue.result_on_done`, 기본 `git.branch_mode`는 `main-develop`)을 미리 보여 주고 `y`로 확인하면 리비전 1로 업로드합니다(나중에 `kander project policy init`으로 초기화할 수도 있습니다). 연습용 프로젝트에서 작업 브랜치를 `main`에 직접 병합하려면 초기화 후 `kander project policy set git.branch_mode main-only`(또는 보드에서 `o` → Branch and issues)를 실행해 `main-only`로 전환합니다.
@@ -172,7 +179,7 @@ git push
 
 ![작업 실행 모델과 대화 모델 설정](images/getting-started/02-execution-models.png)
 
-> 참고: 이 스크린샷은 이전 베타(대형/소형 2단계) 화면입니다. 현재 v2의 `Execution and models` 화면에서는 `DIFFICULTY` 4단계(`frontier` / `hard` / `standard` / `routine`), 대화 에이전트, 실행기를 설정합니다.
+> 참고: 이 스크린샷은 이전 베타(대형/소형 2단계) 화면입니다. Kander 2.0의 `Execution and models` 화면에서는 `DIFFICULTY` 4단계(`frontier` / `hard` / `standard` / `routine`), 대화 에이전트, 실행기를 설정합니다.
 
 작업은 변경 파일 수가 아니라 난이도(`DIFFICULTY`), 위험(`RISK`), 범위(`SCALE`) 세 축으로 평가합니다. 실행 단계에서는 `DIFFICULTY` 4단계(`routine` / `standard` / `hard` / `frontier`)별로 에이전트와 모델을 라우팅하고, 리뷰 단계에서는 파생된 `SIZE`(Large / Small)로 리뷰 절차를 제어합니다. `SIZE`는 `DIFFICULTY`와 `SCALE`에서만 파생됩니다. `DIFFICULTY`가 `hard` / `frontier`이거나 `SCALE`이 `L`일 때 `large`, 그 외에는 `small`이 되며 `RISK`는 `SIZE`에 영향을 주지 않습니다. 판단이 모호할 때 상위 등급을 고르는 규칙도 **`RISK`에만 적용**되며, `DIFFICULTY`와 `SCALE`은 조건만으로 판정합니다. 각 축의 대표적인 예는 다음과 같습니다.
 
@@ -187,7 +194,7 @@ git push
 
 ![리뷰 역할과 모델 설정](images/getting-started/03-review-models.png)
 
-> 참고: 이 스크린샷은 이전 베타 화면입니다. 현재 v2의 `Review and models` 화면에는 규모별 `review_mode`(`separate` / `combined`)가 추가되었으며, `review_stages`(`auto` / `required` / `skip` / `self`)는 별도의 `Review stages` 화면(서버 Project Policy로 공유)에서 설정합니다.
+> 참고: 이 스크린샷은 이전 베타 화면입니다. Kander 2.0의 `Review and models` 화면에는 규모별 `review_mode`(`separate` / `combined`)가 추가되었으며, `review_stages`(`auto` / `required` / `skip` / `self`)는 별도의 `Review stages` 화면(서버 Project Policy로 공유)에서 설정합니다.
 
 예시로 요구사항 논의와 작업 생성에는 최상위 모델(예: `opus-5.5-high`), 실행에는 난이도 단계에 맞춰 고성능 모델과 빠른 모델(예: `gpt-6.2-sol-high`)을 조합하고, 리뷰에서는 구현과 다른 벤더 모델로 교차 검토(예: PMQA는 `opus-5.5-medium`, Security는 보안 분석에 강하고 작업을 과도하게 막지 않는 모델)하는 구성을 권장합니다. 실제 모델 이름은 현재 사용 가능한 모델에 맞춰 지정하세요.
 
@@ -227,7 +234,7 @@ Kander의 작업 흐름에서는 **가장 뛰어난 모델을 계획 단계에 �
 
 ![기술 세부 사항과 구현 방식 확인](images/getting-started/06-plan-confirm-details.png)
 
-> 참고: 이전 베타 스크린샷에는 종료된 작업 그룹(`G1`/`G2`) 언급이 남아 있지만, 현재 v2에서는 작업 그룹이 종료되었으며 `PREREQUISITES`와 `HANDOFF_TO`로 여러 카드를 직접 스케줄링합니다.
+> 참고: 이전 베타 스크린샷에는 종료된 작업 그룹(`G1`/`G2`) 언급이 남아 있지만, Kander 2.0에서는 작업 그룹이 종료되었으며 `PREREQUISITES`와 `HANDOFF_TO`로 여러 카드를 직접 스케줄링합니다.
 
 이렇게 나눌 수 있는 이유는 카드 2에서 세 계층의 파일 경계를 미리 정했기 때문입니다.
 
@@ -317,7 +324,7 @@ todo-demo/
 
 ![카드 생성이 끝나고 카드 1이 진행 중인 상태](images/getting-started/08-board-running.png)
 
-> 참고: 이전 베타 스크린샷에는 종료된 작업 그룹 카드와 `3:or-...` 오케스트레이터 tmux 창이 보이지만, 현재 v2에서는 독립 카드와 자동 이어받기만 사용합니다.
+> 참고: 이전 베타 스크린샷에는 종료된 작업 그룹 카드와 `3:or-...` 오케스트레이터 tmux 창이 보이지만, Kander 2.0에서는 독립 카드와 자동 이어받기만 사용합니다.
 
 보드는 백로그(Backlog), 대기 중(Todo), 진행 중(Working), 리뷰 중(Review), 완료(Done)의 다섯 열로 구성됩니다.
 
@@ -353,7 +360,7 @@ todo-demo/
 각 에이전트가 하는 일을 보려면 `tmux`에서 `Ctrl+b`를 누른 뒤 `w`를 누르세요. 창 목록을 열어 실행 중인 창을 미리 보고 전환할 수 있습니다.
 ![tmux에서 Ctrl+b w로 창 목록 보기](images/getting-started/09-tmux-windows.png)
 
-> 참고: 이전 베타 스크린샷에는 종료된 `3:or-...` 오케스트레이터 창이 포함되어 있지만, 현재 v2에서는 오케스트레이터 창을 열지 않고 보드, 대화, `kb-...` 실행 창만 사용합니다.
+> 참고: 이전 베타 스크린샷에는 종료된 `3:or-...` 오케스트레이터 창이 포함되어 있지만, Kander 2.0에서는 오케스트레이터 창을 열지 않고 보드, 대화, `kb-...` 실행 창만 사용합니다.
 
 Kander는 역할마다 별도 창을 할당하고 자동으로 이름을 붙여 서로 간섭하지 않도록 합니다.
 
@@ -417,7 +424,7 @@ Kander는 **실행 환경과 리뷰 환경을 물리적으로 분리합니다.**
 
 1. 충돌을 고려한 일정 관리. 병렬 실행 전에 작업 범위와 진행 중인 브랜치의 중복을 확인합니다. 같은 모듈이나 수정이 잦은 파일(`pyproject.toml` 또는 공통 인터페이스 등)을 건드리면 순차적으로 진행합니다.
 2. Worktree와 터미널 격리. 카드 3과 5에는 별도의 디렉터리, 작업 브랜치, 터미널 세션이 있습니다. 카드 3이 `pytest`로 파일 읽기와 쓰기 인터페이스를 검증하는 동안 카드 5는 CSS 테마 변수와 반응형 레이아웃을 조정할 수 있습니다.
-3. 서버 중앙 관리. v2의 `kander server`가 카드 상태, 담당권 임대, 동시 쓰기를 관리합니다. 카드 3은 데스크톱에서, 카드 5는 노트북에서 실행해도 같은 서버에 연결하면 동일한 보드가 보입니다. 한 카드의 담당권은 한 번에 한 곳에서만 얻을 수 있습니다.
+3. 서버 중앙 관리. Kander 2.0의 `kander server`가 카드 상태, 담당권 임대, 동시 쓰기를 관리합니다. 카드 3은 데스크톱에서, 카드 5는 노트북에서 실행해도 같은 서버에 연결하면 동일한 보드가 보입니다. 한 카드의 담당권은 한 번에 한 곳에서만 얻을 수 있습니다.
 
 이제 `kander`를 열면 진행 중 열에 두 카드가 동시에 보일 수 있습니다. 카드 5가 이미 리뷰 중이고 3은 경계 조건 테스트를 추가 중일 수도 있습니다. 3이 막 병합되고 4가 자동으로 시작됐을 수도 있습니다. 보드에서 진행 상황을 보고 사람이 결정해야 할 때만 개입하면 됩니다.
 
@@ -460,7 +467,7 @@ Kander는 정해진 절차, 작업 환경 격리, 독립 리뷰를 통해 자동
 - 여러 에이전트로 속도를 높이고 싶지만 코드 충돌이 걱정되는 프로젝트. Worktree 격리와 중복 검사로 여러 작업을 동시에 진행할 수 있습니다.
 - 테스트를 통과한 결함까지 찾아야 하는 운영 저장소. 서로 다른 모델을 쓰는 독립 리뷰를 통해 경계 조건 버그, 로직 누락, 검증이 부족한 테스트를 병합 전에 찾아낼 수 있습니다.
 - 모델 비용과 품질의 균형을 맞추려는 팀이나 개인 개발자. 고성능 모델에 계획과 핵심 리뷰를 맡기고 빠르고 저렴한 모델로 작은 카드를 실행할 수 있습니다.
-- 여러 컴퓨터로 협업하거나 장기간 진행하는 프로젝트. v2 서버로 여러 개발 컴퓨터에서 같은 보드를 공유할 수 있습니다. `kander` TUI와 잔여 과제 대장을 활용하면 며칠에서 몇 주에 걸쳐 작업해도 맥락을 유지할 수 있습니다.
+- 여러 컴퓨터로 협업하거나 장기간 진행하는 프로젝트. Kander 2.0 서버로 여러 개발 컴퓨터에서 같은 보드를 공유할 수 있습니다. `kander` TUI와 잔여 과제 대장을 활용하면 며칠에서 몇 주에 걸쳐 작업해도 맥락을 유지할 수 있습니다.
 
 ### 비용 대비 효과가 낮은 경우
 
@@ -470,4 +477,4 @@ Kander는 정해진 절차, 작업 환경 격리, 독립 리뷰를 통해 자동
 
 ---
 
-처음의 문제로 돌아가 보겠습니다. 프로젝트가 커질수록 AI가 만든 변경을 관리하기 어려워집니다. 준비됐다면 카드 5장으로 이루어진 이 Todo 프로젝트부터 시작해 보세요. Kander v2를 설치하고 이용할 수 있는 가장 뛰어난 모델과 계획을 구체화한 다음 `kander`를 열고 카드가 하나씩 완료로 이동하는 모습을 확인하세요.
+처음의 문제로 돌아가 보겠습니다. 프로젝트가 커질수록 AI가 만든 변경을 관리하기 어려워집니다. 준비됐다면 카드 5장으로 이루어진 이 Todo 프로젝트부터 시작해 보세요. Kander 2.0을 설치하고 이용할 수 있는 가장 뛰어난 모델과 계획을 구체화한 다음 `kander`를 열고 카드가 하나씩 완료로 이동하는 모습을 확인하세요.

@@ -38,7 +38,7 @@
 | Pi | 116 | 419 |
 | Devin | 42 | 203 |
 
-1. **大きなカードには強いモデル、小さなカードには速いモデル**。当時は `large` と `small` の規模別にエージェントとモデルを設定し、品質とコストのバランスを取りました（現在の v2 では `DIFFICULTY` の 4 段階（`routine` / `standard` / `hard` / `frontier`）ルーティングに拡張されています）。
+1. **大きなカードには強いモデル、小さなカードには速いモデル**。当時は `large` と `small` の規模別にエージェントとモデルを設定し、品質とコストのバランスを取りました（Kander 2.0 では `DIFFICULTY` の 4 段階（`routine` / `standard` / `hard` / `frontier`）ルーティングに拡張されています）。
 2. **実装とレビューでなるべく提供元を変える**。全員が両方を担当し、89% のレビューを実装者とは別のエージェントが行いました。系列を変えて盲点を補います。最多は Grok の 906 回でした。
 3. **役割ごとにレビューする**。PMQA は要件と品質、Security は安全性を確認します。役割別にエージェントとモデルを選べます。
 
@@ -80,7 +80,7 @@
 
 ## 試してみる
 
-[リリース](https://github.com/dualface/kander/releases) から v2 をダウンロードして実行します。
+Kander 2.0 をインストールして実行します（macOS は `brew install dualface/tap/kander`、Windows は `winget install Dualface.Kander`、または [リリース](https://github.com/dualface/kander/releases) からダウンロード）。
 
 ```bash
 kander install
@@ -88,6 +88,6 @@ cd your-project
 kander init --project your-project
 ```
 
-[タスクを効率的に進める方法](how-to-advance-tasks-efficiently-ja.md)
+[Kander 2.0 入門ガイド](getting-started-ja.md) | [タスクを効率的に進める方法](how-to-advance-tasks-efficiently-ja.md)
 
 Kander はオープンソースで、すべてのルールを確認し、上書きできます。役に立ったら [GitHub](https://github.com/dualface/kander) でスターをお願いします。

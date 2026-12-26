@@ -91,14 +91,14 @@ kander
 | `r` | 보드 새로 고침 |
 | `w` / `u` / `?` | 2.0 새로운 기능(`w`), 업그레이드 안내(`u`), 전체 도움말(`?`) |
 
-[Kander v2 입문](docs/getting-started-ko.md) | [효율적인 작업 진행 방법](docs/how-to-advance-tasks-efficiently-ko.md)
+[Kander 2.0 새로운 기능](docs/whats-new-2.0-ko.md) | [Kander 2.0 입문](docs/getting-started-ko.md) | [효율적인 작업 진행 방법](docs/how-to-advance-tasks-efficiently-ko.md)
 
 ## 2. 주요 명령
 
 - `kander`로 대화형 터미널 칸반 보드를 엽니다.
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`으로 로컬 웹 UI(보드, 프로젝트 통합 `Projects` / `In flight` 보기, GitHub 이슈, 설정, 워크플로, Doctor, Agents, Hooks 관리)를 실행합니다. 기본적으로 루프백 주소에서만 수신하며, `--listen`으로 신뢰할 수 있는 LAN, Tailscale 또는 VPN 네트워크에 공개하고 `--allow-host`로 허용할 호스트 이름을 추가할 수 있습니다. 연결은 암호화되지 않은 HTTP이므로 공개 서버에 노출하지 마세요.
 - `kander doctor`로 의존성, 에이전트·훅 정의, 실행기, 서비스 및 규칙 설정을 점검하고 복구합니다.
-- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`로 대화형 Kander 1.x → 2.0 업그레이드 마법사(설정 마이그레이션 요약, 기존 `kanban/` 프로젝트 일괄 스캔·가져오기 및 바인딩, v2 사용 안내)를 실행하거나 다시 실행합니다(`--guide`로 사용 안내만 바로 출력하며 `--json`을 지원합니다).
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`로 대화형 Kander 1.x → 2.0 업그레이드 마법사(설정 마이그레이션 요약, 기존 `kanban/` 프로젝트 일괄 스캔·가져오기 및 바인딩, 2.0 사용 안내)를 실행하거나 다시 실행합니다(`--guide`로 사용 안내만 바로 출력하며 `--json`을 지원합니다).
 - `kander project <list|show|rename|rebind|policy>`로 서버 프로젝트 목록·상세 조회(오프라인 `list --data <DIR>` 포함), 이름 변경, 저장소 재바인딩, 서버 프로젝트 정책 관리를 수행합니다.
 - `kander agent <list|show|check|migrate>`로 내장 및 전역 Schema v2 에이전트 플러그인을 조회(`list`), 출력(`show [--builtin] <name>`), 검증 및 탐색 프로브 실행(`check [--probe-discovery] <name>`), 기존 `config.json` 설정 마이그레이션(`migrate`)합니다.
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`로 `kander server`와 `kander worker`의 이벤트 기반 Webhook·Exec CLI 훅을 관리하고, 전달 이력 조회·드라이런/실전 테스트(`test --event-file -`, `--schema`)·과거 이벤트 재처리를 수행합니다.
@@ -129,7 +129,7 @@ Kander 규칙을 읽은 에이전트에게 미완료 카드의 현재 상태와 
 ## 5. 심화 문서
 
 - [Kander 2.0 새로운 기능](docs/whats-new-2.0-ko.md)
-- [Kander v2 입문](docs/getting-started-ko.md)
+- [Kander 2.0 입문](docs/getting-started-ko.md)
 - [Kander 1.x → 2.0 업그레이드 가이드](docs/upgrade-v1-to-v2.md)
 - [개발자 한 명과 에이전트 여섯 개](docs/one-developer-six-agents-ko.md)
 - [여러 모델에 작업 배정하기](docs/multi-model-routing-ko.md)

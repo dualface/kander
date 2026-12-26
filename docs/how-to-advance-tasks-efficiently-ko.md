@@ -12,7 +12,7 @@
 
 ## 설치하기
 
-1. [Kander v2](https://github.com/dualface/kander/releases)를 내려받고 `kander install`로 서버를 설정합니다.
+1. [Kander 2.0](https://github.com/dualface/kander/releases)을 설치하고(macOS는 `brew install dualface/tap/kander`, Windows는 `winget install Dualface.Kander`) `kander install`로 서버를 설정합니다.
 2. Git 저장소에서 `my-project`를 프로젝트 이름으로 바꿔 `kander init --project my-project`를 실행합니다. 안내에 따라 규칙 참조가 들어간 파일을 커밋합니다. [입문 가이드](getting-started-ko.md)
 
 ## 작업 카드는 어떻게 만드나요?
@@ -39,9 +39,9 @@
 
 ![백로그, 착수 대기, 작업 중, 리뷰 중, 완료 열이 있는 Kander 보드](images/how-to-advance-tasks/board.png)
 
-> 참고: 이전 TUI 화면 스크린샷입니다. 현재 v2에서는 카드의 `Unassigned` 표시가 사라졌으며 `m`으로 카드 작업 메뉴, `g`로 GitHub Issues를 엽니다.
+> 참고: 이전 TUI 화면 스크린샷입니다. Kander 2.0에서는 카드의 `Unassigned` 표시가 사라졌으며 `m`으로 카드 작업 메뉴, `p`로 프로젝트 통합 보기, `g`로 GitHub Issues를 엽니다.
 
-## Kander v2에서 진행 상황 확인하기
+## Kander 2.0에서 진행 상황 확인하기
 
 프로젝트에 연결된 저장소에서 `kander list working`으로 작업 중인 카드, `kander list review`로 리뷰 중인 카드를 조회합니다. `kander list --json`은 전체 카드를 보여 줍니다. `jq`로 각 상태의 카드 수를 집계할 수도 있습니다.
 
@@ -57,7 +57,7 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 
 ![4단계 DIFFICULTY(routine, standard, hard, frontier)별 실행 에이전트, 모델, 추론 수준](images/how-to-advance-tasks/execution-agents.png)
 
-> 참고: 이전 2단계 화면(인라인 실행 파일 및 프로세스 이름 필드 포함) 스크린샷입니다. 현재 v2의 `Execution and models` 화면에서는 `routine`, `standard`, `hard`, `frontier` 4단계 `DIFFICULTY`와 대화 에이전트, 실행기를 설정하며, 실행 파일과 프로세스 정의는 Schema v2 에이전트 JSON 파일에 저장합니다.
+> 참고: 이전 2단계 화면(인라인 실행 파일 및 프로세스 이름 필드 포함) 스크린샷입니다. Kander 2.0의 `Execution and models` 화면에서는 `routine`, `standard`, `hard`, `frontier` 4단계 `DIFFICULTY`와 대화 에이전트, 실행기를 설정하며, 실행 파일과 프로세스 정의는 Schema v2 에이전트 JSON 파일에 저장합니다.
 
 ## 리뷰 에이전트 설정하기
 
@@ -65,7 +65,7 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 
 ![Review and models 설정: 규모별 PMQA / Security 역할과 review_mode](images/how-to-advance-tasks/review-agents.png)
 
-> 참고: 이전 4역할(`PM`, `CSA`, `Hacker`, `QA`)과 인라인 리뷰 단계 선택 화면 스크린샷입니다. 현재 v2에서는 `Review and models` 화면에 규모(`large` / `small`)별 `PMQA`·`Security` 역할과 `review_mode`(`separate` / `combined`)를 배치하고, `review_stages`(`auto` / `required` / `skip` / `self`)는 서버 Project Policy와 연동되는 별도의 `Review stages` 화면에서 설정합니다.
+> 참고: 이전 4역할(`PM`, `CSA`, `Hacker`, `QA`)과 인라인 리뷰 단계 선택 화면 스크린샷입니다. Kander 2.0에서는 `Review and models` 화면에 규모(`large` / `small`)별 `PMQA`·`Security` 역할과 `review_mode`(`separate` / `combined`)를 배치하고, `review_stages`(`auto` / `required` / `skip` / `self`)는 서버 Project Policy와 연동되는 별도의 `Review stages` 화면에서 설정합니다.
 
 ## 전체 작업 절차 적용하기
 

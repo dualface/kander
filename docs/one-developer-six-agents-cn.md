@@ -43,7 +43,7 @@
 
 三条原则:
 
-1. **大卡给强模型, 小卡给快模型.** 当时每张卡标 large 或 small, 两档各配一个 Agent 和模型, 在质量和成本之间取平衡（现行 v2 已升级为按 `DIFFICULTY` 四档路由）.
+1. **大卡给强模型, 小卡给快模型.** 当时每张卡标 large 或 small, 两档各配一个 Agent 和模型, 在质量和成本之间取平衡（Kander 2.0 已升级为按 `DIFFICULTY` 四档路由）.
 2. **写代码的和审代码的尽量不是同一家.** 每个 Agent 都既写也审. 89% 的审核由另一个 Agent 完成, 换一家模型来审, 盲区不重叠. Grok 审核了 906 次, 是审核最多的 Agent.
 3. **审核按角色拆开.** PMQA 看需求和质量, Security 看安全. 每个角色可以单独指定 Agent 和模型.
 
@@ -94,12 +94,12 @@
 ## 试试看
 
 ```bash
-# 从 https://github.com/dualface/kander/releases 下载 v2 后
+# 安装 Kander 2.0（macOS: brew install dualface/tap/kander；Windows: winget install Dualface.Kander；或从 https://github.com/dualface/kander/releases 下载）
 kander install
 cd your-project
 kander init --project your-project
 ```
 
-入门: [如何高效推进任务](how-to-advance-tasks-efficiently-cn.md).
+入门: [Kander 2.0 入门指南](getting-started-cn.md) | [如何高效推进任务](how-to-advance-tasks-efficiently-cn.md).
 
 Kander 开源, 规则全部可审计、可覆盖. 觉得有用, 请给个 Star: <https://github.com/dualface/kander>

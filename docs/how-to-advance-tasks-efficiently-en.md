@@ -12,7 +12,7 @@ Author: [dualface](https://github.com/dualface)
 
 ## How to Install
 
-1. Download [Kander v2](https://github.com/dualface/kander/releases) and run `kander install` to configure the server.
+1. Install [Kander 2.0](https://github.com/dualface/kander/releases) (`brew install dualface/tap/kander` on macOS, `winget install Dualface.Kander` on Windows, or download a release archive) and run `kander install` to configure the server.
 2. In your Git checkout, replace `my-project` with your project name and run `kander init --project my-project`. Commit the rule references listed by the command. See [Installation](install-and-permissions.md#installation).
 
 ## Where Do Task Cards Come From?
@@ -44,9 +44,9 @@ Author: [dualface](https://github.com/dualface)
 
 ![kander TUI board with Backlog / Todo / Working / Review / Done columns](images/how-to-advance-tasks/board.png)
 
-> Note: This screenshot is from an earlier TUI layout. Current v2 omits the `Unassigned` placeholder on cards and uses `m` for card actions and `g` for GitHub Issues.
+> Note: This screenshot is from an earlier TUI layout. Kander 2.0 omits the `Unassigned` placeholder on cards and uses `m` for card actions, `p` for cross-project overview, and `g` for GitHub Issues.
 
-## Check Project Progress on Kander v2
+## Check Project Progress on Kander 2.0
 
 From a checkout already bound to the project, run `kander list working` to see cards in progress and `kander list review` to see cards in review. Run `kander list --json` to read all cards, or use this example with `jq` to count the cards in each state.
 
@@ -63,7 +63,7 @@ For a completion count, use the `completed` result. To count completions over a 
 
 ![Execution and models settings across the four DIFFICULTY tiers (routine, standard, hard, frontier)](images/how-to-advance-tasks/execution-agents.png)
 
-> Note: This screenshot shows an earlier two-tier layout with inline executable and pane-process fields. Current v2 `Execution and models` configures four `DIFFICULTY` tiers (`routine`, `standard`, `hard`, `frontier`), Chat agent, and Launcher, while executable and process definitions live in Schema v2 agent JSON files.
+> Note: This screenshot shows an earlier two-tier layout with inline executable and pane-process fields. Kander 2.0 `Execution and models` configures four `DIFFICULTY` tiers (`routine`, `standard`, `hard`, `frontier`), Chat agent, and Launcher, while executable and process definitions live in Schema v2 agent JSON files.
 
 ## Tune the Review Agents
 
@@ -72,7 +72,7 @@ For a completion count, use the `completed` result. To count completions over a 
 
 ![Review and models settings: PMQA and Security per scale with review_mode](images/how-to-advance-tasks/review-agents.png)
 
-> Note: This screenshot shows the earlier four-role layout (`PM`, `CSA`, `Hacker`, `QA`) with inline stage pickers. Current v2 consolidates roles into `PMQA` and `Security` per scale (`large` / `small`) with `review_mode` (`separate` / `combined`) on `Review and models`, and configures `review_stages` (`auto` / `required` / `skip` / `self`) on the separate `Review stages` page backed by server Project Policy.
+> Note: This screenshot shows the earlier four-role layout (`PM`, `CSA`, `Hacker`, `QA`) with inline stage pickers. Kander 2.0 consolidates roles into `PMQA` and `Security` per scale (`large` / `small`) with `review_mode` (`separate` / `combined`) on `Review and models`, and configures `review_stages` (`auto` / `required` / `skip` / `self`) on the separate `Review stages` page backed by server Project Policy.
 
 ## The Full Workflow Always Applies
 

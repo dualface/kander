@@ -93,14 +93,14 @@ kander
 | `r`               | 手动刷新看板数据                                    |
 | `w` / `u` / `?`   | 查看 2.0 更新内容（`w`）、升级指令（`u`）或帮助（`?`） |
 
-进阶阅读：[Kander v2 入门指南](docs/getting-started-cn.md) | [如何高效推进任务](docs/how-to-advance-tasks-efficiently-cn.md) ([PDF 幻灯片](docs/how-to-advance-tasks-efficiently-cn.pdf))。
+进阶阅读：[Kander 2.0 更新内容](docs/whats-new-2.0-cn.md) | [Kander 2.0 入门指南](docs/getting-started-cn.md) | [如何高效推进任务](docs/how-to-advance-tasks-efficiently-cn.md) ([PDF 幻灯片](docs/how-to-advance-tasks-efficiently-cn.pdf))。
 
 ## 2. 常用命令
 
 - `kander`：打开交互式终端看板。
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：启动本地 Web 看板（看板、跨项目 `Projects` / `In flight` 总览、GitHub Issues、设置、工作流视图、Doctor、Agents 与 Hooks 管理）。默认只监听本机回环地址；可用 `--listen` 开放给可信的局域网、Tailscale 或 VPN 网络，用 `--allow-host` 允许更多主机名访问。连接是明文 HTTP，不要暴露在公网服务器上。
 - `kander doctor`：检查并修复环境依赖、Agent 与 Hook 定义、启动器、托管服务与规则配置。
-- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：运行或重新运行 Kander 1.x → 2.0 交互式升级向导（配置迁移摘要、旧版 `kanban/` 项目批量扫描导入与绑定、v2 使用指引；`--guide` 可直接输出使用指引并支持 `--json`）。
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：运行或重新运行 Kander 1.x → 2.0 交互式升级向导（配置迁移摘要、旧版 `kanban/` 项目批量扫描导入与绑定、2.0 使用指引；`--guide` 可直接输出使用指引并支持 `--json`）。
 - `kander project <list|show|rename|rebind|policy>`：查看服务端项目列表与详情（支持离线 `list --data <DIR>`）、项目改名、仓库重绑及管理服务端项目策略。
 - `kander agent <list|show|check|migrate>`：列出内置与全局 Schema v2 Agent 定义、导出规范 JSON（`show [--builtin] <name>`）、校验定义与只读发现探针（`check [--probe-discovery] <name>`），或迁移旧版 `config.json` Agent 配置（`migrate`）。
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：管理 `kander server` 与 `kander worker` 的事件驱动 Webhook / Exec CLI 钩子、查看投递历史、预览/实发测试（支持 `test --event-file -` 与 `--schema`）以及重放历史事件。
@@ -162,7 +162,7 @@ git clone https://github.com/dualface/ste-zh.git ~/.claude/skills/ste
 ## 6. 进阶文档
 
 - [Kander 2.0 更新内容](docs/whats-new-2.0-cn.md)（[繁體中文](docs/whats-new-2.0-tw.md)）
-- [Kander v2 入门指南](docs/getting-started-cn.md)
+- [Kander 2.0 入门指南](docs/getting-started-cn.md)
 - [从 Kander 1.x 升级到 2.0 指南](docs/upgrade-v1-to-v2-cn.md)
 - [1 人 + 6 个 Agent](docs/one-developer-six-agents-cn.md)
 - [多模型路由指南](docs/multi-model-routing-cn.md)

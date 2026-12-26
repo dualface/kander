@@ -1,4 +1,4 @@
-# Kander v2 入門ガイド　複数のエージェントで並行開発を始める
+# Kander 2.0 入門ガイド　複数のエージェントで並行開発を始める
 
 [简体中文](getting-started-cn.md) | **日本語** | [한국어](getting-started-ko.md)
 
@@ -12,9 +12,9 @@
 
 [Kander](https://github.com/dualface/kander) は、こうした問題を解決するために、**明確なルールに基づいて複数のエージェントの作業をかんばんで管理するシステム**です。コードを書くのはエージェントです。Kander は要件を受け入れ条件付きのタスクカードに分け、個別の Git Worktree で並行実行を進めます。独立したレビュー担当の判定を経て、順番にメインブランチへマージします。
 
-Kander v2 はクライアント・サーバー構成です。手元のマシンか LAN 上で常駐する `kander server` がボードとタスクの担当権を一元管理します。クライアントとバックグラウンドの worker がエージェントの起動、Worktree の管理、Git の状態の同期を担当します。
+Kander 2.0 はクライアント・サーバー構成です。手元のマシンか LAN 上で常駐する `kander server` がボードとタスクの担当権を一元管理します。クライアントとバックグラウンドの worker がエージェントの起動、Worktree の管理、Git の状態の同期を担当します。
 
-このガイドでは Web の Todo アプリをゼロから作り、Kander v2 の一連の作業を体験します。バックエンドは Python、フロントエンドは素の JavaScript を使い、複雑なビルドツールは使いません。
+このガイドでは Web の Todo アプリをゼロから作り、Kander 2.0 の一連の作業を体験します。バックエンドは Python、フロントエンドは素の JavaScript を使い、複雑なビルドツールは使いません。
 
 **目次**
 
@@ -38,7 +38,7 @@ Kander v2 はクライアント・サーバー構成です。手元のマシン�
 1. Git とリモートリポジトリ（この例では `origin` が必須）
     - `git config user.name` と `git config user.email` を設定します。
     - GitHub、GitLab、自前の Git サーバーなどに空のリモートリポジトリを用意します。
-    - この例では `origin` 経由でタスクのコミットとレビュー証跡を同期します。手元のマシンだけで開発する場合、v2 では `kander init --local --project todo-demo` でローカルリポジトリを紐付けることもできます。
+    - この例では `origin` 経由でタスクのコミットとレビュー証跡を同期します。手元のマシンだけで開発する場合、Kander 2.0 では `kander init --local --project todo-demo` でローカルリポジトリを紐付けることもできます。
 2. コーディングエージェントの CLI を一つ以上
     - Kander には 10 種類の主要な CLI エージェント定義（Claude Code、Codex、Grok、Cursor、Pi、Devin、Droid、Kimi、OpenCode、Antigravity/`agy`）が組み込まれており、Schema v2 のプラグイン（`kander agent`）で独自エージェントも追加できます。少なくとも一つにログインし、ターミナルで正常に動くことを確認します。
     - **異なるベンダーのエージェントかモデルを二つ用意するのがおすすめです。** 実装とレビューの担当を分けると、同じ点を見落とす可能性を減らせます。計画は高性能モデル、簡単な実装は高速なモデルに任せます。
@@ -95,14 +95,21 @@ git push -u origin main
 macOS（Homebrew）
 
 ```bash
-brew install dualface/tap/kander-beta
+brew install dualface/tap/kander
 ```
 
-Linux / Windows
+Linux
 
-[GitHub Releases](https://github.com/dualface/kander/releases) からお使いの環境向けの v2 アーカイブをダウンロードします。展開し、`kander`（Windows では `kander.exe`）を `PATH` の通ったディレクトリに置きます。
+```bash
+ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64; [ "$ARCH" = aarch64 ] && ARCH=arm64
+curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-linux-${ARCH}.tar.gz" | tar xz
+```
 
-> Homebrew で Kander 1.x をインストール済みなら、先に `brew uninstall kander` を実行して、二つのバージョンが `PATH` に混在するのを防ぎます。
+Windows
+
+WinGet（`winget install Dualface.Kander`）でインストールするか、[GitHub Releases](https://github.com/dualface/kander/releases) から `kander-windows-amd64.zip` または `kander-windows-arm64.zip` をダウンロードして展開し、`kander.exe` を実行します。
+
+> Homebrew で Kander 1.x をインストール済みなら、`brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r` でそのままアップグレードできます。プレリリース版 `kander-beta` を入れていた場合は、先に `brew uninstall kander-beta && hash -r` を実行してから `dualface/tap/kander` をインストールしてください。
 
 ### 2. インストールウィザードを実行する
 
@@ -143,7 +150,7 @@ kander init --project todo-demo
 
 このコマンドは次の四つの処理を行います。
 
-1. `kander server` に `todo-demo` を登録し、リポジトリの `origin` URL を紐付けます。v2 はボードをサーバーの各プロジェクト用 `project.sqlite` データベースで一元管理するため、手元のプロジェクトには `kanban/` ディレクトリを作りません。
+1. `kander server` に `todo-demo` を登録し、リポジトリの `origin` URL を紐付けます。Kander 2.0 はボードをサーバーの各プロジェクト用 `project.sqlite` データベースで一元管理するため、手元のプロジェクトには `kanban/` ディレクトリを作りません。
 2. プロジェクトのルートの `.kander-config.json` に紐付けに必要な設定だけを書き込みます。
 3. `AGENTS.md` に `~/.agents/kander/KANDER-AGENTS.md` への参照を追加します。`CLAUDE.md` があれば、そちらも対応する形式で処理します。
 4. このホストで現在有効な 4 つのプロジェクトポリシー項目（`git.branch_mode`、`review_stages`、`agent_language`、`issue.result_on_done`。既定の `git.branch_mode` は `main-develop`）をプレビューし、`y` でリビジョン 1 としてアップロードするかを尋ねます（後で `kander project policy init` で初期化することもできます）。練習用プロジェクトでタスクブランチを直接 `main` にマージしたい場合は、初期化後に `kander project policy set git.branch_mode main-only`（またはボードで `o` →「ワークフロー設定」）を実行して `main-only` に切り替えます。
@@ -172,7 +179,7 @@ git push
 
 ![実装用と会話用のモデル設定](images/getting-started/02-execution-models.png)
 
-> 注：このスクリーンショットは初期ベータ版（大小 2 段階）の画面です。現在の v2 の「実行とモデル」画面では `DIFFICULTY` の 4 段階（`frontier` / `hard` / `standard` / `routine`）、会話エージェント、ランチャーを設定します。
+> 注：このスクリーンショットは初期ベータ版（大小 2 段階）の画面です。Kander 2.0 の「実行とモデル」画面では `DIFFICULTY` の 4 段階（`frontier` / `hard` / `standard` / `routine`）、会話エージェント、ランチャーを設定します。
 
 タスクは変更ファイル数ではなく、難易度（`DIFFICULTY`）、リスク（`RISK`）、規模（`SCALE`）の 3 軸で評価します。実行時は `DIFFICULTY` の 4 段階（`routine` / `standard` / `hard` / `frontier`）ごとに担当エージェントとモデルを振り分け、レビュー時は派生した `SIZE`（Large / Small）で段階を制御します。`SIZE` は `DIFFICULTY` と `SCALE` からのみ派生し、`DIFFICULTY` が `hard` / `frontier` または `SCALE` が `L` のとき `large`、それ以外は `small` になります（`RISK` は `SIZE` に影響しません）。迷ったときに上位を選ぶルールも **`RISK` にのみ適用**され、`DIFFICULTY` と `SCALE` は条件のみで判断します。各軸の代表例は次のとおりです。
 
@@ -187,7 +194,7 @@ git push
 
 ![レビューの役割とモデルの設定](images/getting-started/03-review-models.png)
 
-> 注：このスクリーンショットは初期ベータ版の画面です。現在の v2 の「レビューとモデル」画面には規模別の「レビューモード」（`review_mode`：`separate` / `combined`）があり、`review_stages`（`auto` / `required` / `skip` / `self`）は別の「レビューステージ」画面（サーバーの Project Policy で共有）で設定します。
+> 注：このスクリーンショットは初期ベータ版の画面です。Kander 2.0 の「レビューとモデル」画面には規模別の「レビューモード」（`review_mode`：`separate` / `combined`）があり、`review_stages`（`auto` / `required` / `skip` / `self`）は別の「レビューステージ」画面（サーバーの Project Policy で共有）で設定します。
 
 一例として、要件の相談とカード作成には最上位モデル（例: `opus-5.5-high`）、実装には難易度段階に応じて高性能モデルと高速モデル（例: `gpt-6.2-sol-high`）を使い分け、レビューでは実装と別ベンダーのモデルでクロスレビュー（例: PMQA に `opus-5.5-medium`、Security にセキュリティ分析が得意で作業を過度に止めないモデル）を行うと効果的です。具体的なモデル名は利用可能な最新モデルに合わせて調整してください。
 
@@ -227,7 +234,7 @@ Web の Todo アプリをゼロから作ります。
 
 ![技術的な選択肢と実装方針を確認](images/getting-started/06-plan-confirm-details.png)
 
-> 注：初期ベータ版の画面には廃止された旧タスクグループ（`G1`/`G2`）の表記がありますが、現在の v2 ではタスクグループを廃止し、`PREREQUISITES` と `HANDOFF_TO` で複数カードを直接スケジュールします。
+> 注：初期ベータ版の画面には廃止された旧タスクグループ（`G1`/`G2`）の表記がありますが、Kander 2.0 ではタスクグループを廃止し、`PREREQUISITES` と `HANDOFF_TO` で複数カードを直接スケジュールします。
 
 この分割が可能なのは、カード 2 の時点で三つの層の境界をファイル単位で決めたからです。
 
@@ -317,7 +324,7 @@ Todo の追加、完了と未完了の切り替え、削除ができる基本的
 
 ![カードの作成が完了し、カード 1 が作業中になった状態](images/getting-started/08-board-running.png)
 
-> 注：初期ベータ版の画面には廃止された旧タスクグループと `3:or-...` オーケストレーターウィンドウが写っていますが、現在の v2 では通常のカードと自動ハンドオフのみを使用します。
+> 注：初期ベータ版の画面には廃止された旧タスクグループと `3:or-...` オーケストレーターウィンドウが写っていますが、Kander 2.0 では通常のカードと自動ハンドオフのみを使用します。
 
 ボードにはバックログ（Backlog）、着手待ち（Todo）、作業中（Working）、レビュー中（Review）、完了（Done）の五つの列があります。
 
@@ -353,7 +360,7 @@ Todo の追加、完了と未完了の切り替え、削除ができる基本的
 各エージェントの作業を見たいときは、`tmux` で `Ctrl+b` に続けて `w` を押します。ウィンドウ一覧から各画面をプレビューして切り替えられます。
 ![tmux で Ctrl+b w を押してウィンドウ一覧を表示](images/getting-started/09-tmux-windows.png)
 
-> 注：初期ベータ版のスクリーンショットには廃止された `3:or-...` オーケストレーターウィンドウが含まれていますが、現在の v2 ではオーケストレーターウィンドウは開かず、ボード・チャット・`kb-...` 実行ウィンドウのみを使用します。
+> 注：初期ベータ版のスクリーンショットには廃止された `3:or-...` オーケストレーターウィンドウが含まれていますが、Kander 2.0 ではオーケストレーターウィンドウは開かず、ボード・チャット・`kb-...` 実行ウィンドウのみを使用します。
 
 Kander が役割ごとに独立したウィンドウを割り当て、自動で名前を付けています。
 
@@ -417,7 +424,7 @@ Kander は**実装とレビューの実行環境を分離します。**
 
 1. 競合を考慮したスケジューリング。並行実行の前に、タスクの範囲と進行中のブランチの重なりを調べます。同じモジュールや変更が集中するファイル（`pyproject.toml` や共通のインターフェースなど）を変更する場合は順番に実行します。
 2. Worktree と端末の分離。カード 3 と 5 はディレクトリ、タスクブランチ、端末セッションが別々です。3 が `pytest` でファイルの読み書きを検証している間に、5 が CSS のテーマ変数やレスポンシブレイアウトを調整できます。
-3. サーバーでの一元管理。v2 の `kander server` がカードの状態、担当権のリース、並行書き込みを管理します。カード 3 をデスクトップ、5 をノート PC で実行しても、同じサーバーにつなげば同じボードが見えます。同じカードの担当権を同時に取得できるのは 1 か所だけです。
+3. サーバーでの一元管理。Kander 2.0 の `kander server` がカードの状態、担当権のリース、並行書き込みを管理します。カード 3 をデスクトップ、5 をノート PC で実行しても、同じサーバーにつなげば同じボードが見えます。同じカードの担当権を同時に取得できるのは 1 か所だけです。
 
 この段階で `kander` を開くと、作業中の列に 2 枚並んでいることがあります。5 はすでにレビュー中で 3 は境界条件のテストを追加中かもしれません。3 のマージ後に 4 が自動で始まっていることもあります。ボードで進捗を確認し、人の判断が必要なときに対応しましょう。
 
@@ -460,7 +467,7 @@ Kander は手順を定め、作業環境を分離し、独立レビューを行�
 - 複数エージェントで開発を速めたいが、変更の衝突が心配なプロジェクト。Worktree の分離と重複チェックによって並行作業を進められます。
 - テストが通っても欠陥を見逃したくない本番リポジトリ。異なるモデルを使った独立レビューで、境界条件のバグ、ロジックの抜け、検証が甘いテストをマージ前に発見できます。
 - モデルの費用と品質を両立させたいチームや個人開発者。高性能モデルを計画と重要なレビューに使い、小さなカードは高速で安価なモデルに任せられます。
-- 複数マシンの共同作業や長期プロジェクト。v2 のサーバーで同じボードを共有できます。`kander` の TUI と残課題台帳を使えば、数日から数週間にまたがる仕事でも経緯をたどれます。
+- 複数マシンの共同作業や長期プロジェクト。Kander 2.0 のサーバーで同じボードを共有できます。`kander` の TUI と残課題台帳を使えば、数日から数週間にまたがる仕事でも経緯をたどれます。
 
 ### 手間に見合わないケース
 
@@ -470,4 +477,4 @@ Kander は手順を定め、作業環境を分離し、独立レビューを行�
 
 ---
 
-冒頭の問題に戻りましょう。プロジェクトが大きくなるほど、AI の変更を整理するのが難しくなります。準備ができたら、この 5 枚の Todo プロジェクトから試してみてください。Kander v2 をインストールし、手元で最も優れたモデルと一緒に計画を練り、`kander` を開いてカードが 1 枚ずつ完了に移る様子を見てみましょう。
+冒頭の問題に戻りましょう。プロジェクトが大きくなるほど、AI の変更を整理するのが難しくなります。準備ができたら、この 5 枚の Todo プロジェクトから試してみてください。Kander 2.0 をインストールし、手元で最も優れたモデルと一緒に計画を練り、`kander` を開いてカードが 1 枚ずつ完了に移る様子を見てみましょう。

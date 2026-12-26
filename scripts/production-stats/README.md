@@ -31,7 +31,7 @@ python3 -I scripts/production-stats/sessions.py --board "$OUT/board.json" --out 
 python3 -I scripts/production-stats/report.py --board "$OUT/board.json" --models "$OUT/models.json"
 ```
 
-For v2 boards, replace step 1 with the server data directory. `--server` takes the directory as an optional value (default `~/.local/share/kander-server`, the `Data directory` of `kander server status`), finds every project in its `projects.json`, and reads `projects/<name>-<id>/board/done/`; `--project NAME` (repeatable) keeps only the named projects. The project names in the output are the names the server registered. Every card on the server board counts, including cards a `kander server import` brought from a v1 board. The script reads the files directly and never calls the server, so the server may keep running. Steps 2 and 3 are unchanged.
+For v2 boards, replace step 1 with the server data directory. `--server` takes the directory as an optional value (default `~/.local/share/kander-server`, the `Data directory` of `kander server status`), finds every project in its `projects.json`, and reads `projects/<name>-<id>/project.sqlite` read-only via a consistent snapshot copy (falling back to legacy `projects/<name>-<id>/board/done/` when no SQLite database exists); `--project NAME` (repeatable) keeps only the named projects. The project names in the output are the names the server registered. Every card on the server board counts, including cards a `kander server import` brought from a v1 board. The script reads the files directly and never calls the server, so the server may keep running. Steps 2 and 3 are unchanged.
 
 ```sh
 python3 -I scripts/production-stats/collect.py --out "$OUT/board.json" --cutoff 20261129 --server

@@ -46,7 +46,7 @@ Releases up to 1.5.0 validate strictly. The rollback target must be a release th
 
 ## Version 2
 
-The v2 branch adds the `server` and `project` sections and the client-server runtime. The rules above apply to them as follows.
+Kander 2.0 adds the `server` and `project` sections and the client-server runtime. The rules above apply to them as follows.
 
 ### The `server` and `project` sections
 

@@ -1,4 +1,4 @@
-# Kander v2 入门指南：从零跑通一次多 Agent 并行开发
+# Kander 2.0 入门指南：从零跑通一次多 Agent 并行开发
 
 **简体中文** | [日本語](getting-started-ja.md) | [한국어](getting-started-ko.md)
 
@@ -12,9 +12,9 @@
 
 [Kander](https://github.com/dualface/kander) 就是用来解决这些问题的。它本身不写代码，是一套**强规则驱动的多 Agent 看板调度系统**。它把需求拆成带验收条件的任务卡，在隔离的 Git Worktree 里并行执行，用独立的审核 Agent 做交付门禁，最后按顺序合回主干。
 
-Kander v2 采用了客户端-服务端架构。本机（或局域网内）运行一个常驻的 `kander server`，统一管理看板和任务认领。客户端和后台 worker 负责拉起 Agent、管理 Worktree 和同步 Git 状态。
+Kander 2.0 采用了客户端-服务端架构。本机（或局域网内）运行一个常驻的 `kander server`，统一管理看板和任务认领。客户端和后台 worker 负责拉起 Agent、管理 Worktree 和同步 Git 状态。
 
-这篇文章用一个从零开始的 Web 待办（Todo）应用作为例子，走一遍 Kander v2 的完整流程。后端用 Python，前端用原生 JS，不用复杂的前端构建工具。
+这篇文章用一个从零开始的 Web 待办（Todo）应用作为例子，走一遍 Kander 2.0 的完整流程。后端用 Python，前端用原生 JS，不用复杂的前端构建工具。
 
 **目录**
 
@@ -38,7 +38,7 @@ Kander v2 采用了客户端-服务端架构。本机（或局域网内）运行
 1. Git 和一个远程仓库（本例使用 `origin`）
     - 配置好基本的 `git config user.name` 和 `git config user.email`。
     - 准备一个空的远程 Git 仓库，比如 GitHub、GitLab 或自建 Git 服务。
-    - 本例通过 `origin` 同步任务提交和审核证据。只在本机开发时，v2 也支持用 `kander init --local --project todo-demo` 绑定本地仓库。
+    - 本例通过 `origin` 同步任务提交和审核证据。只在本机开发时，Kander 2.0 也支持用 `kander init --local --project todo-demo` 绑定本地仓库。
 2. 至少一个编码 Agent CLI
     - Kander 内置 10 个主流 CLI Agent 定义（Claude Code、Codex、Grok、Cursor、Pi、Devin、Droid、Kimi、OpenCode、Antigravity/`agy`），并支持通过 Schema v2 自定义更多 Agent 插件（`kander agent`）。确保你已经登录，并能在终端里正常跑通至少一个。
     - **强烈建议准备两个不同厂商的 Agent 或模型。** 写代码和审代码尽量不用同一家，这样盲区不重叠。规划阶段用顶级模型，简单的执行卡可以交给更快的模型。
@@ -95,14 +95,21 @@ git push -u origin main
 macOS（Homebrew）：
 
 ```bash
-brew install dualface/tap/kander-beta
+brew install dualface/tap/kander
 ```
 
-Linux / Windows：
+Linux：
 
-前往 [GitHub Releases](https://github.com/dualface/kander/releases) 下载对应平台的 v2 压缩包，解压后将 `kander`（Windows 为 `kander.exe`）放到 `PATH` 目录中。
+```bash
+ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=amd64; [ "$ARCH" = aarch64 ] && ARCH=arm64
+curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-linux-${ARCH}.tar.gz" | tar xz
+```
 
-> 如果本机之前通过 Homebrew 装过 Kander 1.x，先执行 `brew uninstall kander`，避免 `PATH` 里同时存在两个版本。
+Windows：
+
+使用 WinGet（`winget install Dualface.Kander`），或前往 [GitHub Releases](https://github.com/dualface/kander/releases) 下载 `kander-windows-amd64.zip` / `kander-windows-arm64.zip` 解压后运行 `kander.exe`。
+
+> 如果本机之前通过 Homebrew 装过 Kander 1.x，运行 `brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r` 即可升级；如果之前装过预发布版 `kander-beta`，先执行 `brew uninstall kander-beta && hash -r`，再安装 `dualface/tap/kander`。
 
 ### 2. 运行安装向导
 
@@ -115,7 +122,7 @@ kander install
 向导会引导你完成几项基础设置：
 
 - 选择界面语言。
-- 将内置规则文件释放到 `~/.agents/kander/`。Kander v2 不会修改各个 Agent 的全局配置文件。
+- 将内置规则文件释放到 `~/.agents/kander/`。Kander 2.0 不会修改各个 Agent 的全局配置文件。
 - 选择服务模式。本机单人使用直接选“在本机安装服务”，默认监听 `127.0.0.1:7878`，并注册本地的 server 和 worker 服务。
 
 安装完成后，顺手跑一次体检，确认 Kander 检测到了你的 Agent 和终端启动器：
@@ -143,7 +150,7 @@ kander init --project todo-demo
 
 这一步会做四件事：
 
-1. 在 `kander server` 上注册 `todo-demo` 项目，并绑定当前仓库的 `origin` 地址。v2 不再在项目目录下生成本地 `kanban/` 目录，看板数据统一由服务端托管在各项目的 `project.sqlite` 数据库中。
+1. 在 `kander server` 上注册 `todo-demo` 项目，并绑定当前仓库的 `origin` 地址。Kander 2.0 不再在项目目录下生成本地 `kanban/` 目录，看板数据统一由服务端托管在各项目的 `project.sqlite` 数据库中。
 2. 在项目根目录写入稀疏配置文件 `.kander-config.json`，记录项目绑定信息。
 3. 写入项目规则入口引用：在 `AGENTS.md` 中添加指向 `~/.agents/kander/KANDER-AGENTS.md` 的引用。如果项目已有 `CLAUDE.md`，也会按对应格式处理。
 4. 预览本机当前生效的四项项目策略配置（`git.branch_mode`、`review_stages`、`agent_language`、`issue.result_on_done`，其中 `git.branch_mode` 默认为 `main-develop`），输入 `y` 确认上传为项目策略版本 1（也可稍后运行 `kander project policy init`）。练手项目可切换为 `main-only` 让任务分支直接合入 `main`，初始化完成后执行 `kander project policy set git.branch_mode main-only`（或在看板按 `o` →「流程设置」修改）即可。
@@ -172,7 +179,7 @@ git push
 
 ![配置任务执行与对话模型](images/getting-started/02-execution-models.png)
 
-> 注：截图来自早期 beta 版本（旧的两档布局）；当前 v2 在「任务执行与模型」页按 `DIFFICULTY` 提供 `frontier` / `hard` / `standard` / `routine` 四档执行配置，以及对话 Agent 与启动器设置。
+> 注：截图来自早期 beta 版本（旧的两档布局）；Kander 2.0 在「任务执行与模型」页按 `DIFFICULTY` 提供 `frontier` / `hard` / `standard` / `routine` 四档执行配置，以及对话 Agent 与启动器设置。
 
 任务按难度（`DIFFICULTY`）、风险（`RISK`）和范围（`SCALE`）三轴评估，而不只看改动的文件数。执行阶段按 `DIFFICULTY` 分为 `routine` / `standard` / `hard` / `frontier` 四个档位路由到对应的 Agent 与模型；审核阶段按派生的 `SIZE`（Large / Small）控制流程。`SIZE` 仅由 `DIFFICULTY` 和 `SCALE` 派生：当 `DIFFICULTY` 为 `hard` / `frontier` 或 `SCALE` 为 `L` 时派生为 `large`，其余为 `small`；`RISK` 不影响 `SIZE`。拿不准时取高一档的原则**仅适用于 `RISK`**，`DIFFICULTY` 和 `SCALE` 只按具体条件判定。常见三轴示例：
 
@@ -187,7 +194,7 @@ git push
 
 ![配置审核角色与模型](images/getting-started/03-review-models.png)
 
-> 注：截图来自早期 beta 版本；当前 v2 的「审核与模型」页已按大/小卡增加「审核模式」（`review_mode`：`separate` / `combined`），而 `review_stages`（`auto` / `required` / `skip` / `self`）在独立的「审核环节」页配置并由服务端项目策略同步。
+> 注：截图来自早期 beta 版本；Kander 2.0 的「审核与模型」页已按大/小卡增加「审核模式」（`review_mode`：`separate` / `combined`），而 `review_stages`（`auto` / `required` / `skip` / `self`）在独立的「审核环节」页配置并由服务端项目策略同步。
 
 举例来说，可以用旗舰强模型（如 `opus-5.5-high`）讨论需求和创建任务，执行阶段按难度档位分别搭配强模型与快模型（如 `gpt-6.2-sol-high`），审核阶段用不同厂商的模型做交叉审核（如 PMQA 用 `opus-5.5-medium`，Security 选擅长安全分析又不过度阻断的模型）。具体模型名以当前可用模型为准。
 
@@ -227,7 +234,7 @@ git push
 
 ![确认技术细节与实现偏好](images/getting-started/06-plan-confirm-details.png)
 
-> 注：早期 beta 截图中提到的任务组（`G1`/`G2`）已在当前 v2 退役；现在的多卡规划直接通过卡片的 `PREREQUISITES` 与 `HANDOFF_TO` 声明依赖和接力顺序。
+> 注：早期 beta 截图中提到的任务组（`G1`/`G2`）已在 Kander 2.0 退役；现在的多卡规划直接通过卡片的 `PREREQUISITES` 与 `HANDOFF_TO` 声明依赖和接力顺序。
 
 之所以能这样拆，全靠卡片 2 提前把三层目录边界约束好了：
 
@@ -317,7 +324,7 @@ todo-demo/
 
 ![任务卡创建完成，卡片 1 已进入进行中](images/getting-started/08-board-running.png)
 
-> 注：早期 beta 截图中出现的任务组卡片和 `3:or-...` 编排窗口已在当前 v2 退役；现在看板只展示独立任务卡，并通过自动接力调度后续卡片。
+> 注：早期 beta 截图中出现的任务组卡片和 `3:or-...` 编排窗口已在 Kander 2.0 退役；现在看板只展示独立任务卡，并通过自动接力调度后续卡片。
 
 看板分为五列：“待办池（Backlog）”、“待处理（Todo）”、“进行中（Working）”、“审核中（Review）”、“已完成（Done）”。
 
@@ -353,7 +360,7 @@ todo-demo/
 如果你好奇各个 Agent 正在干嘛，在 `tmux` 里按 `Ctrl+b` 再按 `w`，就能打开窗口列表，直接预览和切换所有运行中的窗口：
 ![在 tmux 中按 Ctrl+b w 查看窗口列表](images/getting-started/09-tmux-windows.png)
 
-> 注：截图来自早期 beta，其中高亮的 `3:or-...` 编排窗口已在当前 v2 退役；当前 v2 不会开启编排窗口，只保留看板、对话和任务执行窗口。
+> 注：截图来自早期 beta，其中高亮的 `3:or-...` 编排窗口已在 Kander 2.0 退役；Kander 2.0 不会开启编排窗口，只保留看板、对话和任务执行窗口。
 
 可以看到，Kander 为每类角色自动命名并分配了独立窗口，互不干扰：
 
@@ -417,7 +424,7 @@ Kander 的做法是**把执行和审核物理隔离：**
 
 1. 冲突感知调度：启动并行任务前，Kander 会结合任务范围与在途分支做重叠检查。一旦发现两张卡会触碰相同的模块或热点文件（比如 `pyproject.toml` 或同一个接口文件），就强制串行。
 2. Worktree + 终端隔离：卡片 3 和卡片 5 各自拥有独立的目录、独立的任务分支和独立的终端会话。卡片 3 在跑 `pytest` 验证文件读写接口的同时，卡片 5 在调 CSS 主题变量和响应式布局，两边互不干扰。
-3. 服务端统一管理：Kander v2 的 `kander server` 统一管理卡片状态、认领租约和并发写操作。你可以把卡片 3 放在台式机跑、卡片 5 放在笔记本跑。只要连着同一个 server，两台机器看到的就是同一个看板，一张卡同一时间只会被一处认领。
+3. 服务端统一管理：Kander 2.0 的 `kander server` 统一管理卡片状态、认领租约和并发写操作。你可以把卡片 3 放在台式机跑、卡片 5 放在笔记本跑。只要连着同一个 server，两台机器看到的就是同一个看板，一张卡同一时间只会被一处认领。
 
 这时再打开 `kander` 看板，你会看到“进行中”列同时亮着两张卡。也可能卡片 5 已经进了“审核中”，卡片 3 还在补边界测试。或者卡片 3 刚合完，卡片 4 已经自动接上。你只需要在看板上看进度，偶尔处理需要人类拍板的决策。
 
@@ -460,7 +467,7 @@ Kander 用流程、隔离和独立审核，换取可预期的自动化交付质�
 - 想多 Agent 并行提速，又怕代码互相踩脚的项目：Worktree 隔离加上重叠检查，可以放心同时开多条线推进。
 - 对质量有要求、不想被“假绿测试”坑到的生产仓库：独立的跨模型审核，能在合并之前拦下大量边界 bug、逻辑遗漏和偷懒测试。
 - 想平衡模型成本与质量的团队或独立开发者：强模型定计划、做关键审核，快的、便宜的模型跑小卡。
-- 多机协作或长周期项目：Kander v2 的服务端模式让多台开发机共享同一个看板。配合 `kander` TUI 和残余账本，跨天、跨周推进任务也不会丢上下文。
+- 多机协作或长周期项目：Kander 2.0 的服务端模式让多台开发机共享同一个看板。配合 `kander` TUI 和残余账本，跨天、跨周推进任务也不会丢上下文。
 
 ### 不适合的场景
 
@@ -470,4 +477,4 @@ Kander 用流程、隔离和独立审核，换取可预期的自动化交付质�
 
 ---
 
-回到文章开头的问题：项目一变大，AI 就容易改乱。准备好了，就从这个 5 张卡的 Todo 项目开始：先装好 Kander v2，用你手头最强的模型把计划写扎实，然后打开 `kander`，看着它们一张一张跑进“已完成”。
+回到文章开头的问题：项目一变大，AI 就容易改乱。准备好了，就从这个 5 张卡的 Todo 项目开始：先装好 Kander 2.0，用你手头最强的模型把计划写扎实，然后打开 `kander`，看着它们一张一张跑进“已完成”。

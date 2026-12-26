@@ -38,7 +38,7 @@
 | Pi | 116 | 419 |
 | Devin | 42 | 203 |
 
-1. **큰 카드에는 강한 모델을, 작은 카드에는 빠른 모델을** 썼습니다. 당시에는 `large`와 `small`별로 에이전트와 모델을 설정해 품질과 비용의 균형을 맞췄습니다(현재 v2에서는 `DIFFICULTY` 4단계(`routine` / `standard` / `hard` / `frontier`) 라우팅으로 확장되었습니다).
+1. **큰 카드에는 강한 모델을, 작은 카드에는 빠른 모델을** 썼습니다. 당시에는 `large`와 `small`별로 에이전트와 모델을 설정해 품질과 비용의 균형을 맞췄습니다(Kander 2.0에서는 `DIFFICULTY` 4단계(`routine` / `standard` / `hard` / `frontier`) 라우팅으로 확장되었습니다).
 2. **구현과 리뷰에는 가급적 다른 회사의 모델을 배정**했습니다. 모든 에이전트가 양쪽 역할을 맡았고, 리뷰의 89%는 구현자와 다른 에이전트가 수행했습니다. 계열을 바꿔 맹점을 보완했습니다. 리뷰를 가장 많이 한 에이전트는 906회의 Grok이었습니다.
 3. **리뷰를 역할별로 나눴습니다.** PMQA는 요구 사항과 품질, Security는 보안을 살핍니다. 역할마다 에이전트와 모델을 따로 고를 수 있습니다.
 
@@ -80,7 +80,7 @@
 
 ## 직접 사용해 보기
 
-[릴리스](https://github.com/dualface/kander/releases)에서 v2를 내려받은 후 실행합니다.
+Kander 2.0을 설치한 후 실행합니다(macOS는 `brew install dualface/tap/kander`, Windows는 `winget install Dualface.Kander`, 또는 [릴리스](https://github.com/dualface/kander/releases)에서 다운로드).
 
 ```bash
 kander install
@@ -88,6 +88,6 @@ cd your-project
 kander init --project your-project
 ```
 
-[효율적인 작업 진행 방법](how-to-advance-tasks-efficiently-ko.md)
+[Kander 2.0 입문 가이드](getting-started-ko.md) | [효율적인 작업 진행 방법](how-to-advance-tasks-efficiently-ko.md)
 
 Kander는 오픈 소스이며 모든 규칙을 검토하고 재정의할 수 있습니다. 도움이 됐다면 [GitHub](https://github.com/dualface/kander)에 별을 남겨 주세요.

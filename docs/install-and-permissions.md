@@ -64,7 +64,7 @@ macOS protects folders such as Desktop, Documents, and Downloads, and asks befor
 
 The packages are not notarized. Homebrew downloads carry no quarantine mark and run normally. Gatekeeper blocks an archive downloaded with a browser until the user allows it in System Settings or removes the mark with `xattr -d com.apple.quarantine`.
 
-To check an install, run `codesign --verify --strict "$(brew --prefix kander-beta)/Kander.app"` and `codesign -d --verbose=2 "$(brew --prefix kander-beta)/Kander.app"`; the second must print `TeamIdentifier=73D5UVY728`.
+To check an install, run `codesign --verify --strict "$(brew --prefix kander)/Kander.app"` and `codesign -d --verbose=2 "$(brew --prefix kander)/Kander.app"` (substitute `kander-beta` for a prerelease install); the second must print `TeamIdentifier=73D5UVY728`.
 
 How a release is signed is in the "Releases" section of `AGENTS.md`.
 

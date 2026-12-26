@@ -1,6 +1,6 @@
 # Distributed server
 
-Kander v2 ships one `kander` executable with a resident board service under `kander server` and REST client commands. Every host that works on one Git repository talks to the same server over REST, so all hosts see one board, task ownership is decided in one place, and each host executes its own tasks. This document is the design contract of the v2 branch. Normal client entry points use the service contract described below. Another Go process can use the same service through the [embedding API](embedding.md).
+Kander 2.0 ships one `kander` executable with a resident board service under `kander server` and REST client commands. Every host that works on one Git repository talks to the same server over REST, so all hosts see one board, task ownership is decided in one place, and each host executes its own tasks. This document is the design contract for Kander 2.x. Normal client entry points use the service contract described below. Another Go process can use the same service through the [embedding API](embedding.md).
 
 ## Roles
 
@@ -777,7 +777,7 @@ Both import routes answer in one of two forms. Checks before import (including a
 
 ## Build and release
 
-`make build` and `make-windows.cmd` build only `kander` (`kander.exe` on Windows). Release archives and MSIX bundles contain that one executable. `kander install` copies only it, and `kander uninstall` stops the local server and worker and deletes it (see [Uninstall](install-and-permissions.md#uninstall)). There is no separate service alias, installer or updater. Prerelease tags (`v2.Y.Z-(alpha|beta|rc).N`, cut from the `v2` branch) remain GitHub prereleases, sync `Formula/kander-beta.rb` without replacing the Latest release or `Formula/kander.rb`, and skip MSIX publication. Kander never updates itself; Homebrew, WinGet, or the Store upgrades it (see [Upgrades](install-and-permissions.md#upgrades)).
+`make build` and `make-windows.cmd` build only `kander` (`kander.exe` on Windows). Release archives and MSIX bundles contain that one executable. `kander install` copies only it, and `kander uninstall` stops the local server and worker and deletes it (see [Uninstall](install-and-permissions.md#uninstall)). There is no separate service alias, installer or updater. Stable releases (`v2.Y.Z`, cut from `main`) publish as the GitHub Latest release, sync `Formula/kander.rb` and WinGet `Dualface.Kander`, and attach the MSIX Store bundle. Optional prerelease tags (`v2.Y.Z-(alpha|beta|rc).N`) remain GitHub prereleases, sync `Formula/kander-beta.rb` and WinGet `Dualface.Kander.Beta` without replacing the Latest release or `Formula/kander.rb`, and skip MSIX publication. Kander never updates itself; Homebrew, WinGet, or the Store upgrades it (see [Upgrades](install-and-permissions.md#upgrades)).
 
 ## Local service lifecycle
 

@@ -12,7 +12,7 @@
 
 ## 如何安装
 
-1. 下载 [Kander v2](https://github.com/dualface/kander/releases)，运行 `kander install` 配置服务端。
+1. 安装 [Kander 2.0](https://github.com/dualface/kander/releases)（macOS 可用 `brew install dualface/tap/kander`，Windows 可用 `winget install Dualface.Kander`），运行 `kander install` 配置服务端。
 2. 在 Git 仓库里运行 `kander init --project my-project`，把 `my-project` 换成项目名。按提示提交规则入口文件。[入门指南](getting-started-cn.md)
 
 ## 任务卡从何而来?
@@ -44,9 +44,9 @@
 
 ![kander TUI 看板: Backlog / Todo / Working / Review / Done 五列](images/how-to-advance-tasks/board.png)
 
-> 注：截图来自早期 TUI 界面；当前 v2 卡片不再显示 `Unassigned` 占位，快捷键改为 `m` 打开卡片操作菜单、`g` 查看 GitHub Issues。
+> 注：截图来自早期 TUI 界面；Kander 2.0 卡片不再显示 `Unassigned` 占位，快捷键改为 `m` 打开卡片操作菜单、`p` 查看跨项目进行中任务、`g` 查看 GitHub Issues。
 
-## 用 Kander v2 查看项目进度
+## 用 Kander 2.0 查看项目进度
 
 在已绑定的项目目录运行 `kander list working` 查看进行中的卡片，运行 `kander list review` 查看审核中的卡片。装有 `jq` 时，可用下面的命令统计每一列的卡数。
 
@@ -63,7 +63,7 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 
 ![任务执行与模型设置: 按 routine / standard / hard / frontier 四个 DIFFICULTY 档位指定 Agent、模型和推理档位](images/how-to-advance-tasks/execution-agents.png)
 
-> 注：截图来自早期两档界面（含旧版内联可执行文件与进程名字段）；当前 v2 的「任务执行与模型」页按 `routine` / `standard` / `hard` / `frontier` 四个 `DIFFICULTY` 档位配置执行模型，外加对话 Agent 与启动器，可执行文件与进程定义已迁至 Schema v2 Agent JSON 文件。
+> 注：截图来自早期两档界面（含旧版内联可执行文件与进程名字段）；Kander 2.0 的「任务执行与模型」页按 `routine` / `standard` / `hard` / `frontier` 四个 `DIFFICULTY` 档位配置执行模型，外加对话 Agent 与启动器，可执行文件与进程定义已迁至 Schema v2 Agent JSON 文件。
 
 ## 调整审核 Agent
 
@@ -72,7 +72,7 @@ kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value
 
 ![审核与模型设置: 按大/小卡配置 PMQA 与 Security 角色及 review_mode](images/how-to-advance-tasks/review-agents.png)
 
-> 注：截图来自早期四角色（`PM` / `CSA` / `Hacker` / `QA`）及页内审核开关界面；当前 v2 已收拢为 `PMQA` 与 `Security` 两个角色，在「审核与模型」页按大/小卡配置审核员与 `review_mode`（`separate` / `combined`），而 `review_stages`（`auto` / `required` / `skip` / `self`）移至独立的「审核环节」页并由服务端项目策略同步。
+> 注：截图来自早期四角色（`PM` / `CSA` / `Hacker` / `QA`）及页内审核开关界面；Kander 2.0 已收拢为 `PMQA` 与 `Security` 两个角色，在「审核与模型」页按大/小卡配置审核员与 `review_mode`（`separate` / `combined`），而 `review_stages`（`auto` / `required` / `skip` / `self`）移至独立的「审核环节」页并由服务端项目策略同步。
 
 ## 完整工作流始终生效
 

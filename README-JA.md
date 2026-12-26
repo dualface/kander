@@ -92,14 +92,14 @@ kander
 | `r`               | カンバンデータの最新化                                         |
 | `w` / `u` / `?`   | 2.0 の新機能（`w`）、アップグレード手順（`u`）、ヘルプ（`?`）  |
 
-さらに詳しく: [Kander v2 入門](docs/getting-started-ja.md) | [タスクを効率的に進める方法](docs/how-to-advance-tasks-efficiently-ja.md) ([PDF スライド](docs/how-to-advance-tasks-efficiently-ja.pdf)) を参照してください。
+さらに詳しく: [Kander 2.0 の新機能](docs/whats-new-2.0-ja.md) | [Kander 2.0 入門](docs/getting-started-ja.md) | [タスクを効率的に進める方法](docs/how-to-advance-tasks-efficiently-ja.md) ([PDF スライド](docs/how-to-advance-tasks-efficiently-ja.pdf)) を参照してください。
 
 ## 2. 主なコマンド
 
 - `kander`：対話型ターミナルカンバンを開く。
 - `kander web [--listen ADDR] [--allow-host NAME]... [--no-open]`：ローカル Web UI（ボード、プロジェクト横断 `Projects` / `In flight` ビュー、GitHub Issues、設定、ワークフロー、Doctor、Agents、Hooks 管理）を起動。既定ではループバックのみで待ち受け、`--listen` で信頼できる LAN・Tailscale・VPN ネットワークに公開し、`--allow-host` で許可するホスト名を追加できます。通信は平文の HTTP のため、公開サーバーでは使用しないでください。
 - `kander doctor`：環境依存、Agent・Hook 定義、ランチャー、サービス、ルール設定の診断と修復。
-- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：Kander 1.x → 2.0 の対話型アップグレードウィザードを実行・再実行（設定移行サマリー、旧 `kanban/` プロジェクトの一括スキャン取り込みとバインド、v2 利用ガイドの表示。`--guide` は利用ガイドを直接出力し `--json` にも対応）。
+- `kander migrate [--guide] [--scan <dir>] [--from <project-dir>]`：Kander 1.x → 2.0 の対話型アップグレードウィザードを実行・再実行（設定移行サマリー、旧 `kanban/` プロジェクトの一括スキャン取り込みとバインド、2.0 利用ガイドの表示。`--guide` は利用ガイドを直接出力し `--json` にも対応）。
 - `kander project <list|show|rename|rebind|policy>`：サーバー上のプロジェクト一覧・詳細確認（オフライン `list --data <DIR>` を含む）、名称変更、リポジトリ再バインド、プロジェクトポリシー管理。
 - `kander agent <list|show|check|migrate>`：組み込みおよびグローバルの Schema v2 Agent 定義の一覧表示、正規 JSON の出力（`show [--builtin] <name>`）、検証と任意の検出プローブ（`check [--probe-discovery] <name>`）、旧 `config.json` 設定の移行（`migrate`）。
 - `kander hook <list|show|check|test|deliveries|retry|replay|reload>`：`kander server` / `kander worker` のイベント駆動 Webhook・Exec CLI フックを管理し、配信履歴の確認、テスト実行（`test --event-file -` / `--schema` 対応）、過去イベントの再送を行う。
@@ -130,7 +130,7 @@ kander
 ## 5. 応用ドキュメント
 
 - [Kander 2.0 の新機能](docs/whats-new-2.0-ja.md)
-- [Kander v2 入門](docs/getting-started-ja.md)
+- [Kander 2.0 入門](docs/getting-started-ja.md)
 - [Kander 1.x から 2.0 へのアップグレードガイド](docs/upgrade-v1-to-v2-ja.md)
 - [開発者 1 人と 6 つのエージェント](docs/one-developer-six-agents-ja.md)
 - [モデルの振り分け](docs/multi-model-routing-ja.md)
