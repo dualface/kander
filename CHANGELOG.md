@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.0.0-rc.6 — 2026-12-26
 
 - TUI / What's new dialog — Expanded automatic display of the Kander 2.0 What's new overlay to any host upgraded from a version before `2.0.0` (including 1.x, `beta`, and `rc` prereleases), not only hosts with 1.x migration records. When version refresh, `kander install`, or `kander doctor` writes the running version to `host.json` and `upgraded_from` is still empty, it records the previous `version` in `upgraded_from` if that previous version is a valid non-dev version below both `2.0.0` and the running version (fresh installs, downgrades, re-runs, dev versions, and upgrades from `2.0.0` or newer leave `upgraded_from` unset, and existing values are preserved). Users with `upgraded_from`, an `imported` entry in `v1_imports`, or a non-empty `v1_migration_guided_at` see the dialog automatically until they press `x` (which persists `whats_new_dismissed: "2.0"` across subsequent upgrades); `Enter` and `Esc` close it for the current run only, and `w` reopens it anytime.
 
