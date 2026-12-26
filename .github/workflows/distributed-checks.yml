@@ -2,14 +2,14 @@ name: distributed-checks
 
 on:
   push:
-    branches: [v2, v2-distributed-execution]
+    branches: [main, v2, v2-distributed-execution]
   pull_request:
-    branches: [v2]
+    branches: [main, v2]
   workflow_dispatch:
 
 concurrency:
   group: distributed-canonical-temp-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/v2' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/v2' }}
 
 permissions:
   contents: read

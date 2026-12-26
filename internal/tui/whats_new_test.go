@@ -341,7 +341,7 @@ func TestWhatsNewThreeLanguagesFit100x30AndNarrowScrolls(t *testing.T) {
 	}{
 		{
 			lang:    "cn",
-			docLink: "https://github.com/dualface/kander/blob/v2/docs/whats-new-2.0-cn.md",
+			docLink: "https://github.com/dualface/kander/blob/main/docs/whats-new-2.0-cn.md",
 			mustHave: []string{
 				"2.0 改用后台服务保存看板，新增跨项目总览、多机执行和任务自动接力。",
 				"自动接力",
@@ -356,7 +356,7 @@ func TestWhatsNewThreeLanguagesFit100x30AndNarrowScrolls(t *testing.T) {
 		},
 		{
 			lang:    "en",
-			docLink: "https://github.com/dualface/kander/blob/v2/docs/whats-new-2.0.md",
+			docLink: "https://github.com/dualface/kander/blob/main/docs/whats-new-2.0.md",
 			mustHave: []string{
 				"Kander 2.0 moves boards to a background server",
 				"Automatic handoff",
@@ -368,7 +368,7 @@ func TestWhatsNewThreeLanguagesFit100x30AndNarrowScrolls(t *testing.T) {
 		},
 		{
 			lang:    "ja",
-			docLink: "https://github.com/dualface/kander/blob/v2/docs/whats-new-2.0-ja.md",
+			docLink: "https://github.com/dualface/kander/blob/main/docs/whats-new-2.0-ja.md",
 			mustHave: []string{
 				"Kander 2.0：ボードをサーバー管理へ移行し",
 				"自動リレー",

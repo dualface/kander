@@ -4,7 +4,7 @@
   "whatsnew.diff_server": "看板数据改由后台服务保存，原有的 kanban/ 目录会保留，但不再更新。",
   "whatsnew.diff_title": "相比 1.x 的主要变化",
   "whatsnew.dismiss_failed": "保存不再提示设置失败：{{.V0}}",
-  "whatsnew.docs_link": "完整说明：https://github.com/dualface/kander/blob/v2/docs/whats-new-2.0-cn.md",
+  "whatsnew.docs_link": "完整说明：https://github.com/dualface/kander/blob/main/docs/whats-new-2.0-cn.md",
   "whatsnew.help_entry": "2.0 更新内容",
   "whatsnew.intro": "2.0 改用后台服务保存看板，新增跨项目总览、多机执行和任务自动接力。",
   "whatsnew.item_handoff_desc": "用前置依赖或接力链串联多张任务卡，授权后按顺序自动启动。",

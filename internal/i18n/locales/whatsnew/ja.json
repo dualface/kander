@@ -4,7 +4,7 @@
   "whatsnew.diff_server": "ボードはバックグラウンドサーバーで保存。既存の kanban/ は残りますが更新されません。",
   "whatsnew.diff_title": "1.x からの主な変更点",
   "whatsnew.dismiss_failed": "非表示設定の保存に失敗しました: {{.V0}}",
-  "whatsnew.docs_link": "詳細：https://github.com/dualface/kander/blob/v2/docs/whats-new-2.0-ja.md",
+  "whatsnew.docs_link": "詳細：https://github.com/dualface/kander/blob/main/docs/whats-new-2.0-ja.md",
   "whatsnew.help_entry": "2.0 の新機能",
   "whatsnew.intro": "Kander 2.0：ボードをサーバー管理へ移行し、プロジェクト横断・複数ホスト・自動リレーに対応。",
   "whatsnew.item_handoff_desc": "依存関係や引き継ぎを設定して認可すると、後続タスクを順に自動起動します。",

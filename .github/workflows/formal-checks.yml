@@ -2,7 +2,7 @@ name: formal-checks
 
 on:
   push:
-    branches: [v2]
+    branches: [main, v2]
     paths:
       - 'formal/**'
       - 'internal/statemachine/**'
@@ -10,7 +10,7 @@ on:
       - 'scripts/formal-gen.sh'
       - '.github/workflows/formal-checks.yml'
   pull_request:
-    branches: [v2]
+    branches: [main, v2]
     paths:
       - 'formal/**'
       - 'internal/statemachine/**'
