@@ -62,6 +62,7 @@ func TestWhatsNewAfterImportDismissAndManualOpenOnPTY(t *testing.T) {
 	first.mustWaitForPlain("What's new in Kander 2.0", 10*time.Second, "What's new dialog did not open after closing import completion")
 	first.mustWaitForPlain("x don't show again", 5*time.Second, "dismiss hint missing from What's new dialog")
 	first.send("x")
+	waitWhatsNewDismissed(t, clientHome)
 	first.mustWaitForPlain("Task Board · pty-whatsnew-demo", 10*time.Second, "board did not appear after dismissing What's new")
 	first.mustWaitForPlain("WhatsNew PTY Card", 10*time.Second, "imported card not visible on board")
 	first.send("q")
@@ -157,7 +158,7 @@ func TestWhatsNewAfterPre2UpgradeDismissOnPTY(t *testing.T) {
 	second := startPTYAt(t, projectDir, bin, ptyEnv, "--lang", "en")
 	second.mustWaitForPlain("What's new in Kander 2.0", 12*time.Second, "What's new dialog must still auto-open after Esc close")
 	second.send("x")
-	time.Sleep(300 * time.Millisecond)
+	waitWhatsNewDismissed(t, clientHome)
 	second.send("q")
 	testassert.NoErr(t, second.waitExit(8*time.Second))
 
@@ -171,4 +172,26 @@ func TestWhatsNewAfterPre2UpgradeDismissOnPTY(t *testing.T) {
 	testassert.NotContains(t, third.text(), "What's new in Kander 2.0", "dismissed What's new must not auto-open on reopen")
 	third.send("q")
 	testassert.NoErr(t, third.waitExit(8*time.Second))
+}
+
+func waitWhatsNewDismissed(t *testing.T, clientHome string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	var lastVal string
+	var lastErr error
+	for {
+		rec, err := remote.ReadHostRecord(clientHome)
+		if err == nil && rec.WhatsNewDismissed == whatsNewVersion {
+			return
+		}
+		lastVal = rec.WhatsNewDismissed
+		lastErr = err
+		if time.Now().After(deadline) {
+			if lastErr != nil {
+				t.Fatalf("timed out waiting for whats_new_dismissed=%q: last error: %v", whatsNewVersion, lastErr)
+			}
+			t.Fatalf("timed out waiting for whats_new_dismissed=%q: got %q", whatsNewVersion, lastVal)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

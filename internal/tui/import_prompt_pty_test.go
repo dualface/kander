@@ -107,6 +107,7 @@ func TestImportPromptAcceptAndReopenOnPTY(t *testing.T) {
 	first.send("\r")
 	first.mustWaitForPlain("What's new in Kander 2.0", 10*time.Second, "What's new dialog did not open after import completion")
 	first.send("x")
+	waitWhatsNewDismissed(t, clientHome)
 	first.mustWaitForPlain("Task Board · pty-accept-demo", 10*time.Second, "header did not update to imported project name")
 	first.mustWaitForPlain("Imported PTY Card", 10*time.Second, "imported card not visible on board")
 	first.send("q")
