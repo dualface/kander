@@ -178,6 +178,8 @@ func NormalizeLocaleLanguage(raw, fallback string) string {
 		return "cn"
 	case matchesLocaleTagPrefix(tag, "ja"):
 		return "ja"
+	case matchesLocaleTagPrefix(tag, "ko"):
+		return "ko"
 	case matchesLocaleTagPrefix(tag, "en"):
 		return "en"
 	default:
@@ -244,6 +246,8 @@ func LanguageConstraint(value string) string {
 		locale = "cn"
 	case matchesLocaleTagPrefix(normalized, "ja"):
 		locale = "ja"
+	case matchesLocaleTagPrefix(normalized, "ko"):
+		locale = "ko"
 	}
 	return i18n.Text(locale, "agent_language.task_constraint", language)
 }

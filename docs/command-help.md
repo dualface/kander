@@ -66,9 +66,9 @@ Examples:
   kander ...
 
 Global flags:
-  --lang {cn,tw,en,ja}   Interface language for command output (help is always English)
-  --json                 Print structured JSON output
-  -h, --help             Show help for the command
+  --lang {cn,tw,en,ja,ko}   Interface language for command output (help is always English)
+  --json                    Print structured JSON output
+  -h, --help                Show help for the command
 
 Contract: <rules root>/snippets/commands/<command>.md
 <read sentence>

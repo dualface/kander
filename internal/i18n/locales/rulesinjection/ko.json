@@ -1,0 +1,4 @@
+{
+  "install.leader_skill_modified": "리더 스킬이 로컬에서 수정되었습니다",
+  "menu.rules_reference_inactive": "{{.V0}}의 Kander 규칙 참조가 비활성 상태입니다: HTML 주석, 코드 펜스 또는 부정문 내부에만 나타납니다: {{.V1}}"
+}

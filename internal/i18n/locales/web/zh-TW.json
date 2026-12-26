@@ -28,6 +28,7 @@
   "web.lang_tw": "繁體中文",
   "web.lang_en": "English",
   "web.lang_ja": "日本語",
+  "web.lang_ko": "한국어",
   "web.language_failed": "無法切換語言：{{.V0}}",
   "web.conn_label": "即時更新",
   "web.conn_connecting": "連線中",

@@ -1,0 +1,10 @@
+{
+  "tui.status_chat": "c 채팅",
+  "tui.status_options": "o 옵션",
+  "tui.status_help": "? 도움말",
+  "tui.help_mouse_hint": "휠 스크롤 · 바깥 클릭 / 아무 키나 눌러 닫기",
+  "tui.mouse_yes": "예",
+  "tui.mouse_no": "아니요",
+  "tui.options_close_hint": "Esc 닫기",
+  "tui.options_root_hint": "Esc 닫기 · ↑↓ 이동 · Enter 열기"
+}

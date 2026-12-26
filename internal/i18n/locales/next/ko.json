@@ -1,0 +1,6 @@
+{
+  "next.invalid_target_ref": "카드 {{.V1}}의 통합 대상 {{.V0}}이 잘못되었습니다",
+  "next.git_probe_failed": "카드 {{.V0}}의 읽기 전용 Git 검사 실패: {{.V1}}",
+  "next.invalid_review_response": "카드 {{.V0}}의 리뷰 응답을 디코딩할 수 없습니다: {{.V1}}",
+  "next.residual_unsupported": "서버가 잔여 항목 기록 읽기를 지원하지 않습니다"
+}

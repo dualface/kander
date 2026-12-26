@@ -231,8 +231,9 @@ func TestAgentLanguageChoicesFollowInterfaceLanguageAndPreserveOutOfList(t *test
 		"cn": {"英语", "简体中文", "繁体中文", "日语", "韩语", "西班牙语", "法语", "德语"},
 		"tw": {"英文", "簡體中文", "繁體中文", "日文", "韓文", "西班牙文", "法文", "德文"},
 		"ja": {"英語", "簡体字中国語", "繁体字中国語", "日本語", "韓国語", "スペイン語", "フランス語", "ドイツ語"},
+		"ko": {"영어", "간체 중국어", "번체 중국어", "일본어", "한국어", "스페인어", "프랑스어", "독일어"},
 	}
-	for _, language := range []string{"en", "cn", "tw", "ja"} {
+	for _, language := range []string{"en", "cn", "tw", "ja", "ko"} {
 		config.BindConfigLanguage(&config.Config{Language: language})
 		want := make([]Choice, len(values))
 		for i, value := range values {

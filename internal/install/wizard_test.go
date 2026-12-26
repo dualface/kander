@@ -83,7 +83,7 @@ func useLanguage(t *testing.T, lang string) {
 
 func TestRunWizardShowsTheNoticeInTheChosenLanguage(t *testing.T) {
 	isolateLanguage(t)
-	for _, tc := range []struct{ start, chosen string }{{"en", "cn"}, {"cn", "en"}, {"en", "tw"}, {"tw", "en"}} {
+	for _, tc := range []struct{ start, chosen string }{{"en", "cn"}, {"cn", "en"}, {"en", "tw"}, {"tw", "en"}, {"en", "ko"}, {"ko", "en"}} {
 		useLanguage(t, tc.start)
 		in := upgradeBothInput()
 		ui := &recordingWizardUI{language: tc.chosen}
@@ -187,12 +187,13 @@ func TestLanguageOptionsMatchConfigLanguages(t *testing.T) {
 	useLanguage(t, "en")
 	opts := languageOptions("tw")
 	testassert.Len(t, opts, len(config.Languages))
-	wantValues := []string{"cn", "tw", "en", "ja"}
+	wantValues := []string{"cn", "tw", "en", "ja", "ko"}
 	wantLabels := []string{
 		"简体中文",
 		"繁體中文" + config.Text("setup.wizard_language_current"),
 		"English",
 		"日本語",
+		"한국어",
 	}
 	for i := range wantValues {
 		testassert.Eq(t, opts[i].Value, wantValues[i], "value[%d]", i)

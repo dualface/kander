@@ -31,15 +31,18 @@ func TestCatalogTextFollowsLanguageChanges(t *testing.T) {
 	en := "--lang must be one of: " + langs
 	cn := "--lang 只接受以下值：" + langs
 	tw := "--lang 僅接受以下值：" + langs
+	ko := "--lang 값은 다음 중 하나여야 합니다: " + langs
 	testassert.Eq(t, Text(key, langs), en, "environment")
 	BindConfigLanguage(&Config{Language: "cn"})
 	testassert.Eq(t, Text(key, langs), cn, "config cn")
 	BindConfigLanguage(&Config{Language: "tw"})
 	testassert.Eq(t, Text(key, langs), tw, "config tw")
+	BindConfigLanguage(&Config{Language: "ko"})
+	testassert.Eq(t, Text(key, langs), ko, "config ko")
 	ApplyLanguageArgument([]string{"--lang", "en"})
 	testassert.Eq(t, Text(key, langs), en, "CLI")
 	ApplyLanguageArgument(nil)
-	testassert.Eq(t, Text(key, langs), tw, "cleared CLI")
+	testassert.Eq(t, Text(key, langs), ko, "cleared CLI")
 	BindConfigLanguage(&Config{Language: "en"})
 	testassert.Eq(t, Text(key, langs), en, "changed config")
 }
@@ -54,6 +57,31 @@ func TestResolveLanguage(t *testing.T) {
 	t.Run("Japanese locale", func(t *testing.T) {
 		setupCleanLocale(t, "ja_JP.UTF-8")
 		testassert.Eq(t, ResolveLanguage(), "ja", "ja_JP locale should resolve to ja")
+	})
+	t.Run("Korean locale", func(t *testing.T) {
+		cases := []struct {
+			env  string
+			want string
+		}{
+			{"ko", "ko"},
+			{"KO", "ko"},
+			{"ko.UTF-8", "ko"},
+			{"ko_KR.UTF-8", "ko"},
+			{"ko-KR", "ko"},
+			{"ko-kr", "ko"},
+			{"ko_KR@euro", "ko"},
+			{"ko_KR.UTF-8@variant", "ko"},
+			{"kok_IN.UTF-8", "en"},
+		}
+		for _, tc := range cases {
+			setupCleanLocale(t, tc.env)
+			testassert.Eq(t, ResolveLanguage(), tc.want, "KANDER_LANG=%q", tc.env)
+		}
+		for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+			setupCleanLocale(t, "")
+			t.Setenv(key, "ko_KR.UTF-8")
+			testassert.Eq(t, ResolveLanguage(), "ko", "%s=ko_KR.UTF-8", key)
+		}
 	})
 	t.Run("Traditional and Simplified Chinese locales", func(t *testing.T) {
 		cases := []struct {
@@ -96,6 +124,7 @@ func TestResolveLanguage(t *testing.T) {
 			{"tw", true},
 			{"en", false},
 			{"ja", false},
+			{"ko", false},
 		} {
 			BindConfigLanguage(&Config{Language: tc.lang})
 			testassert.Eq(t, LanguageIsChinese(), tc.want, "lang=%s", tc.lang)
@@ -132,6 +161,13 @@ func TestJapaneseConfigAndMenuLabels(t *testing.T) {
 		testassert.Eq(t, got, expected, id)
 	}
 	testassert.Eq(t, FormatLanguageSummary("ja"), "日本語")
+	testassert.Eq(t, FormatLanguageSummary("ko"), "韓国語")
+	ApplyLanguageArgument([]string{"--lang", "ko"})
+	testassert.Eq(t, FormatLanguageSummary("ko"), "한국어")
+	testassert.Eq(t, FormatLanguageSummary("cn"), "간체 중국어")
+	testassert.Eq(t, FormatLanguageSummary("tw"), "번체 중국어")
+	testassert.Eq(t, FormatLanguageSummary("en"), "영어")
+	testassert.Eq(t, FormatLanguageSummary("ja"), "일본어")
 }
 
 func TestAgentLanguageDefaultsFollowInterfaceLanguage(t *testing.T) {
@@ -145,6 +181,8 @@ func TestAgentLanguageDefaultsFollowInterfaceLanguage(t *testing.T) {
 	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "zh-CN", "cn config should derive zh-CN")
 	payload["language"] = "tw"
 	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "zh-TW", "tw config should derive zh-TW")
+	payload["language"] = "ko"
+	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "ko", "ko config should derive ko")
 	payload["agent_language"] = " ja "
 	testassert.Eq(t, mustValidate(t, payload).AgentLanguage, "ja", "explicit value should be kept trimmed")
 	payload["agent_language"] = strings.Repeat("语", 64)
@@ -159,6 +197,7 @@ func TestAgentLanguageDefaultsFollowInterfaceLanguage(t *testing.T) {
 	testassert.Eq(t, DefaultAgentLanguage("nope"), "en", "unknown interface language must fall back to en")
 	testassert.Eq(t, DefaultAgentLanguage("tw"), "zh-TW", "tw interface language must derive agent_language zh-TW")
 	testassert.Eq(t, DefaultAgentLanguage("ja"), "ja", "ja interface language must derive agent_language ja")
+	testassert.Eq(t, DefaultAgentLanguage("ko"), "ko", "ko interface language must derive agent_language ko")
 }
 
 func TestRepairDerivesAgentLanguageFromStoredLanguage(t *testing.T) {
@@ -186,6 +225,9 @@ func TestLanguageConstraint(t *testing.T) {
 		"zh-Hant":    "本任務所有相關對話的硬性要求：使用 zh-Hant 語言與使用者交流。",
 		"zh_Hant_TW": "本任務所有相關對話的硬性要求：使用 zh_Hant_TW 語言與使用者交流。",
 		"ja":         "本タスクに関連するすべての会話の必須要件：ja でユーザーとやり取りしてください。",
+		"ko":         `이 작업과 관련된 모든 대화의 필수 요구 사항: 사용자와 "ko"(으)로 소통하세요.`,
+		"ko-KR":      `이 작업과 관련된 모든 대화의 필수 요구 사항: 사용자와 "ko-KR"(으)로 소통하세요.`,
+		"ko_KR":      `이 작업과 관련된 모든 대화의 필수 요구 사항: 사용자와 "ko_KR"(으)로 소통하세요.`,
 		"en":         `Hard requirement for every conversation related to this task: communicate with the user in "en".`,
 		"fr":         `Hard requirement for every conversation related to this task: communicate with the user in "fr".`,
 	} {

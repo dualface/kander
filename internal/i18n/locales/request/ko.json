@@ -1,0 +1,19 @@
+{
+  "board.request_description_invalid": "잘못된 요청 설명: {{.V0}}.",
+  "board.request_description_utf8": "유효한 UTF-8 텍스트가 아닙니다",
+  "board.request_description_size": "정규화된 텍스트가 {{.V0}}바이트를 초과합니다",
+  "board.request_description_control": "허용되지 않는 제어 문자가 포함되어 있습니다",
+  "board.request_description_blank": "공백 문자만 포함되어 있습니다",
+  "board.update_hint_request": "다음 단계: REQUEST 줄은 kander show가 출력한 그대로 유지하세요. 요청 기록은 생성 후 변경할 수 없습니다.",
+  "remote.request_description_file_read": "요청 설명 파일을 열거나 읽을 수 없습니다.",
+  "remote.request_description_file_invalid": "요청 설명 파일은 공백이 아닌 UTF-8 텍스트여야 하며 최대 {{.V0}}바이트까지 허용됩니다.",
+  "board.confirmation_required": "요청 카드는 kander confirm을 통해서만 todo로 이동할 수 있습니다.",
+  "board.confirm_requires_request_card": "요청 카드만 확인할 수 있습니다.",
+  "board.confirm_requires_backlog": "backlog 상태의 요청 카드만 확인할 수 있습니다.",
+  "board.request_questions_open": "요청자에게 답변되지 않은 질문이 있습니다. 요청을 확인하기 전에 먼저 해결하세요.",
+  "board.confirmer_required": "확인자가 필요합니다.",
+  "board.update_hint_confirmations_section": "다음 단계: CONFIRMATIONS 섹션은 kander show가 출력한 그대로 유지하세요. kander confirm만 기록을 추가할 수 있습니다.",
+  "remote.confirm_git_name_required": "kander confirm을 실행하기 전에 Git user.name을 설정하세요.",
+  "remote.confirm_revision_required": "기대 리비전은 0보다 커야 합니다.",
+  "remote.confirm_record_missing": "서버 응답에 유효한 확인 기록이 없습니다."
+}

@@ -3,6 +3,7 @@ import actionsEn from "../../../internal/i18n/locales/actions/en.json";
 import webCn from "../../../internal/i18n/locales/web/zh-CN.json";
 import webEn from "../../../internal/i18n/locales/web/en.json";
 import webJa from "../../../internal/i18n/locales/web/ja.json";
+import webKo from "../../../internal/i18n/locales/web/ko.json";
 import webTw from "../../../internal/i18n/locales/web/zh-TW.json";
 
 const sources = import.meta.glob("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
@@ -24,7 +25,7 @@ const DYNAMIC_WEB_KEYS: readonly string[] = [
   ...["question", "answer", "options", "recorded_by", "channel", "authorization", "reason"].map((name) => `web.decision_field_${name}`),
   ...["web", "cli", "pane", "notify"].map((name) => `web.decision_ch_${name}`),
   ...["connecting", "live", "reconnecting"].map((name) => `web.conn_${name}`),
-  ...["cn", "tw", "en", "ja"].map((name) => `web.lang_${name}`),
+  ...["cn", "tw", "en", "ja", "ko"].map((name) => `web.lang_${name}`),
   ...["light", "dark", "auto"].map((name) => `web.theme_${name}`),
   ...["board", "issues", "settings"].map((name) => `web.nav_${name}`),
   ...["general", "workflow", "extensions", "help"].map((name) => `web.settings_grp_${name}`),
@@ -71,8 +72,9 @@ describe("web catalogs", () => {
     expect(Object.keys(webCn).sort()).toEqual(keys);
     expect(Object.keys(webTw).sort()).toEqual(keys);
     expect(Object.keys(webJa).sort()).toEqual(keys);
+    expect(Object.keys(webKo).sort()).toEqual(keys);
     for (const key of keys) {
-      for (const catalog of [webEn, webCn, webTw, webJa] as Record<string, string>[]) {
+      for (const catalog of [webEn, webCn, webTw, webJa, webKo] as Record<string, string>[]) {
         expect(catalog[key].trim(), key).not.toBe("");
         expect(placeholders(catalog[key]), key).toEqual(placeholders((webEn as Record<string, string>)[key]));
       }

@@ -70,7 +70,7 @@ func TestMetaServesCatalogsForEveryLanguage(t *testing.T) {
 	if meta.ActiveProject.Name != "demo" || meta.ServerURL != "http://127.0.0.1:7979" || meta.Language != "en" || meta.CSRFToken != h.guard.csrfToken || meta.ThemeDefault != "auto" {
 		t.Fatalf("meta = %+v", meta)
 	}
-	if strings.Join(meta.SupportedLanguages, ",") != "cn,tw,en,ja" || !meta.Capabilities["events"] || !meta.Capabilities["start"] {
+	if strings.Join(meta.SupportedLanguages, ",") != "cn,tw,en,ja,ko" || !meta.Capabilities["events"] || !meta.Capabilities["start"] {
 		t.Fatalf("meta capabilities = %+v %v", meta.Capabilities, meta.SupportedLanguages)
 	}
 	english := meta.I18n["web.srv_listen_invalid"]
@@ -89,6 +89,9 @@ func TestMetaServesCatalogsForEveryLanguage(t *testing.T) {
 		{"zh_HK.UTF-8", "tw"},
 		{"zh-Hant-TW", "tw"},
 		{"ja", "ja"},
+		{"ko", "ko"},
+		{"ko-kr", "ko"},
+		{"ko_KR.UTF-8", "ko"},
 	} {
 		var localized MetaResponse
 		getJSON(t, h, "/api/meta?lang="+tc.query, &localized)
@@ -100,7 +103,7 @@ func TestMetaServesCatalogsForEveryLanguage(t *testing.T) {
 			t.Errorf("actions catalog was not localized for %s", tc.query)
 		}
 	}
-	if seen["en"] == seen["cn"] || seen["en"] == seen["tw"] || seen["en"] == seen["ja"] || seen["cn"] == seen["tw"] || seen["cn"] == seen["ja"] || seen["tw"] == seen["ja"] {
+	if seen["en"] == seen["cn"] || seen["en"] == seen["tw"] || seen["en"] == seen["ja"] || seen["en"] == seen["ko"] || seen["cn"] == seen["tw"] || seen["cn"] == seen["ja"] || seen["cn"] == seen["ko"] || seen["tw"] == seen["ja"] || seen["tw"] == seen["ko"] || seen["ja"] == seen["ko"] {
 		t.Fatalf("catalogs were not switched: %v", seen)
 	}
 	for _, bad := range []string{"xx", "tw_GH.UTF-8"} {
@@ -298,7 +301,7 @@ func TestTaskDetailLegacyGroupTalkPromptAndGroupPrerequisite(t *testing.T) {
 	doneMember := "20261219-web-done-member-task"
 	todoMember := "20261219-web-todo-member-task"
 	seedTask(h, "20261219-web-lg-task", "backlog", "- TASK_GROUP: "+group+"\n")
-	for _, lang := range []string{"en", "cn", "tw", "ja"} {
+	for _, lang := range []string{"en", "cn", "tw", "ja", "ko"} {
 		var detail TaskDetail
 		getJSON(t, h, "/api/projects/demo/tasks/20261219-web-lg-task?lang="+lang, &detail)
 		if strings.Join(detail.AvailableActions, ",") != "talk,pick,archive,trash" {

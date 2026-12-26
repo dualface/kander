@@ -6,7 +6,7 @@ import (
 )
 
 func TestPendingTransactionTextPointsToServerRecovery(t *testing.T) {
-	for _, language := range []string{"en", "cn", "tw", "ja"} {
+	for _, language := range []string{"en", "cn", "tw", "ja", "ko"} {
 		t.Run(language, func(t *testing.T) {
 			msg := Text(language, "board.transaction_pending", "op-x")
 			if !strings.Contains(msg, "op-x") || !strings.Contains(msg, "server.log") ||

@@ -1,0 +1,9 @@
+{
+  "board.decision_invalid": "잘못된 결정 필드: {{.V0}}.",
+  "board.decision_trash": "trash 상태의 카드에서는 결정을 변경할 수 없습니다: {{.V0}}.",
+  "board.decision_corrupt": "{{.V0}}의 관리되는 결정 기록이 일관되지 않습니다.",
+  "board.update_hint_decision_mode": "다음 단계: 이 줄은 kander show가 출력한 그대로 유지하세요. 변경하려면 kander decision mode를 사용하세요.",
+  "board.update_hint_decisions_section": "다음 단계: DECISIONS는 kander show가 출력한 그대로 유지하세요. 결정을 추가하려면 kander decision record를 사용하세요.",
+  "remote.decision_input": "결정 입력은 유효한 필드를 갖춘 단일 UTF-8 JSON 객체여야 하며 최대 {{.V0}}바이트까지 허용됩니다.",
+  "board.decision_reserved": "이 카드에서는 담당자만 결정할 수 있습니다. 리더 결정은 비활성화되어 있습니다."
+}

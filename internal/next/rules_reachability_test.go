@@ -70,7 +70,7 @@ func TestNextReadTargetsExistInEmbeddedRules(t *testing.T) {
 	}
 
 	localePattern := regexp.MustCompile(`(?:KANDER-[A-Z-]+\.md|(?:snippets|templates|leader)/[A-Za-z0-9_./-]+\.md)`)
-	for _, lang := range []string{"en", "ja", "zh-CN", "zh-TW"} {
+	for _, lang := range []string{"en", "ja", "zh-CN", "zh-TW", "ko"} {
 		path := filepath.Join("..", "i18n", "locales", "next", lang+".json")
 		data, err := os.ReadFile(path)
 		if err != nil {

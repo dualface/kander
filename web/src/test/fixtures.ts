@@ -1,10 +1,12 @@
 import actionsCn from "../../../internal/i18n/locales/actions/zh-CN.json";
 import actionsEn from "../../../internal/i18n/locales/actions/en.json";
 import actionsJa from "../../../internal/i18n/locales/actions/ja.json";
+import actionsKo from "../../../internal/i18n/locales/actions/ko.json";
 import actionsTw from "../../../internal/i18n/locales/actions/zh-TW.json";
 import webCn from "../../../internal/i18n/locales/web/zh-CN.json";
 import webEn from "../../../internal/i18n/locales/web/en.json";
 import webJa from "../../../internal/i18n/locales/web/ja.json";
+import webKo from "../../../internal/i18n/locales/web/ko.json";
 import webTw from "../../../internal/i18n/locales/web/zh-TW.json";
 import type { BoardResponse, Card, Meta, TaskDetail } from "../types";
 import type { OptionField, OptionScope, OptionsCatalog } from "../typesSettings";
@@ -17,6 +19,7 @@ const BUNDLES: Record<string, Record<string, string>> = {
   cn: { ...webCn, ...actionsCn },
   tw: { ...webTw, ...actionsTw },
   ja: { ...webJa, ...actionsJa },
+  ko: { ...webKo, ...actionsKo },
 };
 
 export function makeMeta(language = "en", overrides: Partial<Meta> = {}): Meta {
@@ -24,7 +27,7 @@ export function makeMeta(language = "en", overrides: Partial<Meta> = {}): Meta {
     active_project: { name: PROJECT, id: "p-1", root: "/work/kander" },
     server_url: "http://127.0.0.1:7979",
     language,
-    supported_languages: ["cn", "tw", "en", "ja"],
+    supported_languages: ["cn", "tw", "en", "ja", "ko"],
     csrf_token: CSRF,
     theme_default: "auto",
     i18n: BUNDLES[language] ?? BUNDLES.en,
@@ -244,6 +247,7 @@ export function makeFullOptionsCatalog(scope: OptionScope = "project", overrides
               { value: "cn", label: "简体中文" },
               { value: "tw", label: "繁體中文" },
               { value: "ja", label: "日本語" },
+              { value: "ko", label: "한국어" },
             ],
             source: baseSource,
             policy_backed: false,

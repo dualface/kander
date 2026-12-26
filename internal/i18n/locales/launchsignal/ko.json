@@ -1,0 +1,8 @@
+{
+  "launchsignal.interrupted": "에이전트가 작업을 수신하기 전에 {{.V0}} 신호로 실행이 중지되었습니다",
+  "launchsignal.warning_stopping": "{{.V0}} 수신됨: 실행을 중지하고 정리하는 중입니다. 즉시 종료하려면 신호를 한 번 더 보내세요",
+  "launchsignal.warning_continuing": "{{.V0}} 수신됨: 에이전트가 이미 작업을 받았을 수 있으므로 결과까지 실행을 계속합니다. 즉시 종료하려면 신호를 한 번 더 보내세요",
+  "launchsignal.cancelled_unclaimed": "점유 전에 {{.V1}} 신호로 {{.V0}} 실행이 취소되었습니다. 카드는 점유되지 않았습니다",
+  "launchsignal.cancelled_rolled_back": "{{.V1}} 신호로 {{.V0}} 실행이 취소되었습니다. 점유가 롤백되어 카드가 다시 todo/로 돌아갔습니다",
+  "launchsignal.cancelled_released": "{{.V1}} 신호로 {{.V0}} 실행이 취소되었습니다. 새 세대가 해제되어 해당 점유가 상실되었습니다"
+}

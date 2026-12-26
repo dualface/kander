@@ -1,0 +1,19 @@
+{
+  "config.combined_review_object": "{{.V0}}은 JSON 객체여야 합니다",
+  "config.combined_review_value": "{{.V0}}은 줄 바꿈이나 NUL이 없는 문자열이어야 합니다",
+  "config.combined_review_agent_required": "{{.V0}}에 모델 또는 추론 강도를 설정하려면 에이전트가 필요합니다",
+  "config.review_mode": "리뷰 모드",
+  "config.review_mode_must_be_a_json_object": "review_mode는 JSON 객체여야 합니다",
+  "review.combined_incremental_refused": "통합 리뷰는 첫 라운드에만 사용할 수 있습니다. 각 역할의 실행 ID(--previous-run-id <ID>-pmqa 또는 <ID>-security)로 개별 재리뷰하세요",
+  "review.combined_partial_recovery": "통합 리뷰 실행 {{.V0}}은 존재하지만 {{.V1}}은 존재하지 않습니다. 리뷰어를 시작하지 않고 {{.V0}}을 복구합니다. 다음 통합 리뷰에는 새 --run-id를 사용하세요.",
+  "review.combined_orphan_run": "통합 리뷰 실행 {{.V0}}은 존재하지만 {{.V1}}은 존재하지 않습니다. {{.V0}}이 확정된 상태라면 kander review abandon으로 종료한 뒤 새 --run-id로 통합 리뷰를 다시 실행하거나 누락된 역할을 단일 역할 리뷰로 완료하세요. 그렇지 않다면 먼저 {{.V0}} 자체의 실행 ID와 역할로 단일 역할 리뷰를 마무리하세요",
+  "review.combined_pin_conflict": "{{.V0}}이 {{.V1}}을 고정했지만 이번 통합 리뷰는 {{.V2}}로 실행됩니다. 각 역할을 따로 실행하세요",
+  "review.combined_report_markers_invalid": "통합 보고서의 역할 마커가 잘못되었습니다",
+  "review.combined_reviewer_mismatch": "통합 리뷰는 두 역할에 동일한 리뷰어가 필요하지만 PMQA는 {{.V0}}, Security는 {{.V1}}을 선택합니다. 각 역할을 따로 실행하거나 하나의 리뷰어를 지정하세요",
+  "review.combined_role_not_required": "통합 리뷰는 배치 {{.V1}}에서 PMQA와 Security가 모두 필수여야 하지만 {{.V0}}은 그렇지 않습니다. 필요한 역할만 단독으로 실행하세요",
+  "review.combined_run_id_too_long": "{{.V0}} {{.V1}}은 통합 리뷰에 사용하기에 너무 깁니다. 파생되는 실행 ID <ID>-pmqa와 <ID>-security가 유효한 리뷰 ID여야 하므로 기본 ID는 최대 55자까지 허용됩니다",
+  "tui.review_mode": "리뷰 모드",
+  "tui.review_mode_combined": "통합",
+  "tui.review_mode_separate": "분리",
+  "tui.review_mode_tip": "통합: 한 번의 리뷰로 두 역할 수행"
+}

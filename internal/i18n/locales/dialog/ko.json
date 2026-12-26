@@ -1,0 +1,11 @@
+{
+  "dialog.loading": "불러오는 중…",
+  "dialog.keys": "y: 확인; n / Esc: 취소",
+  "dialog.loading_keys": "불러오는 중… y: 대기; n / Esc: 취소",
+  "dialog.running_keys": "작업 중…",
+  "dialog.result_keys": "마우스 휠: 스크롤; 아무 키나 누르면 닫기",
+  "dialog.title_starting": "시작 중…",
+  "dialog.title_done": "완료",
+  "dialog.title_failed": "실패",
+  "dialog.settings": "에이전트: {{.V0}} | 런처: {{.V1}}"
+}

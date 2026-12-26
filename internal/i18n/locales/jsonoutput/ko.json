@@ -1,0 +1,12 @@
+{
+  "remote.interactive_select_task": "작업 ID 없이 카드를 선택하려면 터미널에서 카드를 골라야 합니다. 작업 ID를 지정하세요",
+  "launch.interactive_launcher": "{{.V0}} 런처는 이 터미널에서 에이전트를 실행하지만 --json에는 터미널이 없습니다. 컨테이너를 지원하는 런처를 사용하세요",
+  "launch.interactive_select_task": "작업 ID 없이 시작하려면 터미널에서 카드를 골라야 합니다. 작업 ID를 지정하세요",
+  "install.interactive_wizard": "설치 프로그램은 터미널에서 질문에 답해야 합니다",
+  "menu.doctor_confirm_agent_replacement": "{{.V0}}이 사용할 수 없는 에이전트 {{.V1}}을 지정하고 있어 대체 선택이 필요합니다",
+  "menu.doctor_confirm_herdr_install": "설치된 터미널 백엔드가 없어 herdr 설치 여부에 대한 결정이 필요합니다",
+  "menu.doctor_confirm_brew_upgrade": "오래된 Homebrew kander의 업그레이드 여부에 대한 결정이 필요합니다",
+  "menu.doctor_confirm_required": "doctor에 확인이 필요한 복구 항목이 있지만 --json에는 질문할 터미널이 없습니다({{.V0}}; 총 {{.V1}}건). 아무것도 복구되지 않았습니다. 터미널에서 kander doctor를 실행하세요",
+  "review.json_prepared_not_published": "배치 {{.V1}}의 실행 {{.V0}}이 준비되었지만 증거가 카드에 게시되지 않았습니다",
+  "menu.doctor_confirm_path_cleanup": "PATH에 {{.V0}}개의 kander 실행 파일이 있으며, 대화형 doctor에서 유지할 항목을 선택해야 합니다"
+}

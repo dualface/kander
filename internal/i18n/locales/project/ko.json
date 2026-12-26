@@ -1,0 +1,22 @@
+{
+  "project.invalid_name": "잘못된 프로젝트 이름 {{.V0}}: ASCII 문자로 시작하고 뒤에 최대 127자의 ASCII 문자, 숫자, _ 또는 -를 사용하세요",
+  "project.invalid_server": "잘못된 --server 값 {{.V0}}: http 또는 https URL을 사용하세요",
+  "project.data_empty": "--data에는 데이터 디렉터리가 필요합니다",
+  "project.cancelled": "취소되었습니다. 변경된 내용이 없습니다.",
+  "project.show_name": "프로젝트: {{.V0}}",
+  "project.show_id": "프로젝트 ID: {{.V0}}",
+  "project.show_policy_unsupported": "서버에 저장된 프로젝트 정책이 없습니다.",
+  "project.rename_unsupported": "서버 {{.V0}}에서 프로젝트 이름 변경을 지원하지 않습니다. 서버를 업그레이드하세요.",
+  "project.rename_needs_yes": "터미널에서 실행하지 않거나 --json이 지정된 경우 kander project rename에 --yes가 필요합니다. 변경된 내용이 없습니다.",
+  "project.rename_preview": "{{.V3}}에서 {{.V0}} -> {{.V1}}(프로젝트 ID {{.V2}})로 이름을 변경합니다. 프로젝트 ID, 보드, 데이터 디렉터리는 그대로 유지됩니다.",
+  "project.rename_confirm": "모든 클라이언트에 대해 프로젝트 이름을 변경할까요? [y/N] ",
+  "project.renamed": "{{.V0}} -> {{.V1}}({{.V2}})로 이름을 변경했습니다.",
+  "project.rename_unchanged": "프로젝트 이름이 이미 {{.V1}}({{.V2}})입니다. 서버는 변경되지 않았습니다.",
+  "project.rename_local_synced": "로컬 프로젝트 바인딩과 호스트 등록이 새 이름을 사용합니다.",
+  "project.rename_followup": "다른 체크아웃과 호스트는 여전히 이전 이름을 사용합니다. 각 위치에서 kander init --project {{.V0}}을 실행하세요. match.projects에 {{.V1}}이 지정된 이벤트 훅도 새 이름으로 수정해야 합니다.",
+  "project.rename_directory_skipped": "등록된 체크아웃 {{.V0}}을 읽을 수 없습니다({{.V1}}). 다시 접근할 수 있게 되면 해당 위치에서 kander init --project {{.V2}}을 실행하세요.",
+  "project.rename_local_preview": "서버에서는 이미 프로젝트 이름이 {{.V0}}({{.V1}})입니다. 다음 로컬 파일에도 새 이름이 필요합니다:\n{{.V2}}",
+  "project.rename_local_confirm": "이 로컬 파일들을 업데이트할까요? [y/N] ",
+  "project.rename_local_failure": "{{.V0}}: {{.V1}}\n  동기화하려면 {{.V3}}에서 kander init --project {{.V2}}을 실행하세요",
+  "project.rename_local_failed": "서버에서는 이미 프로젝트 이름을 {{.V0}}로 변경했지만 일부 로컬 파일을 업데이트하지 못했습니다:\n{{.V1}}"
+}

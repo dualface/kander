@@ -1,0 +1,15 @@
+{
+  "launch.chat_requires_container_launcher": "채팅 창에는 herdr나 tmux 같은 터미널 컨테이너에서 에이전트를 시작하는 런처가 필요합니다. 런처 {{.V0}}은 보드의 터미널을 점유하게 됩니다",
+  "tui.chat_title": "에이전트와 채팅",
+  "tui.chat_placeholder": "에이전트에게 보낼 메시지를 입력하세요",
+  "tui.chat_keys": "Enter/Ctrl+J 줄 바꿈 | Ctrl+S 전송 | Esc 닫기(초안 유지)",
+  "tui.chat_running_keys": "에이전트를 시작하는 중입니다. 완료될 때까지 키 입력이 무시됩니다",
+  "tui.chat_empty": "전송하기 전에 메시지를 입력하세요",
+  "tui.chat_loading_keys": "에이전트를 확인하는 중입니다. 잠시 후 다시 전송하세요",
+  "tui.chat_unavailable": "채팅을 사용할 수 없습니다: {{.V0}}",
+  "tui.chat_start_failed": "시작 실패: {{.V0}}. 메시지는 유지되었습니다. Ctrl+S를 눌러 다시 시도하세요.",
+  "tui.chat_started": "{{.V2}}에서 {{.V0}}({{.V1}})을 시작했습니다",
+  "tui.chat_focus_failed": "에이전트로 전환할 수 없습니다: {{.V0}}",
+  "tui.chat_no_board": "채팅 창에는 보드가 필요합니다. 프로젝트 내부에서 kander를 실행하세요",
+  "tui.chat_help": "에이전트와 채팅"
+}

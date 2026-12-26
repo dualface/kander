@@ -1,0 +1,15 @@
+{
+  "remote.evidence_cleanup_failed": "경고: 완료 정리가 공용 원격의 증거 참조를 삭제하지 못했습니다. 카드는 done 상태로 유지됩니다: {{.V0}}",
+  "remote.evidence_cleanup_kept": "경고: 완료 정리가 공용 원격의 증거 참조 {{.V0}}개를 삭제할 수 없었습니다. 카드는 done 상태로 유지됩니다:",
+  "remote.evidence_cleanup_kept_ref": "{{.V0}}: {{.V1}}",
+  "remote.evidence_cleanup_scope_invalid": "서비스가 잘못된 정리 범위를 지정했습니다",
+  "remote.evidence_cleanup_unconfirmed_ref": "{{.V0}}: 삭제 미확인, 원격 참조 목록을 다시 조회할 수 없습니다: {{.V1}}",
+  "remote.evidence_cleanup_scope_unknown": "원격 참조 목록을 조회하지 못했습니다. 다음 증거 참조를 확인하세요(*로 끝나는 패턴은 카드의 모든 세대를 포함합니다):",
+  "remote.evidence_cleanup_unsettled": "경고: 완료 정리가 공용 원격의 증거 참조 {{.V0}}개가 삭제되었는지 확인할 수 없었습니다. 카드는 done 상태로 유지됩니다:",
+  "remote.local_evidence_cleanup_failed": "경고: 완료 정리가 로컬 저장소의 증거 참조를 삭제하지 못했습니다. 카드는 done 상태로 유지됩니다: {{.V0}}",
+  "remote.local_evidence_cleanup_kept": "경고: 완료 정리가 로컬 저장소의 증거 참조 {{.V0}}개를 삭제할 수 없었습니다. 카드는 done 상태로 유지됩니다:",
+  "remote.local_evidence_cleanup_kept_ref": "{{.V0}}: {{.V1}}",
+  "remote.local_evidence_cleanup_unconfirmed_ref": "{{.V0}}: 삭제 미확인, 로컬 참조 목록을 다시 조회할 수 없습니다: {{.V1}}",
+  "remote.local_evidence_cleanup_scope_unknown": "로컬 참조 목록을 조회하지 못했습니다. 다음 증거 참조를 확인하세요(*로 끝나는 패턴은 카드의 모든 세대를 포함합니다):",
+  "remote.local_evidence_cleanup_unsettled": "경고: 완료 정리가 로컬 저장소의 증거 참조 {{.V0}}개가 삭제되었는지 확인할 수 없었습니다. 카드는 done 상태로 유지됩니다:"
+}

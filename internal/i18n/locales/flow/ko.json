@@ -1,0 +1,17 @@
+{
+  "flow.title": "워크플로",
+  "flow.stage_plan": "계획 확인",
+  "flow.stage_execute": "실행 및 검증",
+  "flow.stage_integrate": "전달 및 통합",
+  "flow.stage_done": "완료",
+  "flow.stage_fix": "수정 및 검증",
+  "flow.stage_security_fix": "보안 수정 및 검증",
+  "flow.needs_fix": "수정 필요",
+  "flow.decide_fix": "수정 선택",
+  "flow.stage_rereview": "증분 재리뷰",
+  "flow.mode_required": "필수",
+  "flow.mode_auto": "조건부",
+  "flow.mode_self": "자체 리뷰",
+  "flow.self_reviewer": "실행 에이전트",
+  "flow.cli_default": "CLI 기본값"
+}

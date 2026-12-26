@@ -8,7 +8,7 @@ import { CSRF_HEADER, defaultServer, failure, type Reply } from "../test/mocks";
 import { renderApp } from "../test/render";
 import type { FlowChart, OptionField, OptionsCatalog } from "../typesSettings";
 
-function makeTranslator(lang: "en" | "cn" | "tw" | "ja"): Translate {
+function makeTranslator(lang: "en" | "cn" | "tw" | "ja" | "ko"): Translate {
   const bundle = LOCALE_BUNDLES[lang];
   return (key, ...args) => {
     let text = bundle[key] ?? key;
@@ -48,7 +48,7 @@ async function selectOption(user: ReturnType<typeof userEvent.setup>, comboboxNa
 }
 
 describe("field labels, enum labels, and field groups", () => {
-  it("resolves every catalog field kind in en, cn, tw, and ja without falling back to raw IDs, while unknown fields keep their ID", () => {
+  it("resolves every catalog field kind in en, cn, tw, ja, and ko without falling back to raw IDs, while unknown fields keep their ID", () => {
     const globalCatalog = makeFullOptionsCatalog("global");
     const projectCatalog = makeFullOptionsCatalog("project");
     const globalFields = globalCatalog.sections.flatMap((sec) => sec.fields);
@@ -57,7 +57,7 @@ describe("field labels, enum labels, and field groups", () => {
     expect(globalFields.some((f) => f.id === "executor_code_mode")).toBe(true);
     expect(projectFields.some((f) => f.id === "executor_code_mode")).toBe(false);
 
-    for (const lang of ["en", "cn", "tw", "ja"] as const) {
+    for (const lang of ["en", "cn", "tw", "ja", "ko"] as const) {
       const t = makeTranslator(lang);
       for (const field of globalFields) {
         const resolved = formatFieldText(field, t);

@@ -1,0 +1,21 @@
+{
+  "remote.rebind_no_origin": "이 체크아웃에 origin이 없습니다. --remote <URL>을 지정하거나, kander project rebind --local을 실행해 이 체크아웃의 로컬 저장소를 바인딩하세요.",
+  "remote.rebind_project_missing": "프로젝트 {{.V0}}이 등록되지 않았습니다. 먼저 kander init을 실행하세요.",
+  "remote.rebind_needs_yes": "터미널에서 실행하지 않거나 --json이 지정된 경우 kander project rebind에 --yes가 필요합니다. 변경된 내용이 없습니다.",
+  "remote.rebind_preview": "현재 바인딩: {{.V0}}\n대상 바인딩: {{.V1}}",
+  "remote.rebind_confirm": "신뢰할 수 있는 저장소를 변경할까요? [y/N] ",
+  "remote.rebind_local": "로컬 (클라이언트 {{.V0}}, 저장소 {{.V1}})",
+  "remote.rebind_unbound": "바인딩되지 않음",
+  "remote.rebind_ref_unavailable": "저장소 브랜치를 읽을 수 없습니다.",
+  "remote.rebind_unchecked": "현재 저장소와 대상 저장소 간 브랜치 {{.V0}}을 비교할 수 없습니다(로컬 바인딩이 다른 체크아웃 또는 클라이언트에 속하거나, 브랜치가 없거나, 저장소에 접근할 수 없거나, 커밋 개체가 로컬에 없습니다). fetch는 수행되지 않으므로 직접 확인하고 동기화하세요.",
+  "remote.rebind_missing_target": "대상 브랜치 {{.V0}}에 현재 저장소의 커밋이 누락되어 있습니다. 재바인딩 전에 동기화하세요(대상이 origin이면 푸시). 확인하면 재바인딩은 계속 진행됩니다.",
+  "remote.rebind_missing_current": "현재 브랜치 {{.V0}}에 대상 저장소의 커밋이 누락되어 있습니다. 재바인딩 전에 동기화하세요. 확인하면 재바인딩은 계속 진행됩니다.",
+  "remote.rebind_project_unbound": "프로젝트가 저장소에 바인딩되지 않았습니다. 먼저 kander init을 실행하세요.",
+  "remote.rebind_invalid_remote": "--remote에는 자격 증명, 쿼리, 프래그먼트가 없는 Git 원격 URL 하나가 필요합니다. 로컬 저장소는 --local을 사용하세요.",
+  "remote.rebind_done": "프로젝트 {{.V0}}({{.V1}})가 새 저장소에 바인딩되었습니다.",
+  "remote.rebind_unchanged": "프로젝트 {{.V0}}({{.V1}})가 이미 이 저장소에 바인딩되어 있습니다. 변경된 내용이 없습니다.",
+  "remote.rebind_registration_skipped": "{{.V0}}의 origin이 프로젝트의 저장소가 아니므로 이 호스트에 등록되지 않았습니다.",
+  "remote.rebind_registration_preview": "이 호스트의 {{.V0}} 디렉터리: {{.V1}}\n새 디렉터리: {{.V2}}",
+  "remote.rebind_registration_confirm": "새 디렉터리를 등록할까요? [y/N] ",
+  "remote.rebind_registration_failed": "서버에서는 이미 프로젝트 {{.V0}}을 {{.V1}}에 바인딩했지만 이 호스트의 등록을 업데이트하지 못했습니다: {{.V2}}\n같은 명령을 다시 실행해 완료하세요."
+}

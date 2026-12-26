@@ -90,3 +90,25 @@ func TestHandoffReportLabelsTraditionalChinese(t *testing.T) {
 		testassert.Contains(t, out.Summary, i18n.Text("tw", "handoff.dismiss")+" 1/1")
 	}
 }
+
+func TestHandoffReportLabelsKorean(t *testing.T) {
+	start := time.Unix(1, 0)
+	for _, lang := range []string{"ko", "ko-KR", "ko_KR", "한국어"} {
+		body := board.HandoffReport{StartedAt: start, Body: "요약", Language: lang, Delivery: "전달"}
+		labels, err := reportLabels(body)
+		testassert.NoErr(t, err, "lang=%s", lang)
+		for _, key := range []string{"report", "target", "delivery", "cleanup", "dismiss", "complete", "removed", "total"} {
+			want := i18n.Text("ko", "handoff."+key)
+			testassert.Eq(t, labels(key), want, "lang=%s key=%s", lang, key)
+			testassert.NotEq(t, want, "handoff."+key, "missing translation for handoff.%s", key)
+		}
+		out := api.HandoffFinish{
+			State: "complete", Worktree: "removed", Branch: "removed", Evidence: "removed",
+			UpdatedAt:  start.Add(time.Minute),
+			Dismissals: []api.HandoffDismissal{{TaskID: "head", Result: "dismissed"}},
+		}
+		testassert.NoErr(t, renderFinish(body, "tail", &out), "lang=%s", lang)
+		testassert.Contains(t, out.Report, i18n.Text("ko", "handoff.cleanup")+" · "+i18n.Text("ko", "handoff.complete"))
+		testassert.Contains(t, out.Summary, i18n.Text("ko", "handoff.dismiss")+" 1/1")
+	}
+}

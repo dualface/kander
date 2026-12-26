@@ -393,6 +393,18 @@ func TestWhatsNewThreeLanguagesFit100x30AndNarrowScrolls(t *testing.T) {
 				"x",
 			},
 		},
+		{
+			lang:    "ko",
+			docLink: "https://github.com/dualface/kander/blob/main/docs/whats-new-2.0-ko.md",
+			mustHave: []string{
+				"Kander 2.0은 보드를 서버로 옮기고 프로젝트 통합, 멀티 호스트, 자동 이어받기를 지원합니다.",
+				"자동 이어받기",
+				"kander web",
+				"1.x와의 주요 차이점",
+				"Enter/Esc",
+				"x",
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -434,7 +446,7 @@ func TestWhatsNewThreeLanguagesFit100x30AndNarrowScrolls(t *testing.T) {
 func TestWhatsNewListedInHelp(t *testing.T) {
 	preserveLanguageSelection(t)
 
-	for _, lang := range []string{"cn", "tw", "en", "ja"} {
+	for _, lang := range []string{"cn", "tw", "en", "ja", "ko"} {
 		config.BindConfigLanguage(&config.Config{Language: lang})
 		app := newWhatsNewTestApp(t, remote.HostRecord{Schema: 1})
 		groups := app.boardHelpGroups()

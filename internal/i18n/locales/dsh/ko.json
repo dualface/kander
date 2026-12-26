@@ -1,0 +1,9 @@
+{
+  "dsh.not_in_path": "PATH에 curl이 없습니다: dsh 런처는 curl로 kander-dsh 플러그인을 제어합니다. curl을 설치하거나 다른 런처를 선택하세요",
+  "dsh.started": "{{.V0}} (dsh 창 {{.V1}}); dsh에서 Kander 보기를 열어 확인하세요",
+  "dsh.host_unreachable": "$DSH_HOME/kander/mux.sock(DSH_HOME 미설정 시 ~/.dsh/kander/mux.sock)에서 응답하는 kander-dsh 플러그인의 dsh 호스트가 없습니다: {{.V0}}. 플러그인이 설치된 dsh Web 또는 dsh Desktop을 시작하세요. 창이 생성되지 않았습니다",
+  "dsh.upgrade_kander": "kander-dsh 플러그인은 dsh 런처 프로토콜 {{.V0}}을 사용하지만 이 kander는 프로토콜 {{.V1}}을 사용합니다. kander를 업그레이드하세요. 창이 생성되지 않았습니다",
+  "dsh.upgrade_plugin": "kander-dsh 플러그인은 dsh 런처 프로토콜 {{.V0}}을 사용하지만 이 kander는 프로토콜 {{.V1}}을 사용합니다. kander-dsh 플러그인을 업그레이드하세요. 창이 생성되지 않았습니다",
+  "dsh.command_failed": "kander-dsh {{.V0}} 실패: {{.V1}}",
+  "dsh.unexpected_response": "kander-dsh {{.V0}}이 예기치 않은 응답을 반환했습니다: {{.V1}}"
+}

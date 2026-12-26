@@ -1,0 +1,4 @@
+{
+  "board.report_template_reminder": "모든 <...> 자리 표시자를 실제 내용으로 채워 KANDER-REPORTING-RULES.md의 이 완료 보고서 템플릿으로 지금 사용자에게 보고하세요:",
+  "board.report_template_unavailable": "안내: 완료 보고서 템플릿을 사용할 수 없습니다: {{.V0}}"
+}

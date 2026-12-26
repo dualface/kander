@@ -1,0 +1,10 @@
+{
+  "tui.agent_status_working": "작업 중",
+  "tui.agent_status_blocked": "차단됨",
+  "tui.agent_status_waiting": "입력 대기 중",
+  "tui.agent_status_lost": "연결 끊김",
+  "tui.agent_status_unreported": "상태 보고 없음",
+  "tui.agent_status_unknown": "알 수 없음",
+  "tui.agent_status_line": "에이전트 {{.V0}} {{.V1}} · {{.V2}} · {{.V3}}",
+  "tui.agent_status_title": "에이전트 상태 (working 및 review 카드)"
+}

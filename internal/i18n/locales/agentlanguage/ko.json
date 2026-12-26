@@ -1,0 +1,11 @@
+{
+  "menu.agent_language_choice.en": "영어",
+  "menu.agent_language_choice.zh_cn": "간체 중국어",
+  "menu.agent_language_choice.zh_tw": "번체 중국어",
+  "menu.agent_language_choice.ja": "일본어",
+  "menu.agent_language_choice.ko": "한국어",
+  "menu.agent_language_choice.es": "스페인어",
+  "menu.agent_language_choice.fr": "프랑스어",
+  "menu.agent_language_choice.de": "독일어",
+  "agent_language.task_constraint": "이 작업과 관련된 모든 대화의 필수 요구 사항: 사용자와 \"{{.V0}}\"(으)로 소통하세요."
+}

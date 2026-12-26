@@ -18,6 +18,7 @@ func TestLanguageNameUsesConfigLanguages(t *testing.T) {
 		"tw":      "繁體中文",
 		"en":      "English",
 		"ja":      "日本語",
+		"ko":      "한국어",
 		"unknown": "English",
 	}
 	for code, expected := range want {

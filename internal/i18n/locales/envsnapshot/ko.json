@@ -1,0 +1,18 @@
+{
+  "envsnapshot.note_recorded": "대화형 환경 스냅샷, 기록 주체: {{.V0}}",
+  "envsnapshot.record_failed": "대화형 환경 스냅샷을 기록하지 못했습니다: {{.V0}}",
+  "envsnapshot.too_open": "{{.V0}}에는 터미널 환경의 자격 증명이 들어 있으며 다른 사용자가 읽을 수 있습니다(권한 {{.V1}}). 터미널에서 kander doctor를 실행해 0600으로 다시 쓰거나 삭제하세요",
+  "envsnapshot.cwd_not_home": "대화형 스냅샷이 홈 디렉터리 외부에서 {{.V0}}에 의해 기록되었습니다. 그 위치에 활성화된 프로젝트 환경(venv, conda, direnv)이 워커가 스냅샷으로 폴백할 때 모든 프로젝트에 영향을 미칩니다. 홈 디렉터리에서 kander doctor를 실행해 다시 기록하세요",
+  "envsnapshot.diff_skipped_not_running": "환경 비교 건너뜀: 워커가 실행 중이 아닙니다",
+  "envsnapshot.diff_skipped_no_names": "환경 비교 건너뜀: 워커가 변수 이름을 기록하지 않습니다(이전 버전 워커)",
+  "envsnapshot.diff_consistent": "환경 비교: 이 터미널과 워커가 동일한 환경을 사용합니다",
+  "envsnapshot.diff_heading": "환경 비교: 이 터미널과 워커의 환경이 다릅니다(이름 및 PATH 항목만 표시)",
+  "envsnapshot.diff_terminal_only": "이 터미널에만 있음: {{.V0}}",
+  "envsnapshot.diff_worker_only": "워커에만 있음: {{.V0}}",
+  "envsnapshot.diff_values": "값이 다름: {{.V0}}",
+  "envsnapshot.diff_path_terminal_only": "이 터미널에만 있는 PATH 항목: {{.V0}}",
+  "envsnapshot.diff_path_worker_only": "워커에만 있는 PATH 항목: {{.V0}}",
+  "envsnapshot.diff_path_service": "워커가 스캔과 서비스 환경에서 추가한 PATH 항목(차이 아님): {{.V0}}",
+  "envsnapshot.diff_values_no_digest": "값 비교 안 함: 워커가 다이제스트를 기록하지 않습니다",
+  "envsnapshot.diff_values_other_key": "값 비교 안 함: 이 클라이언트 홈의 다이제스트 키가 없거나 워커가 사용한 키와 다릅니다. 현재 키로 다이제스트를 기록하려면 워커를 재시작하세요"
+}

@@ -30,7 +30,7 @@ var (
 	ExecutionTierDisplayOrder = []string{"frontier", "hard", "standard", "routine"}
 	ReviewRoles               = []string{"PMQA", "Security"}
 	ReviewStageModes          = []string{"auto", "skip", ReviewStageSelf, "required"}
-	Languages                 = []string{"cn", "tw", "en", "ja"}
+	Languages                 = []string{"cn", "tw", "en", "ja", "ko"}
 	TUIThemes                 = []string{"auto", "light", "light-warm", "light-contrast", "dark", "dark-soft", "dark-contrast", "tide", "dusk", "slate-dark", "slate-light", "matcha-zen", "bamboo-multiplex"}
 )
 
@@ -65,6 +65,7 @@ var languageLabels = map[string]string{
 	"tw": "config.languageLabels.tw",
 	"en": "config.languageLabels.en",
 	"ja": "config.languageLabels.ja",
+	"ko": "config.languageLabels.ko",
 }
 
 type Error struct {
@@ -290,6 +291,7 @@ var agentLanguageDefaults = map[string]string{
 	"tw": "zh-TW",
 	"en": "en",
 	"ja": "ja",
+	"ko": "ko",
 }
 
 func DefaultAgentLanguage(language string) string {

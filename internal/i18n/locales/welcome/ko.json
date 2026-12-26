@@ -1,0 +1,16 @@
+{
+  "tui.welcome_title": "Kander에 오신 것을 환영합니다",
+  "tui.welcome_intro": "하나의 보드에서 여러 AI 에이전트를 조율하세요. 아직 작업 카드가 없습니다. 여기서 시작해 보세요:",
+  "tui.welcome_item_chat": "1. `c`를 눌러 채팅을 열고 에이전트와 작업을 논의하세요",
+  "tui.welcome_item_issues": "2. `g`를 눌러 GitHub 이슈를 둘러보고 확인할 항목을 찾아보세요",
+  "tui.welcome_item_help": "3. `?`를 눌러 사용 가능한 단축키를 확인하세요",
+  "tui.welcome_item_options": "4. `o`를 눌러 옵션 패널을 여세요",
+  "tui.welcome_tip_title": "팁",
+  "tui.welcome_tip": "첫 실행 전에 사용할 에이전트를 먼저 설정하세요",
+  "tui.welcome_hint": "Esc 또는 클릭하여 닫기",
+  "tui.board_init_title": "보드를 초기화할까요?",
+  "tui.board_init_body": "아직 kanban/ 디렉터리가 없습니다. 모든 작업 카드 파일은 이 디렉터리에 저장됩니다:\n\n{{.V0}}\n\n지금 생성할까요?",
+  "tui.board_init_running": "보드 디렉터리를 생성하는 중…",
+  "tui.board_init_failed": "보드를 초기화할 수 없습니다: {{.V0}}",
+  "tui.board_init_preview_failed": "kanban/를 생성할 위치를 결정할 수 없습니다: {{.V0}}"
+}

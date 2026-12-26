@@ -201,7 +201,7 @@ func reportLabels(body board.HandoffReport) (func(string) string, error) {
 		return func(key string) string { return i18n.Text(lang, "handoff."+key) }, nil
 	}
 	switch lang {
-	case "ko", "de":
+	case "de":
 		messages, err := i18n.Messages("handoff", lang)
 		if err != nil {
 			return nil, err

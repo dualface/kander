@@ -1,0 +1,8 @@
+{
+  "versionrefresh.done": "kander {{.V0}}: {{.V1}} 만에 버전 새로고침을 완료했습니다(규칙, 전역 doctor 복구, 호스트 스캔, 레거시 정리).",
+  "versionrefresh.failed": "kander {{.V0}}: {{.V1}} 후 버전 새로고침이 완료되지 못했습니다. 다음 kander 명령에서 다시 시도합니다: {{.V2}}",
+  "versionrefresh.pending": "대기 중, kander doctor를 실행하세요: {{.V0}}",
+  "versionrefresh.not_global_entry": "kander {{.V0}}: {{.V1}}은 전역 진입점이 아니며 이 호스트에는 버전 {{.V2}}가 기록되어 있습니다. 버전 새로고침을 실행하지 않았습니다.",
+  "versionrefresh.none_recorded": "없음",
+  "versionrefresh.scan_needs_doctor": "host.json에 아직 기록된 PATH가 없어 호스트 스캔을 건너뛰었습니다"
+}

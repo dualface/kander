@@ -1,0 +1,10 @@
+{
+  "launch.failure_diagnostics": "실행 실패 {{.V0}}; 진단 정보: {{.V1}}",
+  "launch.failure_diagnostics_warning": "실행 진단 정보를 저장할 수 없습니다: {{.V0}}",
+  "gc.launch_failure_invalid": "잘못된 실행 진단 식별자, schema 또는 created_at입니다. 그대로 유지됩니다.",
+  "gc.launch_failure_removed": "journal: {{.V0}} 제거됨",
+  "gc.launch_failure_planned": "journal: {{.V0}} 제거 예정",
+  "launch.failure_blocked_dialog_remedy": "에이전트가 사람의 확인이 필요한 대화 상자에서 멈춰 있습니다({{.V0}}). {{.V1}}",
+  "launch.failure_blocked_dialog": "에이전트가 사람의 확인이 필요한 대화 상자에서 멈춰 있습니다({{.V0}}). {{.V2}}에서 {{.V1}}을 한 번 실행해 대화 상자에 응답한 뒤 동일한 kander 명령을 다시 실행하세요.",
+  "launch.failure_blocked_dialog_unresolved": "에이전트 창에 사람의 확인이 필요한 대화 상자가 표시되어 있습니다({{.V0}}). 창에서 응답한 뒤 위의 다음 단계 중 하나를 따르세요. 다음에 다시 뜨지 않게 하려면 다음 실행 전에 {{.V2}}에서 {{.V1}}을 한 번 실행해 대화 상자에 응답하세요."
+}

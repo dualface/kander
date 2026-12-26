@@ -1,0 +1,22 @@
+{
+  "whatsnew.diff_groups": "작업 그룹과 orchestrate는 종료되었으며, 연속 작업에는 자동 이어받기를 사용합니다.",
+  "whatsnew.diff_rules": "에이전트 전역 설정은 더 이상 수정하지 않으며, 규칙은 각 저장소의 AGENTS.md에 기록됩니다.",
+  "whatsnew.diff_server": "보드는 백그라운드 서버에 저장됩니다. 기존 kanban/ 폴더는 남지만 갱신되지 않습니다.",
+  "whatsnew.diff_title": "1.x와의 주요 차이점",
+  "whatsnew.dismiss_failed": "설정을 저장하지 못했습니다: {{.V0}}",
+  "whatsnew.docs_link": "자세히 보기: https://github.com/dualface/kander/blob/main/docs/whats-new-2.0-ko.md",
+  "whatsnew.help_entry": "2.0 새로운 기능",
+  "whatsnew.intro": "Kander 2.0은 보드를 서버로 옮기고 프로젝트 통합, 멀티 호스트, 자동 이어받기를 지원합니다.",
+  "whatsnew.item_handoff_desc": "선행 작업이나 인계로 카드를 연결하면 승인 후 순서대로 자동 시작합니다.",
+  "whatsnew.item_handoff_label": "자동 이어받기",
+  "whatsnew.item_multi_host_desc": "하나의 서버를 여러 머신에서 공유하고 작업을 실행할 호스트를 선택합니다.",
+  "whatsnew.item_multi_host_label": "멀티 호스트 실행",
+  "whatsnew.item_overview_desc": "p로 모든 프로젝트의 진행 중인 작업을 보고 Enter로 바로 이동합니다.",
+  "whatsnew.item_overview_label": "프로젝트 통합 보기",
+  "whatsnew.item_token_desc": "난이도별로 모델을 라우팅하고 통합·자체 리뷰로 토큰 소모를 줄입니다.",
+  "whatsnew.item_token_label": "라우팅 및 리뷰",
+  "whatsnew.item_web_desc": "kander web으로 브라우저에서 보드, 작업 상세, 설정을 열 수 있습니다.",
+  "whatsnew.item_web_label": "웹 UI",
+  "whatsnew.keys_hint": "Enter/Esc 닫기 · x 다시 표시 안 함 · ↑↓ 스크롤",
+  "whatsnew.title": "Kander 2.0 새로운 기능"
+}

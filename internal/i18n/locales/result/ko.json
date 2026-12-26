@@ -1,0 +1,13 @@
+{
+  "tui.issues_hint_done": "↑↓ 선택 · Enter 상세 · g 카드 · s 결과 정합 확인 · ? 도움말 · Esc 닫기",
+  "tui.issues_result_help": "완료된 결과 정합 확인",
+  "tui.issues_result_title": "이슈 #{{.V0}} 결과 정합 확인",
+  "tui.issues_result_body": "{{.V0}}(기준 카드 {{.V1}} 및 해당 작업 세트)의 결과 정합 확인을 시작할까요? 에이전트가 누락된 결과 댓글을 추가할 수 있습니다. 이슈 닫기는 별도의 명시적 확인이 필요합니다. 카드는 변경되지 않습니다.",
+  "tui.issues_result_stale": "선택한 이슈 또는 카드 바인딩/상태가 변경되었습니다. 다시 선택하세요.",
+  "tui.issues_work_progress": "{{.V0}}/{{.V1}} 카드 완료",
+  "tui.issues_result_pending": "답변 대기 중",
+  "tui.issues_work_incomplete": "작업 세트가 완료되지 않았습니다: {{.V0}}/{{.V1}} 카드 완료. 모든 카드가 완료된 후 결과를 정합 확인하세요.",
+  "issue.result_handoff_ready": "이슈 {{.V0}}의 결과를 보고할 준비가 되었습니다: 작업 세트의 카드 {{.V2}}개가 모두 완료되었습니다(기준 {{.V1}}, 제외 {{.V3}}개, issue.result_on_done={{.V4}}).",
+  "issue.result_handoff_next": "다음 단계: {{.V0}}",
+  "issue.result_handoff_unavailable": "이슈 결과 인계 안내를 표시할 수 없습니다: {{.V0}}"
+}

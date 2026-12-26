@@ -1,0 +1,7 @@
+{
+  "tui.word_motions": "word / WORD 앞으로, 뒤로, 끝으로",
+  "tui.line_start_end": "줄 시작 / 첫 비공백 문자 / 줄 끝",
+  "tui.para_match": "단락 / 대응하는 괄호",
+  "tui.find_char": "문자 찾기 / 직전까지 이동; 반복",
+  "tui.text_objects": "v 또는 y 뒤의 텍스트 객체; 횟수"
+}

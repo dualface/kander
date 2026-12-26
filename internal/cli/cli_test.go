@@ -97,7 +97,7 @@ func TestHelpListsAllCommandsAndLang(t *testing.T) {
 		"install",
 		"issue",
 		"show", "new", "move", "pick", "request",
-		"--lang {cn,tw,en,ja}",
+		"--lang {cn,tw,en,ja,ko}",
 	}
 	for _, item := range required {
 		if !strings.Contains(out, item) {
@@ -163,7 +163,7 @@ func TestInvalidLang(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("code=%d", code)
 	}
-	if !strings.Contains(err, "--lang 只接受以下值：cn, tw, en, ja") && !strings.Contains(err, "--lang must be one of: cn, tw, en, ja") {
+	if !strings.Contains(err, "--lang 只接受以下值：cn, tw, en, ja, ko") && !strings.Contains(err, "--lang must be one of: cn, tw, en, ja, ko") {
 		t.Fatalf("stderr=%q", err)
 	}
 }

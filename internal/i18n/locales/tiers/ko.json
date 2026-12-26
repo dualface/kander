@@ -1,0 +1,16 @@
+{
+  "tiers.frontier": "frontier",
+  "tiers.hard": "hard",
+  "tiers.standard": "standard",
+  "tiers.routine": "routine",
+  "tiers.agent_frontier": "Frontier 작업 에이전트",
+  "tiers.agent_hard": "Hard 작업 에이전트",
+  "tiers.agent_standard": "Standard 작업 에이전트",
+  "tiers.agent_routine": "Routine 작업 에이전트",
+  "tiers.model_frontier": "frontier 작업",
+  "tiers.model_hard": "hard 작업",
+  "tiers.model_standard": "standard 작업",
+  "tiers.model_routine": "routine 작업",
+  "tiers.unknown_execution_tier": "알 수 없는 실행 티어: {{.V0}}",
+  "tiers.tui_start_tier": "티어: {{.V0}}"
+}

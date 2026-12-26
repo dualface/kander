@@ -1,0 +1,11 @@
+{
+  "config.agent_unknown_reference": "이 버전의 Kander는 에이전트 {{.V0}}을 인식하지 못합니다. 더 최신 버전에서 작성되었을 수 있습니다. 알려진 에이전트를 사용하거나 Kander를 업데이트하세요",
+  "config.ignored_agent": "{{.V0}} 무시됨: 이 버전은 해당 에이전트를 알지 못합니다. 항목은 파일에 그대로 유지됩니다",
+  "config.ignored_field": "{{.V0}} 무시됨: 이 버전에 정의되어 있지 않습니다. 값은 파일에 그대로 유지됩니다",
+  "config.ignored_legacy_agent_field": "{{.V0}} 무시됨: 종료된 인라인 에이전트 정의 필드입니다. Schema v2는 ~/.local/share/kander/agents/{{.V1}}.json에서 에이전트 정의를 로드합니다('kander agent migrate' 실행). 값은 파일에 그대로 유지됩니다",
+  "config.ignored_legacy_agent_field_overlay": "{{.V0}} 무시됨: 종료된 인라인 에이전트 정의 필드입니다. Schema v2는 ~/.local/share/kander/agents/{{.V1}}.json에서 에이전트 정의를 로드합니다(프로젝트 오버레이는 자동으로 마이그레이션되지 않음). 값은 파일에 그대로 유지됩니다",
+  "config.ignored_from": "{{.V0}} ({{.V1}})",
+  "config.unknown_agent_reference_notice": "{{.V0}}이 이 버전에서 알 수 없는 에이전트 {{.V1}}을 지정하고 있습니다. 값을 변경하거나 Kander를 업데이트할 때까지 해당 역할 사용에 실패합니다",
+  "menu.doctor_ignored_heading": "이 버전은 다음 설정을 무시합니다. 더 최신 버전에서 작성되었을 가능성이 높으며 저장 시 기존 값이 그대로 유지됩니다:",
+  "tui.kanban_agent_unknown_note": "kanban_agent: {{.V0}} (이 버전에서 인식되지 않음; 기록된 그대로 유지됨)"
+}
