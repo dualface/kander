@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.0.1 — 2026-12-26
+
+- Windows — Microsoft Store installations now skip automatic service registration during setup and `kander doctor`. Opening Kander again no longer repeats setup because scheduled tasks are missing or an older background process is running. Use `kander server start` to start a local server, or connect to a remote server.
+- Documentation — Updated the Kander 2.0 quick start, command examples, and tutorials across languages. Clarified how to run the Microsoft Store edition.
+
 ## v2.0.0 — 2026-12-26
 
 - **Kander 2.0.0 general availability** — First stable 2.0 release consolidating the distributed client-server architecture (`kander server` + `kander worker`), SQLite board storage (`project.sqlite` + `events.sqlite`), cross-project overview (TUI `p` and `kander web` `Projects`/`In flight`), local browser kanban (`kander web`), multi-host execution (`kander host list`, `kander start --host <name> <task-id>`), automatic task handoff (`PREREQUISITES` and `HANDOFF_TO`), four-tier execution routing (`routine`/`standard`/`hard`/`frontier`), `self` and `combined` review modes, Schema v2 agent plugins (`kander agent`), persistent Protocol 19 event stream and hooks (`kander event`, `kander hook`), signed macOS releases (`Kander.app`), and 1.x-to-2.0 upgrade automation (`kander migrate` and one-key TUI import). See the `v2.0.0-beta.1` through `v2.0.0-rc.6` sections below for the full history of 2.0 changes, and [What's New in Kander 2.0](docs/whats-new-2.0.md) for an overview.
