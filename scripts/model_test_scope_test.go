@@ -17,9 +17,6 @@ const (
 	modelScopeMissing  = "1111111111111111111111111111111111111111"
 )
 
-// modelScopeBase is the base commit of every case: internal/board imports
-// internal/dep, which embeds sub/*.txt; its external test imports
-// internal/xtest; internal/other is imported by nothing.
 var modelScopeBase = map[string]string{
 	"go.mod":                           "module example.test/m\n\ngo 1.25\n",
 	"go.sum":                           "",
@@ -33,9 +30,6 @@ var modelScopeBase = map[string]string{
 	"internal/other/other.go":          "package other\n",
 }
 
-// modelScopeSkip skips on Windows, where nothing runs the script: it only runs
-// in the ubuntu-latest and macos-latest all jobs and in the Linux model-full
-// job. It also skips when a tool the script needs is missing.
 func modelScopeSkip(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -48,8 +42,6 @@ func modelScopeSkip(t *testing.T) {
 	}
 }
 
-// modelScopeEnv is the environment of every git and script call: no user
-// configuration, no network, and the caller's Go caches.
 func modelScopeEnv(t *testing.T, home string) []string {
 	t.Helper()
 	env := []string{
@@ -106,19 +98,18 @@ func modelScopeWrite(t *testing.T, repo string, files map[string]string) {
 	}
 }
 
-// modelScopeCase is one row of the decision table.
 type modelScopeCase struct {
 	name       string
-	changes    map[string]string // files written in the commit after the base
-	removes    []string          // files removed in that commit
+	changes    map[string]string
+	removes    []string
 	event      string
-	ref        string // refs/heads/task when empty
+	ref        string
 	env        func(base string) []string
-	originV2   bool // refs/remotes/origin/v2 points at the base commit
-	failingGo  bool // a go on PATH that exits 1
+	originMain bool
+	failingGo  bool
 	wantRun    string
-	wantReason string // substring of the reason, printed and written to the job summary
-	wantNote   string // substring of the other lines printed, not in the summary
+	wantReason string
+	wantNote   string
 }
 
 func TestModelScope(t *testing.T) {
@@ -129,15 +120,15 @@ func TestModelScope(t *testing.T) {
 	}
 	other := map[string]string{"internal/other/x.go": "package other\n\nvar X = 1\n"}
 	cases := []modelScopeCase{
-		{name: "v2 push runs whatever changed", event: "push", ref: "refs/heads/v2", changes: other,
+		{name: "main push runs whatever changed", event: "push", ref: "refs/heads/main", changes: other,
 			env:     func(base string) []string { return []string{"PUSH_BEFORE=" + base} },
-			wantRun: "true", wantReason: "refs/heads/v2 always runs it", wantNote: "internal/other/x.go"},
-		{name: "v2 push with an all-zero before", event: "push", ref: "refs/heads/v2", changes: other,
+			wantRun: "true", wantReason: "refs/heads/main always runs it", wantNote: "internal/other/x.go"},
+		{name: "main push with an all-zero before", event: "push", ref: "refs/heads/main", changes: other,
 			env:     func(string) []string { return []string{"PUSH_BEFORE=" + modelScopeZeros} },
-			wantRun: "true", wantReason: "refs/heads/v2 always runs it", wantNote: "created the branch"},
-		{name: "v2 push with a before that is not in the checkout", event: "push", ref: "refs/heads/v2", changes: other,
+			wantRun: "true", wantReason: "refs/heads/main always runs it", wantNote: "created the branch"},
+		{name: "main push with a before that is not in the checkout", event: "push", ref: "refs/heads/main", changes: other,
 			env:     func(string) []string { return []string{"PUSH_BEFORE=" + modelScopeMissing} },
-			wantRun: "true", wantReason: "refs/heads/v2 always runs it", wantNote: "not in the checkout"},
+			wantRun: "true", wantReason: "refs/heads/main always runs it", wantNote: "not in the checkout"},
 		{name: "dispatch skips an unrelated package", event: "workflow_dispatch", changes: other,
 			env:     func(base string) []string { return []string{"MODEL_BASE=" + base} },
 			wantRun: "false", wantReason: "model search skipped: none of the 1 files changed since model_base"},
@@ -185,9 +176,9 @@ func TestModelScope(t *testing.T) {
 		{name: "go list fails", event: "workflow_dispatch", changes: other, failingGo: true,
 			env:     func(base string) []string { return []string{"MODEL_BASE=" + base} },
 			wantRun: "true", wantReason: "go list failed"},
-		{name: "a task branch compares with the merge base with origin/v2", event: "push", changes: other, originV2: true,
-			wantRun: "false", wantReason: "the merge base with origin/v2"},
-		{name: "a task branch with a dependency change runs", event: "push", originV2: true,
+		{name: "a task branch compares with the merge base with origin/main", event: "push", changes: other, originMain: true,
+			wantRun: "false", wantReason: "the merge base with origin/main"},
+		{name: "a task branch with a dependency change runs", event: "push", originMain: true,
 			changes: map[string]string{"internal/board/board.go": "package board\n\nimport _ \"example.test/m/internal/dep\"\n\nvar X = 1\n"},
 			wantRun: "true", wantReason: "internal/board/board.go"},
 		{name: "pull request with a dependency change runs", event: "pull_request",
@@ -211,8 +202,8 @@ func TestModelScope(t *testing.T) {
 			modelScopeGit(t, repo, env, "add", "-A")
 			modelScopeGit(t, repo, env, "commit", "-q", "-m", "base")
 			base := modelScopeGit(t, repo, env, "rev-parse", "HEAD")
-			if tc.originV2 {
-				modelScopeGit(t, repo, env, "update-ref", "refs/remotes/origin/v2", base)
+			if tc.originMain {
+				modelScopeGit(t, repo, env, "update-ref", "refs/remotes/origin/main", base)
 			}
 			modelScopeWrite(t, repo, tc.changes)
 			for _, rel := range tc.removes {
@@ -240,7 +231,7 @@ func TestModelScope(t *testing.T) {
 				ref = "refs/heads/task"
 			}
 			runEnv = append(runEnv,
-				"EVENT="+tc.event, "REF="+ref, "FULL_REFS=refs/heads/v2",
+				"EVENT="+tc.event, "REF="+ref, "FULL_REFS=refs/heads/main",
 				"WORKFLOW_FILE="+modelScopeWorkflow,
 				"GITHUB_OUTPUT="+outputFile, "GITHUB_STEP_SUMMARY="+summaryFile)
 			if tc.env != nil {

@@ -8,7 +8,6 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 TAP_SLUG=dualface/homebrew-tap
 RELEASE_BRANCH=main
-PRERELEASE_BRANCH=v2
 TAP_TARGETS=(darwin-arm64 darwin-amd64 linux-arm64 linux-amd64)
 
 skip_tag=0
@@ -17,17 +16,20 @@ skip_tests=0
 resume=0
 dry_run=0
 checksums_file=
+tap_dir=
 
 usage() {
 	cat >&2 <<EOF
 usage: scripts/release.sh [options] <version>
 
-  <version>      release tag v2.Y.Z (from main, updates Formula/kander.rb)
-                 or v2.Y.Z-alpha|beta|rc.N (from v2, updates Formula/kander-beta.rb)
+  <version>      release tag v2.Y.Z (from main, updates Formula/kander.rb and
+                 advances Formula/kander-beta.rb when behind)
+                 or v2.Y.Z-alpha|beta|rc.N (from main, advances
+                 Formula/kander-beta.rb when higher)
 
 Pushes the tag, waits for the Release workflow to build it, signs and notarizes the macOS
 packages with scripts/sign-macos.sh, publishes the GitHub Release, and updates
-the Homebrew formula. KANDER_SIGN_HOST must name the macOS signing host.
+the Homebrew formulas. KANDER_SIGN_HOST must name the macOS signing host.
 KANDER_NOTARY_PROFILE must name its notarytool keychain profile.
 
 options:
@@ -35,12 +37,15 @@ options:
                  start again from the packages the workflow built; when the
                  release is already published, only check its packages
   --skip-tag     only wait for the published release and update the tap
-  --skip-tap     tag and release only, leave the Homebrew formula alone
+  --skip-tap     tag and release only, leave the Homebrew formulas alone
   --no-test      skip the release gate check before tagging (the check needs a
                  successful release-gate.yml run on the commit to tag)
-  --dry-run      touch nothing: no tag, no push; print the formula instead
+  --dry-run      touch nothing: no tag, no push; print target formulas or skip
+                 reasons instead
   --checksums F  read checksums from local file F instead of downloading them
-                 (implies --dry-run; for checking the formula template)
+                 (implies --dry-run; for offline formula checks)
+  --tap-dir DIR  with --dry-run: compare against existing formulas under DIR
+                 without cloning or modifying it
   -h, --help     show this message
 EOF
 	exit 2
@@ -64,6 +69,11 @@ while [ $# -gt 0 ]; do
 		checksums_file="$1"
 		dry_run=1
 		;;
+	--tap-dir)
+		shift
+		[ $# -gt 0 ] || die "--tap-dir needs a directory"
+		tap_dir="$1"
+		;;
 	-h | --help) usage ;;
 	-*) die "unknown option: $1" ;;
 	*)
@@ -75,8 +85,11 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$version" ] || usage
+if [ -n "$tap_dir" ] && [ "$dry_run" -ne 1 ]; then
+	die "--tap-dir needs --dry-run"
+fi
 if [ "$resume" -eq 1 ] && [ $((skip_tag + dry_run)) -gt 0 ]; then
-	die "--resume cannot be combined with --skip-tag, --dry-run, or --checksums"
+	die "--resume cannot be combined with --skip-tag, --dry-run, --checksums, or --tap-dir"
 fi
 
 if ! [[ "$version" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]]; then
@@ -85,17 +98,9 @@ fi
 bare_version="${version#v}"
 
 prerelease=0
-formula_name=kander
-formula_class=Kander
 case "$version" in
-*-*)
-	prerelease=1
-	RELEASE_BRANCH="$PRERELEASE_BRANCH"
-	formula_name=kander-beta
-	formula_class=KanderBeta
-	;;
+*-*) prerelease=1 ;;
 esac
-formula_file="Formula/${formula_name}.rb"
 
 for tool in git awk; do
 	command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
@@ -103,6 +108,14 @@ done
 if [ -z "$checksums_file" ]; then
 	command -v gh >/dev/null 2>&1 || die "missing required tool: gh"
 	gh auth status >/dev/null 2>&1 || die "gh is not authenticated; run: gh auth login"
+fi
+
+caller_pwd="$PWD"
+if [ -n "$checksums_file" ] && [[ "$checksums_file" != /* ]]; then
+	checksums_file="$caller_pwd/$checksums_file"
+fi
+if [ -n "$tap_dir" ] && [[ "$tap_dir" != /* ]]; then
+	tap_dir="$caller_pwd/$tap_dir"
 fi
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
@@ -129,6 +142,9 @@ trap cleanup EXIT
 
 if [ -n "$checksums_file" ] && [ ! -f "$checksums_file" ]; then
 	die "no such checksums file: $checksums_file"
+fi
+if [ -n "$tap_dir" ] && [ ! -d "$tap_dir" ]; then
+	die "no such tap directory: $tap_dir"
 fi
 
 if [ "$dry_run" -eq 1 ]; then
@@ -230,6 +246,173 @@ publish_release() {
 	printf 'published https://github.com/%s/releases/tag/%s\n' "$REPO_SLUG" "$version" >&2
 }
 
+read_formula_version() {
+	local file="$1"
+	LC_ALL=C awk -v sq="'" '
+	{
+		sub(/\r$/, "")
+		if ($0 ~ /^[ \t]*version([ \t]|\(|$)/) {
+			count++
+			line = $0
+		}
+	}
+	END {
+		if (count == 0) {
+			print "ERR:missing version line"
+			exit 0
+		}
+		if (count > 1) {
+			print "ERR:multiple version lines"
+			exit 0
+		}
+		if (line ~ /^[ \t]*version[ \t]+"[^"]+"[ \t]*$/) {
+			sub(/^[ \t]*version[ \t]+"/, "", line)
+			sub(/"[ \t]*$/, "", line)
+			print "OK:" line
+			exit 0
+		}
+		if (line ~ ("^[ \t]*version[ \t]+" sq "[^" sq "]+" sq "[ \t]*$")) {
+			sub("^[ \t]*version[ \t]+" sq, "", line)
+			sub(sq "[ \t]*$", "", line)
+			print "OK:" line
+			exit 0
+		}
+		print "ERR:unrecognized version line"
+	}' <"$file"
+}
+
+semver_compare() {
+	LC_ALL=C awk -v a="$1" -v b="$2" '
+	function valid_uint(s) {
+		return (s ~ /^(0|[1-9][0-9]*)$/)
+	}
+	function cmp_uint(x, y) {
+		if (length(x) != length(y)) return (length(x) < length(y)) ? -1 : 1
+		if (x == y) return 0
+		return (x < y) ? -1 : 1
+	}
+	function parse(v, out,    dash, core, pre, ncore, npre, i, id, out_core, out_pre) {
+		if (v == "" || index(v, "+") > 0) return 0
+		dash = index(v, "-")
+		if (dash > 0) {
+			core = substr(v, 1, dash - 1)
+			pre = substr(v, dash + 1)
+			if (pre == "") return 0
+		} else {
+			core = v
+			pre = ""
+		}
+		ncore = split(core, out_core, ".")
+		if (ncore != 3) return 0
+		if (!valid_uint(out_core[1]) || !valid_uint(out_core[2]) || !valid_uint(out_core[3])) return 0
+		out["major"] = out_core[1]
+		out["minor"] = out_core[2]
+		out["patch"] = out_core[3]
+		if (pre != "") {
+			npre = split(pre, out_pre, ".")
+			out["npre"] = npre
+			for (i = 1; i <= npre; i++) {
+				id = out_pre[i]
+				if (id !~ /^[0-9A-Za-z-]+$/) return 0
+				if (id ~ /^[0-9]+$/ && !valid_uint(id)) return 0
+				out["pre_" i] = id
+			}
+		} else {
+			out["npre"] = 0
+		}
+		return 1
+	}
+	BEGIN {
+		if (!parse(a, va)) exit 2
+		if (!parse(b, vb)) exit 3
+		c = cmp_uint(va["major"], vb["major"])
+		if (c != 0) { print c; exit 0 }
+		c = cmp_uint(va["minor"], vb["minor"])
+		if (c != 0) { print c; exit 0 }
+		c = cmp_uint(va["patch"], vb["patch"])
+		if (c != 0) { print c; exit 0 }
+		if (va["npre"] == 0 && vb["npre"] == 0) { print 0; exit 0 }
+		if (va["npre"] == 0) { print 1; exit 0 }
+		if (vb["npre"] == 0) { print -1; exit 0 }
+		lim = (va["npre"] < vb["npre"]) ? va["npre"] : vb["npre"]
+		for (i = 1; i <= lim; i++) {
+			ia = va["pre_" i]
+			ib = vb["pre_" i]
+			na = (ia ~ /^[0-9]+$/)
+			nb = (ib ~ /^[0-9]+$/)
+			if (na && nb) {
+				c = cmp_uint(ia, ib)
+			} else if (na != nb) {
+				c = na ? -1 : 1
+			} else {
+				c = (ia == ib) ? 0 : ((ia < ib) ? -1 : 1)
+			}
+			if (c != 0) { print c; exit 0 }
+		}
+		if (va["npre"] < vb["npre"]) print -1
+		else if (va["npre"] > vb["npre"]) print 1
+		else print 0
+	}'
+}
+
+asset_url() {
+	printf 'https://github.com/%s/releases/download/%s/kander-%s.tar.gz' "$REPO_SLUG" "$version" "$1"
+}
+
+render_formula() {
+	local formula_class="$1" with_conflicts="$2" out_file="$3"
+	{
+		cat <<EOF
+class ${formula_class} < Formula
+  desc "Kanban orchestration for multiple AI agents"
+  homepage "https://github.com/${REPO_SLUG}"
+  version "${bare_version}"
+  license "MIT"
+EOF
+		if [ "$with_conflicts" -eq 1 ]; then
+			printf '  conflicts_with "kander", because: "both install a kander executable"\n'
+		fi
+		cat <<EOF
+
+  on_macos do
+    on_arm do
+      url "$(asset_url darwin-arm64)"
+      sha256 "${sha_darwin_arm64}"
+    end
+    on_intel do
+      url "$(asset_url darwin-amd64)"
+      sha256 "${sha_darwin_amd64}"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "$(asset_url linux-arm64)"
+      sha256 "${sha_linux_arm64}"
+    end
+    on_intel do
+      url "$(asset_url linux-amd64)"
+      sha256 "${sha_linux_amd64}"
+    end
+  end
+
+  def install
+    if OS.mac?
+      prefix.install "Kander.app"
+      bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"
+    else
+      bin.install "kander"
+    end
+  end
+
+  test do
+    assert_equal "kander ${bare_version}", shell_output("#{bin}/kander version").strip
+  end
+end
+EOF
+	} >"$out_file"
+}
+
 if [ "$skip_tag" -eq 0 ] && [ "$resume" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
 	step "preflight"
 
@@ -246,13 +429,10 @@ if [ "$skip_tag" -eq 0 ] && [ "$resume" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
 
 	[ -f CHANGELOG.md ] || die "CHANGELOG.md not found; add a '## $version — YYYY-MM-DD' section first"
 	changelog_head="$(grep -m1 '^## ' CHANGELOG.md || true)"
-	printf '%s\n' "$changelog_head" | grep -Fq "## $version — " &&
-		printf '%s\n' "$changelog_head" | grep -Eq ' — [0-9]{4}-[0-9]{2}-[0-9]{2}$' ||
-		if [ "$prerelease" -eq 1 ]; then
-			die "the top section of CHANGELOG.md is '${changelog_head:-<none>}'; add '## $version — YYYY-MM-DD' covering every user-visible change since the previous tag, commit it on $RELEASE_BRANCH, and push $RELEASE_BRANCH"
-		else
-			die "the top section of CHANGELOG.md is '${changelog_head:-<none>}'; add '## $version — YYYY-MM-DD' covering every user-visible change since the previous tag, commit it on develop, and fast-forward $RELEASE_BRANCH"
-		fi
+	if ! (printf '%s\n' "$changelog_head" | grep -Fq "## $version — " &&
+		printf '%s\n' "$changelog_head" | grep -Eq ' — [0-9]{4}-[0-9]{2}-[0-9]{2}$'); then
+		die "the top section of CHANGELOG.md is '${changelog_head:-<none>}'; add '## $version — YYYY-MM-DD' covering every user-visible change since the previous tag, commit it on $RELEASE_BRANCH, and push $RELEASE_BRANCH"
+	fi
 
 	if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
 		die "tag $version already exists locally"
@@ -295,7 +475,7 @@ if [ "$resume" -eq 1 ]; then
 	if [ "$state" = published ]; then
 		check_published
 		printf 'release %s is already published and its packages match checksums.txt; nothing was changed\n' "$version" >&2
-		printf 'to update the Homebrew formula: scripts/release.sh --skip-tag %s\n' "$version" >&2
+		printf 'to update the Homebrew formulas: scripts/release.sh --skip-tag %s\n' "$version" >&2
 		exit 0
 	fi
 	release_outcome=unpublished
@@ -307,22 +487,20 @@ fi
 if [ -n "$checksums_file" ]; then
 	printf '\nusing local checksums: %s\n' "$checksums_file" >&2
 else
-
-step "waiting for the published release (timeout ${WAIT_TIMEOUT}s)"
-deadline=$(($(date +%s) + WAIT_TIMEOUT))
-while :; do
-	if gh release view "$version" --repo "$REPO_SLUG" --json isDraft,assets \
-		--jq 'select(.isDraft == false) | [.assets[].name] | index("checksums.txt")' 2>/dev/null | grep -q '^[0-9]'; then
-		printf 'release %s is published with checksums.txt\n' "$version" >&2
-		break
-	fi
-	if [ "$(date +%s)" -ge "$deadline" ]; then
-		die "timed out waiting for $version; check: gh run list --repo $REPO_SLUG"
-	fi
-	printf '  not published yet, retrying in %ss...\n' "$WAIT_INTERVAL" >&2
-	sleep "$WAIT_INTERVAL"
-done
-
+	step "waiting for the published release (timeout ${WAIT_TIMEOUT}s)"
+	deadline=$(($(date +%s) + WAIT_TIMEOUT))
+	while :; do
+		if gh release view "$version" --repo "$REPO_SLUG" --json isDraft,assets \
+			--jq 'select(.isDraft == false) | [.assets[].name] | index("checksums.txt")' 2>/dev/null | grep -q '^[0-9]'; then
+			printf 'release %s is published with checksums.txt\n' "$version" >&2
+			break
+		fi
+		if [ "$(date +%s)" -ge "$deadline" ]; then
+			die "timed out waiting for $version; check: gh run list --repo $REPO_SLUG"
+		fi
+		printf '  not published yet, retrying in %ss...\n' "$WAIT_INTERVAL" >&2
+		sleep "$WAIT_INTERVAL"
+	done
 fi
 
 if [ "$skip_tap" -eq 1 ]; then
@@ -332,11 +510,13 @@ if [ "$skip_tap" -eq 1 ]; then
 fi
 
 if [ -n "$checksums_file" ]; then
-	cp "$checksums_file" "$workdir/checksums.txt"
+	cp "$checksums_file" "$workdir/checksums.txt" || die "could not copy checksums file: $checksums_file"
 else
 	step "reading checksums.txt from $version"
-	gh release download "$version" --repo "$REPO_SLUG" --pattern checksums.txt --dir "$workdir"
+	gh release download "$version" --repo "$REPO_SLUG" --pattern checksums.txt --dir "$workdir" ||
+		die "could not download checksums.txt from release $version"
 fi
+[ -f "$workdir/checksums.txt" ] || die "checksums.txt is missing for release $version"
 
 sha_darwin_arm64=
 sha_darwin_amd64=
@@ -344,91 +524,195 @@ sha_linux_arm64=
 sha_linux_amd64=
 for target in "${TAP_TARGETS[@]}"; do
 	sha="$(sha_for "$workdir/checksums.txt" "kander-${target}.tar.gz")"
-	eval "sha_$(printf '%s' "$target" | tr - _)=\$sha"
+	case "$target" in
+	darwin-arm64) sha_darwin_arm64="$sha" ;;
+	darwin-amd64) sha_darwin_amd64="$sha" ;;
+	linux-arm64) sha_linux_arm64="$sha" ;;
+	linux-amd64) sha_linux_amd64="$sha" ;;
+	esac
 	printf '  kander-%s.tar.gz  %s\n' "$target" "$sha" >&2
 done
 
+mkdir -p "$workdir/rendered"
+
+tap_root=
 if [ "$dry_run" -eq 1 ]; then
-	mkdir -p "$workdir/tap/Formula"
+	tap_root="$tap_dir"
 else
 	step "updating $TAP_SLUG"
-	git clone --quiet --depth 1 "https://github.com/${TAP_SLUG}.git" "$workdir/tap"
-	mkdir -p "$workdir/tap/Formula"
+	git clone --quiet --depth 1 "https://github.com/${TAP_SLUG}.git" "$workdir/tap" ||
+		die "could not clone $TAP_SLUG"
+	tap_root="$workdir/tap"
 fi
 
-asset_url() {
-	printf 'https://github.com/%s/releases/download/%s/kander-%s.tar.gz' "$REPO_SLUG" "$version" "$1"
-}
+channel_names=(kander kander-beta)
+channel_classes=(Kander KanderBeta)
+channel_conflicts=(0 1)
 
-{
-	cat <<EOF
-class ${formula_class} < Formula
-  desc "Kanban orchestration for multiple AI agents"
-  homepage "https://github.com/${REPO_SLUG}"
-  version "${bare_version}"
-  license "MIT"
-EOF
-	if [ "$prerelease" -eq 1 ]; then
-		printf '  conflicts_with "kander", because: "both install a kander executable"\n'
+plan_names=()
+plan_files=()
+plan_actions=()
+plan_summaries=()
+plan_rendered=()
+
+for idx in "${!channel_names[@]}"; do
+	ch_name="${channel_names[$idx]}"
+	ch_class="${channel_classes[$idx]}"
+	ch_conflicts="${channel_conflicts[$idx]}"
+	ch_file="Formula/${ch_name}.rb"
+	rendered_file="$workdir/rendered/${ch_name}.rb"
+
+	if [ "$prerelease" -eq 1 ] && [ "$ch_name" = kander ]; then
+		plan_names+=("$ch_name")
+		plan_files+=("$ch_file")
+		plan_actions+=(skip)
+		plan_summaries+=("skipped: prerelease only updates Formula/kander-beta.rb")
+		plan_rendered+=("")
+		continue
 	fi
-	cat <<EOF
 
-  on_macos do
-    on_arm do
-      url "$(asset_url darwin-arm64)"
-      sha256 "${sha_darwin_arm64}"
-    end
-    on_intel do
-      url "$(asset_url darwin-amd64)"
-      sha256 "${sha_darwin_amd64}"
-    end
-  end
+	render_formula "$ch_class" "$ch_conflicts" "$rendered_file"
 
-  on_linux do
-    on_arm do
-      url "$(asset_url linux-arm64)"
-      sha256 "${sha_linux_arm64}"
-    end
-    on_intel do
-      url "$(asset_url linux-amd64)"
-      sha256 "${sha_linux_amd64}"
-    end
-  end
+	if [ -z "$tap_root" ]; then
+		plan_names+=("$ch_name")
+		plan_files+=("$ch_file")
+		plan_actions+=(render)
+		plan_summaries+=("render ${bare_version}")
+		plan_rendered+=("$rendered_file")
+		continue
+	fi
 
-  def install
-    if OS.mac?
-      prefix.install "Kander.app"
-      bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"
-    else
-      bin.install "kander"
-    end
-  end
+	existing_path="$tap_root/$ch_file"
+	if [ ! -e "$existing_path" ] && [ ! -L "$existing_path" ]; then
+		plan_names+=("$ch_name")
+		plan_files+=("$ch_file")
+		plan_actions+=(create)
+		plan_summaries+=("create ${bare_version}")
+		plan_rendered+=("$rendered_file")
+		continue
+	fi
 
-  test do
-    assert_equal "kander ${bare_version}", shell_output("#{bin}/kander version").strip
-  end
-end
-EOF
-} >"$workdir/tap/${formula_file}"
+	if [ -L "$existing_path" ]; then
+		die "cannot identify version in ${ch_file}: symlink is not supported"
+	fi
+	if [ ! -f "$existing_path" ] || [ ! -r "$existing_path" ]; then
+		die "cannot identify version in ${ch_file}: not a readable regular file"
+	fi
+
+	parsed="$(read_formula_version "$existing_path")" || die "could not read ${ch_file}"
+	case "$parsed" in
+	OK:*) current_version="${parsed#OK:}" ;;
+	ERR:*) die "cannot identify version in ${ch_file}: ${parsed#ERR:}" ;;
+	*) die "cannot identify version in ${ch_file}: unexpected parser output" ;;
+	esac
+
+	cmp_status=0
+	cmp_result="$(semver_compare "$bare_version" "$current_version")" || cmp_status=$?
+	if [ "$cmp_status" -eq 2 ]; then
+		die "invalid candidate semver version: $bare_version"
+	elif [ "$cmp_status" -eq 3 ]; then
+		die "cannot identify version in ${ch_file}: invalid semver version '$current_version'"
+	elif [ "$cmp_status" -ne 0 ]; then
+		die "could not compare versions for ${ch_file}"
+	fi
+
+	case "$cmp_result" in
+	-1)
+		plan_names+=("$ch_name")
+		plan_files+=("$ch_file")
+		plan_actions+=(skip)
+		plan_summaries+=("skipped: existing version ${current_version} is ahead of ${bare_version}")
+		plan_rendered+=("")
+		;;
+	0)
+		if cmp -s "$rendered_file" "$existing_path"; then
+			plan_names+=("$ch_name")
+			plan_files+=("$ch_file")
+			plan_actions+=(skip)
+			plan_summaries+=("skipped: already matches ${bare_version}")
+			plan_rendered+=("")
+		else
+			plan_names+=("$ch_name")
+			plan_files+=("$ch_file")
+			plan_actions+=(update)
+			plan_summaries+=("refresh ${bare_version}")
+			plan_rendered+=("$rendered_file")
+		fi
+		;;
+	1)
+		plan_names+=("$ch_name")
+		plan_files+=("$ch_file")
+		plan_actions+=(update)
+		plan_summaries+=("update ${current_version} -> ${bare_version}")
+		plan_rendered+=("$rendered_file")
+		;;
+	*) die "unexpected version comparison result for ${ch_file}: $cmp_result" ;;
+	esac
+done
 
 if [ "$dry_run" -eq 1 ]; then
-	step "formula ${formula_file} that would be written to $TAP_SLUG"
-	cat "$workdir/tap/${formula_file}"
+	step "dry run tap plan for $TAP_SLUG ($version)"
+	printed=0
+	for idx in "${!plan_files[@]}"; do
+		printf '  %s: %s\n' "${plan_files[$idx]}" "${plan_summaries[$idx]}" >&2
+		if [ "${plan_actions[$idx]}" != skip ]; then
+			if [ "$printed" -gt 0 ]; then
+				printf '\n'
+			fi
+			printf -- '----- %s -----\n' "${plan_files[$idx]}"
+			cat "${plan_rendered[$idx]}"
+			printed=$((printed + 1))
+		fi
+	done
 	exit 0
 fi
 
-git -C "$workdir/tap" add -- "${formula_file}"
-if git -C "$workdir/tap" diff --cached --quiet -- "${formula_file}"; then
-	printf 'formula already matches %s; nothing to push\n' "$version" >&2
+staged_files=()
+staged_names=()
+for idx in "${!plan_files[@]}"; do
+	printf '  %s: %s\n' "${plan_files[$idx]}" "${plan_summaries[$idx]}" >&2
+	if [ "${plan_actions[$idx]}" != skip ]; then
+		mkdir -p "$workdir/tap/Formula"
+		cp "${plan_rendered[$idx]}" "$workdir/tap/${plan_files[$idx]}" ||
+			die "could not write ${plan_files[$idx]}"
+		staged_files+=("${plan_files[$idx]}")
+		staged_names+=("${plan_names[$idx]}")
+	fi
+done
+
+if [ "${#staged_files[@]}" -eq 0 ]; then
+	printf 'no Homebrew formula changes needed for %s; nothing to push\n' "$version" >&2
 else
-	git -C "$workdir/tap" commit --quiet -m "${formula_name} ${bare_version}"
-	git -C "$workdir/tap" push --quiet origin HEAD:main
-	printf 'pushed formula for %s to %s\n' "$bare_version" "$TAP_SLUG" >&2
+	git -C "$workdir/tap" add -- "${staged_files[@]}" || die "could not stage Homebrew formulas"
+	if git -C "$workdir/tap" diff --cached --quiet -- "${staged_files[@]}"; then
+		printf 'no Homebrew formula changes needed for %s; nothing to push\n' "$version" >&2
+		staged_names=()
+	else
+		commit_label=""
+		for name in "${staged_names[@]}"; do
+			if [ -n "$commit_label" ]; then
+				commit_label="${commit_label}, ${name}"
+			else
+				commit_label="$name"
+			fi
+		done
+		commit_msg="${commit_label} ${bare_version}"
+		git -C "$workdir/tap" commit --quiet -m "$commit_msg" ||
+			die "could not commit Homebrew formula update ($commit_msg)"
+		if ! git -C "$workdir/tap" push --quiet origin HEAD:main; then
+			die "could not push ${commit_msg} to $TAP_SLUG; the remote tap may have advanced concurrently (nothing was overwritten). Rerun: scripts/release.sh --skip-tag $version"
+		fi
+		printf 'pushed %s to %s\n' "$commit_msg" "$TAP_SLUG" >&2
+	fi
 fi
 
 step "done"
-cat >&2 <<EOF
-release:  https://github.com/${REPO_SLUG}/releases/tag/${version}
-formula:  https://github.com/${TAP_SLUG}/blob/main/${formula_file}
-verify:   brew update && brew install ${TAP_SLUG%/*}/tap/${formula_name}
-EOF
+printf 'release:  https://github.com/%s/releases/tag/%s\n' "$REPO_SLUG" "$version" >&2
+for idx in "${!plan_files[@]}"; do
+	printf 'formula:  %s (%s)\n' "${plan_files[$idx]}" "${plan_summaries[$idx]}" >&2
+done
+if [ "${#staged_names[@]}" -gt 0 ]; then
+	for name in "${staged_names[@]}"; do
+		printf 'verify:   brew update && brew install %s/tap/%s\n' "${TAP_SLUG%/*}" "$name" >&2
+	done
+fi

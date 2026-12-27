@@ -3,11 +3,14 @@ package scripts
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func runReleaseOutput(t *testing.T, dir string, args ...string) (int, string, string) {
@@ -49,34 +52,74 @@ func newWorkTree(t *testing.T) string {
 	return dir
 }
 
+func expectedFormula(className, version string, withConflicts bool) string {
+	bare := strings.TrimPrefix(version, "v")
+	conflictLine := ""
+	if withConflicts {
+		conflictLine = "  conflicts_with \"kander\", because: \"both install a kander executable\"\n"
+	}
+	return fmt.Sprintf(`class %s < Formula
+  desc "Kanban orchestration for multiple AI agents"
+  homepage "https://github.com/dualface/kander"
+  version "%s"
+  license "MIT"
+%s
+  on_macos do
+    on_arm do
+      url "https://github.com/dualface/kander/releases/download/%s/kander-darwin-arm64.tar.gz"
+      sha256 "1111111111111111111111111111111111111111111111111111111111111111"
+    end
+    on_intel do
+      url "https://github.com/dualface/kander/releases/download/%s/kander-darwin-amd64.tar.gz"
+      sha256 "2222222222222222222222222222222222222222222222222222222222222222"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/dualface/kander/releases/download/%s/kander-linux-arm64.tar.gz"
+      sha256 "3333333333333333333333333333333333333333333333333333333333333333"
+    end
+    on_intel do
+      url "https://github.com/dualface/kander/releases/download/%s/kander-linux-amd64.tar.gz"
+      sha256 "4444444444444444444444444444444444444444444444444444444444444444"
+    end
+  end
+
+  def install
+    if OS.mac?
+      prefix.install "Kander.app"
+      bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"
+    else
+      bin.install "kander"
+    end
+  end
+
+  test do
+    assert_equal "kander %s", shell_output("#{bin}/kander version").strip
+  end
+end
+`, className, bare, conflictLine, version, version, version, version, bare)
+}
+
 func TestReleaseSkipTapExitStatus(t *testing.T) {
 	requireReleaseTools(t)
 
 	t.Run("success exits 0", func(t *testing.T) {
 		dir := newWorkTree(t)
 		checksums := filepath.Join(t.TempDir(), "checksums.txt")
-		if err := os.WriteFile(checksums, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(checksums, nil, 0o600))
 		code, stderr := runRelease(t, dir, "--skip-tap", "--checksums", checksums, "v2.0.0")
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
-		}
-		if !strings.Contains(stderr, "skipping the Homebrew tap update") {
-			t.Fatalf("stderr lacks the skip-tap notice:\n%s", stderr)
-		}
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Contains(t, stderr, "skipping the Homebrew tap update")
 	})
 
 	t.Run("missing checksums file fails", func(t *testing.T) {
 		dir := newWorkTree(t)
 		missing := filepath.Join(t.TempDir(), "missing.txt")
 		code, stderr := runRelease(t, dir, "--skip-tap", "--checksums", missing, "v2.0.0")
-		if code == 0 {
-			t.Fatalf("exit code = 0, want nonzero; stderr:\n%s", stderr)
-		}
-		if !strings.Contains(stderr, "no such checksums file") {
-			t.Fatalf("stderr lacks the missing-file error:\n%s", stderr)
-		}
+		testassert.NotEq(t, code, 0)
+		testassert.Contains(t, stderr, "no such checksums file")
 	})
 }
 
@@ -89,124 +132,70 @@ func TestReleaseDryRunFormula(t *testing.T) {
 	requireReleaseTools(t)
 
 	checksums := filepath.Join(t.TempDir(), "checksums.txt")
-	if err := os.WriteFile(checksums, []byte(sampleChecksums), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(checksums, []byte(sampleChecksums), 0o600))
 
-	t.Run("stable release renders Formula/kander.rb byte-for-byte", func(t *testing.T) {
+	t.Run("stable release renders both formulas byte-for-byte", func(t *testing.T) {
 		dir := newWorkTree(t)
 		code, stdout, stderr := runReleaseOutput(t, dir, "--checksums", checksums, "v2.0.0")
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
-		}
-		if !strings.Contains(stderr, "Formula/kander.rb") {
-			t.Errorf("stderr does not name Formula/kander.rb:\n%s", stderr)
-		}
-		want := `class Kander < Formula
-  desc "Kanban orchestration for multiple AI agents"
-  homepage "https://github.com/dualface/kander"
-  version "2.0.0"
-  license "MIT"
-
-  on_macos do
-    on_arm do
-      url "https://github.com/dualface/kander/releases/download/v2.0.0/kander-darwin-arm64.tar.gz"
-      sha256 "1111111111111111111111111111111111111111111111111111111111111111"
-    end
-    on_intel do
-      url "https://github.com/dualface/kander/releases/download/v2.0.0/kander-darwin-amd64.tar.gz"
-      sha256 "2222222222222222222222222222222222222222222222222222222222222222"
-    end
-  end
-
-  on_linux do
-    on_arm do
-      url "https://github.com/dualface/kander/releases/download/v2.0.0/kander-linux-arm64.tar.gz"
-      sha256 "3333333333333333333333333333333333333333333333333333333333333333"
-    end
-    on_intel do
-      url "https://github.com/dualface/kander/releases/download/v2.0.0/kander-linux-amd64.tar.gz"
-      sha256 "4444444444444444444444444444444444444444444444444444444444444444"
-    end
-  end
-
-  def install
-    if OS.mac?
-      prefix.install "Kander.app"
-      bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"
-    else
-      bin.install "kander"
-    end
-  end
-
-  test do
-    assert_equal "kander 2.0.0", shell_output("#{bin}/kander version").strip
-  end
-end
-`
-		if stdout != want {
-			t.Fatalf("stable formula mismatch:\ngot:\n%s\nwant:\n%s", stdout, want)
-		}
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Contains(t, stderr, "Formula/kander.rb: render 2.0.0")
+		testassert.Contains(t, stderr, "Formula/kander-beta.rb: render 2.0.0")
+		want := "----- Formula/kander.rb -----\n" +
+			expectedFormula("Kander", "v2.0.0", false) +
+			"\n----- Formula/kander-beta.rb -----\n" +
+			expectedFormula("KanderBeta", "v2.0.0", true)
+		testassert.Eq(t, stdout, want)
 	})
 
-	t.Run("prerelease renders Formula/kander-beta.rb with conflicts_with", func(t *testing.T) {
+	t.Run("prerelease skips stable and renders Formula/kander-beta.rb", func(t *testing.T) {
 		dir := newWorkTree(t)
 		code, stdout, stderr := runReleaseOutput(t, dir, "--checksums", checksums, "v2.0.0-beta.4")
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
-		}
-		if !strings.Contains(stderr, "Formula/kander-beta.rb") {
-			t.Errorf("stderr does not name Formula/kander-beta.rb:\n%s", stderr)
-		}
-		if strings.Contains(stderr, "prereleases never reach the tap") {
-			t.Errorf("stderr still prints retired prerelease skip notice:\n%s", stderr)
-		}
-		want := `class KanderBeta < Formula
-  desc "Kanban orchestration for multiple AI agents"
-  homepage "https://github.com/dualface/kander"
-  version "2.0.0-beta.4"
-  license "MIT"
-  conflicts_with "kander", because: "both install a kander executable"
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Contains(t, stderr, "Formula/kander.rb: skipped: prerelease only updates Formula/kander-beta.rb")
+		testassert.Contains(t, stderr, "Formula/kander-beta.rb: render 2.0.0-beta.4")
+		testassert.NotContains(t, stderr, retiredPrereleaseNote)
+		want := "----- Formula/kander-beta.rb -----\n" + expectedFormula("KanderBeta", "v2.0.0-beta.4", true)
+		testassert.Eq(t, stdout, want)
+	})
 
-  on_macos do
-    on_arm do
-      url "https://github.com/dualface/kander/releases/download/v2.0.0-beta.4/kander-darwin-arm64.tar.gz"
-      sha256 "1111111111111111111111111111111111111111111111111111111111111111"
-    end
-    on_intel do
-      url "https://github.com/dualface/kander/releases/download/v2.0.0-beta.4/kander-darwin-amd64.tar.gz"
-      sha256 "2222222222222222222222222222222222222222222222222222222222222222"
-    end
-  end
+	t.Run("offline tap-dir skips leading beta and leaves directory untouched", func(t *testing.T) {
+		dir := newWorkTree(t)
+		tapDir := filepath.Join(t.TempDir(), "tap")
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(tapDir, "Formula"), 0o755))
+		stableBefore := "class Kander < Formula\n  version \"2.0.3\"\nend\n"
+		betaBefore := "class KanderBeta < Formula\n  version \"2.1.0-beta.1\"\nend\n"
+		writeTestFile(t, filepath.Join(tapDir, "Formula", "kander.rb"), stableBefore)
+		writeTestFile(t, filepath.Join(tapDir, "Formula", "kander-beta.rb"), betaBefore)
 
-  on_linux do
-    on_arm do
-      url "https://github.com/dualface/kander/releases/download/v2.0.0-beta.4/kander-linux-arm64.tar.gz"
-      sha256 "3333333333333333333333333333333333333333333333333333333333333333"
-    end
-    on_intel do
-      url "https://github.com/dualface/kander/releases/download/v2.0.0-beta.4/kander-linux-amd64.tar.gz"
-      sha256 "4444444444444444444444444444444444444444444444444444444444444444"
-    end
-  end
+		code, stdout, stderr := runReleaseOutput(t, dir, "--checksums", checksums, "--tap-dir", tapDir, "v2.0.4")
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Contains(t, stderr, "Formula/kander.rb: update 2.0.3 -> 2.0.4")
+		testassert.Contains(t, stderr, "Formula/kander-beta.rb: skipped: existing version 2.1.0-beta.1 is ahead of 2.0.4")
+		want := "----- Formula/kander.rb -----\n" + expectedFormula("Kander", "v2.0.4", false)
+		testassert.Eq(t, stdout, want)
+		testassert.Eq(t, readTestFile(t, filepath.Join(tapDir, "Formula", "kander.rb")), stableBefore)
+		testassert.Eq(t, readTestFile(t, filepath.Join(tapDir, "Formula", "kander-beta.rb")), betaBefore)
+	})
 
-  def install
-    if OS.mac?
-      prefix.install "Kander.app"
-      bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"
-    else
-      bin.install "kander"
-    end
-  end
+	t.Run("offline tap-dir skips both when older tag is replayed", func(t *testing.T) {
+		dir := newWorkTree(t)
+		tapDir := filepath.Join(t.TempDir(), "tap")
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(tapDir, "Formula"), 0o755))
+		writeTestFile(t, filepath.Join(tapDir, "Formula", "kander.rb"), "class Kander < Formula\n  version \"2.1.0\"\nend\n")
+		writeTestFile(t, filepath.Join(tapDir, "Formula", "kander-beta.rb"), "class KanderBeta < Formula\n  version \"2.1.0\"\nend\n")
 
-  test do
-    assert_equal "kander 2.0.0-beta.4", shell_output("#{bin}/kander version").strip
-  end
-end
-`
-		if stdout != want {
-			t.Fatalf("prerelease formula mismatch:\ngot:\n%s\nwant:\n%s", stdout, want)
-		}
+		code, stdout, stderr := runReleaseOutput(t, dir, "--checksums", checksums, "--tap-dir", tapDir, "v2.0.3")
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Contains(t, stderr, "Formula/kander.rb: skipped: existing version 2.1.0 is ahead of 2.0.3")
+		testassert.Contains(t, stderr, "Formula/kander-beta.rb: skipped: existing version 2.1.0 is ahead of 2.0.3")
+		testassert.Eq(t, stdout, "")
+	})
+
+	t.Run("tap-dir requires dry-run", func(t *testing.T) {
+		dir := newWorkTree(t)
+		code, stderr := runRelease(t, dir, "--tap-dir", t.TempDir(), "v2.0.0")
+		testassert.NotEq(t, code, 0)
+		testassert.Contains(t, stderr, "--tap-dir needs --dry-run")
 	})
 }
 
@@ -224,23 +213,15 @@ func TestReleaseGate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newGateRig(t)
 			code, stderr := rig.release(t, []string{"FAKE_GATE_RUNS=" + tc.runs}, gateVersion)
-			if code != 0 {
-				t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
-			}
+			testassert.Eq(t, code, 0, "%s", stderr)
 			calls := rig.gateCalls(t)
 			want := "--repo dualface/kander --workflow release-gate.yml --commit " + rig.head(t)
 			if len(calls) != 1 || !strings.Contains(calls[0], want) {
 				t.Errorf("gh run list calls = %q, want one with %q", calls, want)
 			}
-			if !strings.Contains(stderr, "release gate passed: https://github.com/dualface/kander/actions/runs/"+tc.run+"\n") {
-				t.Errorf("stderr does not name run %s:\n%s", tc.run, stderr)
-			}
-			if got := rig.localTags(t); got != gateVersion {
-				t.Errorf("local tags = %q, want %q", got, gateVersion)
-			}
-			if !strings.Contains(rig.originTags(t), "refs/tags/"+gateVersion) {
-				t.Errorf("origin lacks tag %s", gateVersion)
-			}
+			testassert.Contains(t, stderr, "release gate passed: https://github.com/dualface/kander/actions/runs/"+tc.run+"\n")
+			testassert.Eq(t, rig.localTags(t), gateVersion)
+			testassert.Contains(t, rig.originTags(t), "refs/tags/"+gateVersion)
 			rig.requireNoLeftovers(t)
 		})
 	}
@@ -260,20 +241,12 @@ func TestReleaseGate(t *testing.T) {
 		t.Run(tc.name+" stops before the tag", func(t *testing.T) {
 			rig := newGateRig(t)
 			code, stderr := rig.release(t, tc.env, gateVersion)
-			if code == 0 {
-				t.Fatalf("exit code = 0, want nonzero; stderr:\n%s", stderr)
-			}
+			testassert.NotEq(t, code, 0)
 			for _, want := range []string{tc.notice, "no tag was created", "gh workflow run release-gate.yml --repo dualface/kander --ref main"} {
-				if !strings.Contains(stderr, want) {
-					t.Errorf("stderr lacks %q:\n%s", want, stderr)
-				}
+				testassert.Contains(t, stderr, want)
 			}
-			if got := rig.localTags(t); got != "" {
-				t.Errorf("local tags = %q, want none", got)
-			}
-			if got := rig.originTags(t); got != "" {
-				t.Errorf("origin tags = %q, want none", got)
-			}
+			testassert.Eq(t, rig.localTags(t), "")
+			testassert.Eq(t, rig.originTags(t), "")
 			rig.requireNoLeftovers(t)
 		})
 	}
@@ -281,18 +254,10 @@ func TestReleaseGate(t *testing.T) {
 	t.Run("no-test skips the check and still tags", func(t *testing.T) {
 		rig := newGateRig(t)
 		code, stderr := rig.release(t, []string{"FAKE_GATE_RUNS="}, "--no-test", gateVersion)
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
-		}
-		if calls := rig.gateCalls(t); len(calls) != 0 {
-			t.Errorf("gh run list ran %d times with --no-test, want none: %q", len(calls), calls)
-		}
-		if !strings.Contains(stderr, "skipping the release gate check (--no-test)") {
-			t.Errorf("stderr lacks the skip notice:\n%s", stderr)
-		}
-		if got := rig.localTags(t); got != gateVersion {
-			t.Errorf("local tags = %q, want %q", got, gateVersion)
-		}
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Len(t, rig.gateCalls(t), 0)
+		testassert.Contains(t, stderr, "skipping the release gate check (--no-test)")
+		testassert.Eq(t, rig.localTags(t), gateVersion)
 		rig.requireNoLeftovers(t)
 	})
 }
@@ -308,144 +273,409 @@ func TestReleaseVersionChannels(t *testing.T) {
 				t.Errorf("%s: exit code = %d; stderr:\n%s", bad, code, stderr)
 			}
 		}
-		if got := rig.originTags(t); got != "" {
-			t.Errorf("origin tags = %q, want none", got)
-		}
+		testassert.Eq(t, rig.originTags(t), "")
 	})
 
-	t.Run("prerelease outside the v2 branch is rejected", func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		branch  string
+		version string
+	}{
+		{"stable on v2 rejected", "v2", gateVersion},
+		{"prerelease on v2 rejected", "v2", gatePrerelease},
+		{"prerelease on develop rejected", "develop", gatePrerelease},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newGateRigOn(t, tc.branch, tc.version)
+			code, stderr := rig.run(t, nil, "--no-test", tc.version)
+			testassert.NotEq(t, code, 0)
+			testassert.Contains(t, stderr, "releases are cut from main, current branch is "+tc.branch)
+			testassert.Eq(t, rig.originTags(t), "")
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		version string
+	}{
+		{"stable changelog error points at main", gateVersion},
+		{"prerelease changelog error points at main", gatePrerelease},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newGateRigOn(t, "main", "v2.0.0-beta.0")
+			code, stderr := rig.run(t, nil, "--no-test", tc.version)
+			testassert.NotEq(t, code, 0)
+			testassert.Contains(t, stderr, "commit it on main, and push main")
+			testassert.NotContains(t, stderr, "develop")
+			testassert.NotContains(t, stderr, "on v2")
+		})
+	}
+
+	t.Run("prerelease on main with --skip-tap tags and skips the tap", func(t *testing.T) {
 		rig := newGateRigOn(t, "main", gatePrerelease)
-		code, stderr := rig.run(t, nil, "--no-test", gatePrerelease)
-		if code == 0 || !strings.Contains(stderr, "releases are cut from v2, current branch is main") {
-			t.Fatalf("exit code = %d; stderr:\n%s", code, stderr)
-		}
-		if got := rig.originTags(t); got != "" {
-			t.Errorf("origin tags = %q, want none", got)
-		}
-	})
-
-	t.Run("prerelease changelog error points at the v2 branch", func(t *testing.T) {
-		rig := newGateRigOn(t, prereleaseBranch, "v2.0.0-beta.0")
-		code, stderr := rig.run(t, nil, "--no-test", gatePrerelease)
-		if code == 0 || !strings.Contains(stderr, "commit it on v2, and push v2") || strings.Contains(stderr, "develop") {
-			t.Fatalf("exit code = %d; stderr:\n%s", code, stderr)
-		}
-	})
-
-	t.Run("prerelease on v2 with --skip-tap tags and skips the tap", func(t *testing.T) {
-		rig := newGateRigOn(t, prereleaseBranch, gatePrerelease)
 		beforeTap := rig.tapHead(t)
 		code, stderr := rig.run(t, nil, "--skip-tap", gatePrerelease)
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
-		}
-		if calls := rig.gateCalls(t); len(calls) != 1 || !strings.Contains(calls[0], "--commit "+rig.head(t)) {
+		testassert.Eq(t, code, 0, "%s", stderr)
+		calls := rig.gateCalls(t)
+		if len(calls) != 1 || !strings.Contains(calls[0], "--commit "+rig.head(t)) {
 			t.Errorf("gh run list calls = %q, want one for the commit to tag", calls)
 		}
-		if !strings.Contains(stderr, tapSkippedFlagNotice) || strings.Contains(stderr, retiredPrereleaseNote) || strings.Contains(stderr, tapChecksumsStep) {
-			t.Errorf("unexpected tap handling; stderr:\n%s", stderr)
-		}
-		if got := rig.localTags(t); got != gatePrerelease {
-			t.Errorf("local tags = %q, want %q", got, gatePrerelease)
-		}
-		if !strings.Contains(rig.originTags(t), "refs/tags/"+gatePrerelease) {
-			t.Errorf("origin lacks tag %s", gatePrerelease)
-		}
-		if got := rig.tapHead(t); got != beforeTap {
-			t.Errorf("tap HEAD moved with --skip-tap: %s -> %s", beforeTap, got)
-		}
+		testassert.Contains(t, stderr, tapSkippedFlagNotice)
+		testassert.NotContains(t, stderr, retiredPrereleaseNote)
+		testassert.NotContains(t, stderr, tapChecksumsStep)
+		testassert.Eq(t, rig.localTags(t), gatePrerelease)
+		testassert.Contains(t, rig.originTags(t), "refs/tags/"+gatePrerelease)
+		testassert.Eq(t, rig.tapHead(t), beforeTap)
 		rig.requireNoLeftovers(t)
 	})
 
-	t.Run("prerelease on v2 tags and creates missing Formula/kander-beta.rb", func(t *testing.T) {
-		rig := newGateRigOn(t, prereleaseBranch, gatePrerelease)
+	t.Run("prerelease on main tags and creates missing Formula/kander-beta.rb", func(t *testing.T) {
+		rig := newGateRigOn(t, "main", gatePrerelease)
 		if _, ok := rig.tapFile(t, "Formula/kander-beta.rb"); ok {
 			t.Fatal("fixture tap must start without Formula/kander-beta.rb")
 		}
 		code, stderr := rig.run(t, nil, gatePrerelease)
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
-		}
-		if strings.Contains(stderr, retiredPrereleaseNote) {
-			t.Errorf("stderr still prints retired prerelease notice:\n%s", stderr)
-		}
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.NotContains(t, stderr, retiredPrereleaseNote)
 		for _, want := range []string{
-			"pushed formula for 2.0.0-beta.1 to dualface/homebrew-tap",
+			"pushed kander-beta 2.0.0-beta.1 to dualface/homebrew-tap",
 			"Formula/kander-beta.rb",
 			"brew install dualface/tap/kander-beta",
 		} {
-			if !strings.Contains(stderr, want) {
-				t.Errorf("stderr lacks %q:\n%s", want, stderr)
-			}
+			testassert.Contains(t, stderr, want)
 		}
-		if got := rig.tapSubject(t); got != "kander-beta 2.0.0-beta.1" {
-			t.Errorf("tap commit subject = %q, want %q", got, "kander-beta 2.0.0-beta.1")
-		}
+		testassert.Eq(t, rig.tapSubject(t), "kander-beta 2.0.0-beta.1")
 		beta, ok := rig.tapFile(t, "Formula/kander-beta.rb")
-		if !ok {
-			t.Fatal("Formula/kander-beta.rb was not committed to tap")
-		}
+		testassert.True(t, ok, "Formula/kander-beta.rb was not committed to tap")
 		for _, want := range []string{
 			"class KanderBeta < Formula",
 			`version "2.0.0-beta.1"`,
-			`conflicts_with "kander"`,
+			`conflicts_with "kander", because: "both install a kander executable"`,
+			`prefix.install "Kander.app"`,
+			`bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"`,
 		} {
-			if !strings.Contains(beta, want) {
-				t.Errorf("Formula/kander-beta.rb lacks %q:\n%s", want, beta)
-			}
+			testassert.Contains(t, beta, want)
 		}
 		stable, ok := rig.tapFile(t, "Formula/kander.rb")
-		if !ok || stable != initialStableFormula {
-			t.Errorf("Formula/kander.rb changed during prerelease sync:\n%s", stable)
-		}
-		if !strings.Contains(rig.originTags(t), "refs/tags/"+gatePrerelease) {
-			t.Errorf("origin lacks tag %s", gatePrerelease)
-		}
+		testassert.True(t, ok)
+		testassert.Eq(t, stable, initialStableFormula)
+		testassert.Contains(t, rig.originTags(t), "refs/tags/"+gatePrerelease)
 		rig.requireNoLeftovers(t)
 	})
 
-	t.Run("skip-tag prerelease creates new formula, skips unchanged, and keeps channels isolated", func(t *testing.T) {
-		rig := newGateRigOn(t, prereleaseBranch, "v2.0.0-beta.4")
-		rig.publishUnsigned(t)
-		code, stderr := rig.run(t, nil, "--skip-tag", "v2.0.0-beta.4")
-		if code != 0 {
-			t.Fatalf("first sync exit code = %d; stderr:\n%s", code, stderr)
-		}
-		if !strings.Contains(stderr, "pushed formula for 2.0.0-beta.4 to dualface/homebrew-tap") {
-			t.Fatalf("first sync did not push:\n%s", stderr)
-		}
-		if got := rig.originTags(t); got != "" {
-			t.Errorf("origin tags = %q, want none with --skip-tag", got)
-		}
-		firstHead := rig.tapHead(t)
+	t.Run("stable on main updates both kander and missing kander-beta in one commit", func(t *testing.T) {
+		rig := newGateRigOn(t, "main", gateVersion)
+		commitsBefore := rig.tapCommitCount(t)
+		code, stderr := rig.run(t, nil, gateVersion)
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Eq(t, rig.tapSubject(t), "kander, kander-beta 2.0.0")
+		testassert.NotEq(t, rig.tapCommitCount(t), commitsBefore)
+		testassert.Contains(t, stderr, "pushed kander, kander-beta 2.0.0 to dualface/homebrew-tap")
 
-		code, stderr = rig.run(t, nil, "--skip-tag", "v2.0.0-beta.4")
-		if code != 0 {
-			t.Fatalf("idempotent sync exit code = %d; stderr:\n%s", code, stderr)
-		}
-		if !strings.Contains(stderr, "formula already matches v2.0.0-beta.4; nothing to push") || strings.Contains(stderr, "pushed formula") {
-			t.Fatalf("idempotent sync stderr:\n%s", stderr)
-		}
-		if got := rig.tapHead(t); got != firstHead {
-			t.Errorf("tap HEAD changed on identical formula: %s -> %s", firstHead, got)
-		}
-
-		betaBefore, _ := rig.tapFile(t, "Formula/kander-beta.rb")
-		code, stderr = rig.run(t, nil, "--skip-tag", gateVersion)
-		if code != 0 {
-			t.Fatalf("stable sync exit code = %d; stderr:\n%s", code, stderr)
-		}
-		if got := rig.tapSubject(t); got != "kander 2.0.0" {
-			t.Errorf("stable tap commit subject = %q, want %q", got, "kander 2.0.0")
-		}
 		stable, ok := rig.tapFile(t, "Formula/kander.rb")
-		if !ok || !strings.Contains(stable, "class Kander < Formula") || !strings.Contains(stable, `version "2.0.0"`) || strings.Contains(stable, "conflicts_with") {
-			t.Errorf("unexpected Formula/kander.rb:\n%s", stable)
+		testassert.True(t, ok)
+		beta, ok := rig.tapFile(t, "Formula/kander-beta.rb")
+		testassert.True(t, ok)
+		testassert.Contains(t, stable, "class Kander < Formula")
+		testassert.NotContains(t, stable, "conflicts_with")
+		testassert.Contains(t, beta, "class KanderBeta < Formula")
+		testassert.Contains(t, beta, `conflicts_with "kander", because: "both install a kander executable"`)
+		for _, body := range []string{stable, beta} {
+			testassert.Contains(t, body, `version "2.0.0"`)
+			testassert.Contains(t, body, `prefix.install "Kander.app"`)
+			testassert.Contains(t, body, `bin.install_symlink prefix/"Kander.app/Contents/MacOS/kander"`)
+			for _, target := range []string{"darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"} {
+				name := "kander-" + target + ".tar.gz"
+				testassert.Contains(t, body, `url "https://github.com/dualface/kander/releases/download/v2.0.0/`+name+`"`)
+				testassert.Contains(t, body, `sha256 "`+fileSHA(t, filepath.Join(rig.state, "assets", name))+`"`)
+			}
 		}
-		betaAfter, ok := rig.tapFile(t, "Formula/kander-beta.rb")
-		if !ok || betaAfter != betaBefore {
-			t.Errorf("Formula/kander-beta.rb changed during stable sync:\n%s", betaAfter)
-		}
+		rig.requireNoLeftovers(t)
+	})
+}
+
+func TestReleaseDualChannelVersionMatrix(t *testing.T) {
+	requireReleaseTools(t)
+
+	rig := newGateRig(t)
+	rig.publishUnsigned(t)
+	rig.tapCommitFiles(t, map[string]string{
+		"Formula/kander.rb": "class Kander < Formula\n  version \"2.0.2\"\nend\n",
+	}, "kander 2.0.2")
+
+	sync := func(tag string) (string, string, string) {
+		t.Helper()
+		code, stderr := rig.run(t, nil, "--skip-tag", tag)
+		testassert.Eq(t, code, 0, "%s: %s", tag, stderr)
+		stable, ok := rig.tapFile(t, "Formula/kander.rb")
+		testassert.True(t, ok, "missing Formula/kander.rb after %s", tag)
+		beta, ok := rig.tapFile(t, "Formula/kander-beta.rb")
+		testassert.True(t, ok, "missing Formula/kander-beta.rb after %s", tag)
+		return stderr, stable, beta
+	}
+
+	stderr, stable, beta := sync("v2.0.3")
+	testassert.Eq(t, rig.tapSubject(t), "kander, kander-beta 2.0.3")
+	testassert.Contains(t, stderr, "Formula/kander.rb: update 2.0.2 -> 2.0.3")
+	testassert.Contains(t, stderr, "Formula/kander-beta.rb: create 2.0.3")
+	testassert.Contains(t, stable, `version "2.0.3"`)
+	testassert.Contains(t, beta, `version "2.0.3"`)
+	testassert.Contains(t, beta, `conflicts_with "kander"`)
+
+	stderr, stable, beta = sync("v2.1.0-beta.1")
+	testassert.Eq(t, rig.tapSubject(t), "kander-beta 2.1.0-beta.1")
+	testassert.Contains(t, stderr, "Formula/kander.rb: skipped: prerelease only updates Formula/kander-beta.rb")
+	testassert.Contains(t, stderr, "Formula/kander-beta.rb: update 2.0.3 -> 2.1.0-beta.1")
+	testassert.Contains(t, stable, `version "2.0.3"`)
+	testassert.Contains(t, beta, `version "2.1.0-beta.1"`)
+
+	betaBefore204 := beta
+	stderr, stable, beta = sync("v2.0.4")
+	testassert.Eq(t, rig.tapSubject(t), "kander 2.0.4")
+	testassert.Contains(t, stderr, "Formula/kander.rb: update 2.0.3 -> 2.0.4")
+	testassert.Contains(t, stderr, "Formula/kander-beta.rb: skipped: existing version 2.1.0-beta.1 is ahead of 2.0.4")
+	testassert.Contains(t, stable, `version "2.0.4"`)
+	testassert.Eq(t, beta, betaBefore204)
+
+	stableAt204 := stable
+	for _, nextBeta := range []struct{ tag, prev string }{
+		{"v2.1.0-beta.2", "2.1.0-beta.1"},
+		{"v2.1.0-beta.10", "2.1.0-beta.2"},
+		{"v2.1.0-rc.1", "2.1.0-beta.10"},
+	} {
+		stderr, stable, beta = sync(nextBeta.tag)
+		bare := strings.TrimPrefix(nextBeta.tag, "v")
+		testassert.Eq(t, rig.tapSubject(t), "kander-beta "+bare)
+		testassert.Contains(t, stderr, "Formula/kander-beta.rb: update "+nextBeta.prev+" -> "+bare)
+		testassert.Eq(t, stable, stableAt204)
+		testassert.Contains(t, beta, `version "`+bare+`"`)
+	}
+
+	stderr, stable, beta = sync("v2.1.0")
+	testassert.Eq(t, rig.tapSubject(t), "kander, kander-beta 2.1.0")
+	testassert.Contains(t, stderr, "Formula/kander.rb: update 2.0.4 -> 2.1.0")
+	testassert.Contains(t, stderr, "Formula/kander-beta.rb: update 2.1.0-rc.1 -> 2.1.0")
+	testassert.Contains(t, stable, `version "2.1.0"`)
+	testassert.Contains(t, beta, `version "2.1.0"`)
+
+	headAt210 := rig.tapHead(t)
+	for _, replay := range []struct {
+		tag     string
+		wantLog string
+	}{
+		{"v2.1.0", "Formula/kander.rb: skipped: already matches 2.1.0"},
+		{"v2.0.3", "Formula/kander.rb: skipped: existing version 2.1.0 is ahead of 2.0.3"},
+		{"v2.1.0-rc.1", "Formula/kander-beta.rb: skipped: existing version 2.1.0 is ahead of 2.1.0-rc.1"},
+		{"v2.1.0-beta.10", "Formula/kander-beta.rb: skipped: existing version 2.1.0 is ahead of 2.1.0-beta.10"},
+	} {
+		stderr, _, _ = sync(replay.tag)
+		testassert.Contains(t, stderr, replay.wantLog)
+		testassert.Contains(t, stderr, "no Homebrew formula changes needed")
+		testassert.Eq(t, rig.tapHead(t), headAt210, "tap HEAD moved on replay of %s", replay.tag)
+	}
+
+	stderr, stable, beta = sync("v2.2.0-alpha.1")
+	testassert.Eq(t, rig.tapSubject(t), "kander-beta 2.2.0-alpha.1")
+	testassert.Contains(t, stderr, "Formula/kander-beta.rb: update 2.1.0 -> 2.2.0-alpha.1")
+	testassert.Contains(t, stable, `version "2.1.0"`)
+	testassert.Contains(t, beta, `version "2.2.0-alpha.1"`)
+	rig.requireNoLeftovers(t)
+}
+
+func TestReleaseTapConcurrency(t *testing.T) {
+	requireReleaseTools(t)
+
+	realGit, err := exec.LookPath("git")
+	testassert.NoErr(t, err)
+
+	makeRaceGitBin := func(t *testing.T, rig *gateRig, raceMarker, raceScript string) string {
+		t.Helper()
+		binDir := t.TempDir()
+		wrapper := fmt.Sprintf(`#!/usr/bin/env bash
+set -euo pipefail
+real_git=%q
+if [ -f %q ]; then
+	for arg in "$@"; do
+		if [ "$arg" = push ]; then
+			rm -f %q
+			%s
+			break
+		fi
+	done
+fi
+exec "$real_git" "$@"
+`, realGit, raceMarker, raceMarker, raceScript)
+		wrapperPath := filepath.Join(binDir, "git")
+		testassert.NoErr(t, os.WriteFile(wrapperPath, []byte(wrapper), 0o755))
+		return binDir
+	}
+
+	t.Run("remote tap advances ahead before push; conflict fails without downgrade and rerun skips safely", func(t *testing.T) {
+		rig := newGateRig(t)
+		rig.publishUnsigned(t)
+		rig.tapCommitFiles(t, map[string]string{
+			"Formula/kander.rb":      "class Kander < Formula\n  version \"2.0.3\"\nend\n",
+			"Formula/kander-beta.rb": "class KanderBeta < Formula\n  version \"2.0.3\"\nend\n",
+		}, "kander, kander-beta 2.0.3")
+
+		raceDir := filepath.Join(t.TempDir(), "race-clone")
+		rig.git(t, rig.work, "clone", "-q", rig.tap, raceDir)
+		marker := filepath.Join(t.TempDir(), "arm-race")
+		writeTestFile(t, marker, "1\n")
+		raceScript := fmt.Sprintf(`
+cat >%q/Formula/kander.rb <<'EOF'
+class Kander < Formula
+  version "2.1.0"
+end
+EOF
+cat >%q/Formula/kander-beta.rb <<'EOF'
+class KanderBeta < Formula
+  version "2.1.0"
+end
+EOF
+"$real_git" -C %q add Formula/kander.rb Formula/kander-beta.rb
+"$real_git" -C %q commit -q -m "kander, kander-beta 2.1.0"
+"$real_git" -C %q push -q origin HEAD:main
+`, raceDir, raceDir, raceDir, raceDir, raceDir)
+		raceBin := makeRaceGitBin(t, rig, marker, raceScript)
+		raceEnv := []string{"PATH=" + raceBin + string(os.PathListSeparator) + strings.TrimPrefix(rig.callerEnv[0], "PATH=")}
+
+		code, stderr := rig.run(t, raceEnv, "--skip-tag", "v2.0.4")
+		testassert.NotEq(t, code, 0)
+		testassert.Contains(t, stderr, "remote tap may have advanced concurrently")
+		testassert.Contains(t, stderr, "scripts/release.sh --skip-tag v2.0.4")
+
+		headAfterRace := rig.tapHead(t)
+		testassert.Eq(t, rig.tapSubject(t), "kander, kander-beta 2.1.0")
+		stable, _ := rig.tapFile(t, "Formula/kander.rb")
+		beta, _ := rig.tapFile(t, "Formula/kander-beta.rb")
+		testassert.Contains(t, stable, `version "2.1.0"`)
+		testassert.Contains(t, beta, `version "2.1.0"`)
+
+		code, stderr = rig.run(t, nil, "--skip-tag", "v2.0.4")
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Contains(t, stderr, "no Homebrew formula changes needed")
+		testassert.Eq(t, rig.tapHead(t), headAfterRace)
+		rig.requireNoLeftovers(t)
+	})
+
+	t.Run("remote tap advances beta channel before push; rerun advances only stable", func(t *testing.T) {
+		rig := newGateRig(t)
+		rig.publishUnsigned(t)
+		rig.tapCommitFiles(t, map[string]string{
+			"Formula/kander.rb":      "class Kander < Formula\n  version \"2.0.3\"\nend\n",
+			"Formula/kander-beta.rb": "class KanderBeta < Formula\n  version \"2.0.3\"\nend\n",
+		}, "kander, kander-beta 2.0.3")
+
+		raceDir := filepath.Join(t.TempDir(), "race-clone")
+		rig.git(t, rig.work, "clone", "-q", rig.tap, raceDir)
+		marker := filepath.Join(t.TempDir(), "arm-race")
+		writeTestFile(t, marker, "1\n")
+		raceScript := fmt.Sprintf(`
+cat >%q/Formula/kander-beta.rb <<'EOF'
+class KanderBeta < Formula
+  version "2.1.0-beta.1"
+end
+EOF
+"$real_git" -C %q add Formula/kander-beta.rb
+"$real_git" -C %q commit -q -m "kander-beta 2.1.0-beta.1"
+"$real_git" -C %q push -q origin HEAD:main
+`, raceDir, raceDir, raceDir, raceDir)
+		raceBin := makeRaceGitBin(t, rig, marker, raceScript)
+		raceEnv := []string{"PATH=" + raceBin + string(os.PathListSeparator) + strings.TrimPrefix(rig.callerEnv[0], "PATH=")}
+
+		code, stderr := rig.run(t, raceEnv, "--skip-tag", "v2.0.4")
+		testassert.NotEq(t, code, 0)
+		testassert.Contains(t, stderr, "remote tap may have advanced concurrently")
+		testassert.Eq(t, rig.tapSubject(t), "kander-beta 2.1.0-beta.1")
+
+		code, stderr = rig.run(t, nil, "--skip-tag", "v2.0.4")
+		testassert.Eq(t, code, 0, "%s", stderr)
+		testassert.Eq(t, rig.tapSubject(t), "kander 2.0.4")
+		stable, _ := rig.tapFile(t, "Formula/kander.rb")
+		beta, _ := rig.tapFile(t, "Formula/kander-beta.rb")
+		testassert.Contains(t, stable, `version "2.0.4"`)
+		testassert.Contains(t, beta, `version "2.1.0-beta.1"`)
+		rig.requireNoLeftovers(t)
+	})
+}
+
+func TestReleaseTapFailureAndInvalidState(t *testing.T) {
+	requireReleaseTools(t)
+
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"missing version line", "class KanderBeta < Formula\nend\n", "missing version line"},
+		{"multiple version lines", "class KanderBeta < Formula\n  version \"2.0.0\"\n  version \"2.0.1\"\nend\n", "multiple version lines"},
+		{"dynamic version expression", "class KanderBeta < Formula\n  version File.read(\"VERSION\")\nend\n", "unrecognized version line"},
+		{"invalid semver missing patch", "class KanderBeta < Formula\n  version \"2.0\"\nend\n", "invalid semver version"},
+		{"invalid semver v prefix", "class KanderBeta < Formula\n  version \"v2.0.0\"\nend\n", "invalid semver version"},
+		{"invalid semver leading zero", "class KanderBeta < Formula\n  version \"2.0.0-beta.01\"\nend\n", "invalid semver version"},
+	} {
+		t.Run("malformed beta blocks partial push: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newGateRig(t)
+			rig.publishUnsigned(t)
+			headBefore := rig.tapCommitFiles(t, map[string]string{
+				"Formula/kander.rb":      "class Kander < Formula\n  version \"2.0.2\"\nend\n",
+				"Formula/kander-beta.rb": tc.content,
+			}, "seed malformed beta")
+
+			code, stderr := rig.run(t, nil, "--skip-tag", "v2.0.3")
+			testassert.NotEq(t, code, 0)
+			testassert.Contains(t, stderr, "Formula/kander-beta.rb")
+			testassert.Contains(t, stderr, tc.want)
+			testassert.Eq(t, rig.tapHead(t), headBefore)
+			stable, _ := rig.tapFile(t, "Formula/kander.rb")
+			testassert.Contains(t, stable, `version "2.0.2"`)
+			rig.requireNoLeftovers(t)
+		})
+	}
+
+	t.Run("formula content is never shell-executed", func(t *testing.T) {
+		rig := newGateRig(t)
+		rig.publishUnsigned(t)
+		pwned := filepath.Join(t.TempDir(), "pwned")
+		headBefore := rig.tapCommitFiles(t, map[string]string{
+			"Formula/kander.rb":      "class Kander < Formula\n  version \"2.0.2\"\nend\n",
+			"Formula/kander-beta.rb": fmt.Sprintf("class KanderBeta < Formula\n  version \"$(touch %s)\"\nend\n", pwned),
+		}, "seed command substitution")
+
+		code, stderr := rig.run(t, nil, "--skip-tag", "v2.0.3")
+		testassert.NotEq(t, code, 0)
+		testassert.Contains(t, stderr, "invalid semver version")
+		testassert.Eq(t, rig.tapHead(t), headBefore)
+		_, statErr := os.Stat(pwned)
+		testassert.True(t, errors.Is(statErr, os.ErrNotExist), "formula version string was executed")
+		rig.requireNoLeftovers(t)
+	})
+
+	t.Run("checksums download failure leaves tap untouched", func(t *testing.T) {
+		rig := newGateRig(t)
+		rig.publishUnsigned(t)
+		headBefore := rig.tapHead(t)
+
+		code, stderr := rig.run(t, []string{"FAKE_GH_FAIL=release download"}, "--skip-tag", "v2.0.3")
+		testassert.NotEq(t, code, 0)
+		testassert.Contains(t, stderr, "could not download checksums.txt")
+		testassert.Eq(t, rig.tapHead(t), headBefore)
+		rig.requireNoLeftovers(t)
+	})
+
+	t.Run("missing target checksum leaves tap untouched", func(t *testing.T) {
+		rig := newGateRig(t)
+		rig.publishUnsigned(t)
+		headBefore := rig.tapHead(t)
+		writeTestFile(t, filepath.Join(rig.state, "assets", "checksums.txt"),
+			"1111111111111111111111111111111111111111111111111111111111111111  kander-darwin-arm64.tar.gz\n")
+
+		code, stderr := rig.run(t, nil, "--skip-tag", "v2.0.3")
+		testassert.NotEq(t, code, 0)
+		testassert.Contains(t, stderr, "expected exactly one checksum for kander-darwin-amd64.tar.gz")
+		testassert.Eq(t, rig.tapHead(t), headBefore)
 		rig.requireNoLeftovers(t)
 	})
 }

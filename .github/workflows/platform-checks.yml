@@ -102,7 +102,7 @@ jobs:
           REF: ${{ github.ref }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          FULL_REFS: refs/heads/main refs/heads/develop refs/heads/v2
+          FULL_REFS: refs/heads/main refs/heads/develop
           WORKFLOW_FILE: .github/workflows/platform-checks.yml
         run: bash scripts/model-test-scope.sh
       - name: Composite state model, full mode

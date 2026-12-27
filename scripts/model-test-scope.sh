@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# Decides whether the model search (TestModelCompositeStates of internal/board)
-# has to run, and writes run=true or run=false to $GITHUB_OUTPUT. The reason goes
-# to standard output and to $GITHUB_STEP_SUMMARY. The script always exits 0 once
-# it has decided; any step that fails decides "run", so an error never skips the
-# test.
-#
-# The search only exercises the board commands and what they import, so a change
-# outside the test dependencies of ./internal/board cannot change its result. The
-# rule:
-#   1. REF is one of FULL_REFS (space separated): run, whatever changed. For a
-#      push, the changed files of PUSH_BEFORE..HEAD are printed for reference
-#      only.
-#   2. Otherwise take the changed files between a base and HEAD. The base is:
-#      MODEL_BASE for a workflow_dispatch that gives one (a full hexadecimal
-#      commit ID); PR_BASE for a pull_request; else the merge base of
-#      origin/v2 and HEAD.
-#   3. The test dependencies are computed now, with
-#      `go list -test -deps ./internal/board`, so no directory list is kept
-#      here. A changed file is relevant when it lies below one of these package
-#      directories (testdata and go:embed files included), or when it is go.mod,
-#      go.sum, WORKFLOW_FILE, or this script.
-#   4. Any relevant file: run. None, or no changed file at all: skip.
-#
-# Inputs come only from the environment, never from the command line: EVENT, REF,
-# PUSH_BEFORE, PR_BASE, MODEL_BASE, FULL_REFS and WORKFLOW_FILE. The script runs
-# in a git checkout with enough history, and with the module's Go toolchain.
-# Keep it compatible with bash 3.2, the bash of macOS.
 set -u
 
 readonly self=scripts/model-test-scope.sh
@@ -34,7 +7,6 @@ readonly target=./internal/board
 tmp=$(mktemp) || exit 1
 trap 'rm -f "$tmp"' EXIT
 
-# emit RUN REASON writes the decision and ends the script.
 emit() {
   echo "model-test-scope: $2"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -46,7 +18,6 @@ emit() {
   exit 0
 }
 
-# is_commit_id VALUE succeeds for a full SHA-1 or SHA-256 commit ID in lower case.
 is_commit_id() {
   case $1 in
     '' | *[!0-9a-f]*) return 1 ;;
@@ -54,13 +25,11 @@ is_commit_id() {
   [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
 }
 
-# resolve_commit VALUE prints the commit ID of a full hexadecimal commit ID.
 resolve_commit() {
   is_commit_id "$1" || return 1
   git rev-parse --verify --end-of-options "$1^{commit}" 2>/dev/null
 }
 
-# print_push_range prints the files a v2 push changed. It only informs.
 print_push_range() {
   local before=${PUSH_BEFORE:-} files
   if ! is_commit_id "$before"; then
@@ -99,11 +68,11 @@ elif [ "$event" = pull_request ]; then
   base=$(resolve_commit "${PR_BASE:-}") || emit true "model search runs: the pull request base ${PR_BASE:-} is not a commit of this checkout"
   base_from="the pull request base"
 else
-  if ! git rev-parse --verify --quiet refs/remotes/origin/v2 >/dev/null; then
-    git fetch --no-tags --quiet origin v2 || emit true "model search runs: cannot fetch origin/v2 for the merge base"
+  if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+    git fetch --no-tags --quiet origin main || emit true "model search runs: cannot fetch origin/main for the merge base"
   fi
-  base=$(git merge-base refs/remotes/origin/v2 HEAD) || emit true "model search runs: no merge base of origin/v2 and HEAD in this checkout"
-  base_from="the merge base with origin/v2"
+  base=$(git merge-base refs/remotes/origin/main HEAD) || emit true "model search runs: no merge base of origin/main and HEAD in this checkout"
+  base_from="the merge base with origin/main"
 fi
 
 git diff --no-renames --name-only -z "$base" HEAD -- >"$tmp" || emit true "model search runs: git diff against ${base} failed"

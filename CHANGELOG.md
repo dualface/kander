@@ -3,6 +3,7 @@
 ## Unreleased
 
 - TUI / Upgrade reminder — Homebrew installs now keep their detected formula channel instead of inferring channel from the target version's prerelease flag. `dualface/tap/kander-beta` selects the highest strictly newer published stable or prerelease version (including advancing to newer prereleases even while running a stable binary) and always suggests `brew upgrade dualface/tap/kander-beta` without prompting to uninstall or switch formulas, while `dualface/tap/kander` tracks only newer stable releases and always upgrades `dualface/tap/kander`; direct download selection and Store/WinGet/dev/embedded exemptions remain unchanged.
+- Release & Homebrew — Cut both stable (`v2.Y.Z`) and prerelease (`v2.Y.Z-(alpha|beta|rc).N`) releases from `main`, update both `Formula/kander.rb` and behind `Formula/kander-beta.rb` from a single stable GitHub Release with SemVer no-downgrade protection and single-commit non-force tap pushes, support offline `--dry-run --tap-dir` preview, and remove the retired `v2` branch from CI workflow filters and `scripts/model-test-scope.sh`.
 
 ## v2.0.2 — 2026-12-27
 

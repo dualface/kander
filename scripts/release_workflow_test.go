@@ -62,3 +62,30 @@ func TestPublishedReleaseWorkflow(t *testing.T) {
 	testassert.Contains(t, jobs["notify-commercial"], "RELEASE_SHA: ${{ needs.resolve.outputs.sha }}")
 	testassert.NotContains(t, jobs["notify-commercial"], "checkout")
 }
+
+func TestCIWorkflowsDropRetiredV2Branch(t *testing.T) {
+	distributed := workflow(t, "distributed-checks.yml")
+	testassert.Contains(t, distributed, "branches: [main, v2-distributed-execution]\n")
+	testassert.Contains(t, distributed, "pull_request:\n    branches: [main]\n")
+	testassert.Contains(t, distributed, "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n")
+	testassert.NotContains(t, distributed, "refs/heads/v2")
+	testassert.NotContains(t, distributed, "[main, v2,")
+	testassert.NotContains(t, distributed, "[main, v2]")
+
+	formal := workflow(t, "formal-checks.yml")
+	testassert.Contains(t, formal, "push:\n    branches: [main]\n")
+	testassert.Contains(t, formal, "pull_request:\n    branches: [main]\n")
+	testassert.NotContains(t, formal, "[main, v2]")
+
+	web := workflow(t, "web-checks.yml")
+	testassert.Contains(t, web, "push:\n    branches: [main]\n")
+	testassert.Contains(t, web, "pull_request:\n    branches: [main]\n")
+	testassert.Contains(t, web, "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n")
+	testassert.NotContains(t, web, "refs/heads/v2")
+	testassert.NotContains(t, web, "[main, v2]")
+
+	platform := workflow(t, "platform-checks.yml")
+	testassert.Contains(t, platform, "branches: [main, develop]\n")
+	testassert.Contains(t, platform, "FULL_REFS: refs/heads/main refs/heads/develop\n")
+	testassert.NotContains(t, platform, "refs/heads/v2")
+}

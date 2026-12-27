@@ -30,14 +30,14 @@ func (r *gateRig) requireNoReleaseWrites(t *testing.T) {
 func TestReleasePublishesSignedPackages(t *testing.T) {
 	requireReleaseTools(t)
 	for _, tc := range []struct {
-		name, branch, version, create, edit string
+		name, version, create, edit string
 	}{
-		{"stable", "main", gateVersion, "--draft --verify-tag --title kander 2.0.0 --generate-notes", "--draft=false --verify-tag --prerelease=false --latest"},
-		{"prerelease", prereleaseBranch, gatePrerelease, "--draft --verify-tag --title kander 2.0.0-beta.1 --generate-notes --prerelease", "--draft=false --verify-tag --prerelease --latest=false"},
+		{"stable", gateVersion, "--draft --verify-tag --title kander 2.0.0 --generate-notes", "--draft=false --verify-tag --prerelease=false --latest"},
+		{"prerelease", gatePrerelease, "--draft --verify-tag --title kander 2.0.0-beta.1 --generate-notes --prerelease", "--draft=false --verify-tag --prerelease --latest=false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newGateRigOn(t, tc.branch, tc.version)
+			rig := newGateRigOn(t, "main", tc.version)
 			code, stderr := rig.run(t, nil, tc.version)
 			testassert.Eq(t, code, 0, "%s", stderr)
 			rig.requireSignedRelease(t)
@@ -46,19 +46,24 @@ func TestReleasePublishesSignedPackages(t *testing.T) {
 			testassert.Len(t, rig.calls(t, "xcrun notarytool submit"), 2)
 			testassert.Len(t, rig.calls(t, "xcrun stapler validate"), 2)
 			testassert.Len(t, rig.calls(t, "codesign --verify --strict --check-notarization"), 2)
-			formula := "Formula/kander.rb"
+			formulas := []string{"Formula/kander.rb", "Formula/kander-beta.rb"}
 			if tc.version == gatePrerelease {
-				formula = "Formula/kander-beta.rb"
+				formulas = []string{"Formula/kander-beta.rb"}
 			}
-			body, ok := rig.tapFile(t, formula)
-			testassert.True(t, ok, "missing %s", formula)
+			for _, formula := range formulas {
+				body, ok := rig.tapFile(t, formula)
+				testassert.True(t, ok, "missing %s", formula)
+				for _, arch := range []string{"arm64", "amd64"} {
+					name := "kander-darwin-" + arch + ".tar.gz"
+					testassert.Contains(t, body, `sha256 "`+fileSHA(t, filepath.Join(rig.state, "assets", name))+`"`)
+				}
+			}
 			for _, arch := range []string{"arm64", "amd64"} {
-				name := "kander-darwin-" + arch + ".tar.gz"
-				testassert.Contains(t, body, `sha256 "`+fileSHA(t, filepath.Join(rig.state, "assets", name))+`"`)
 				testassert.Contains(t, stderr, arch+" Accepted id=12345678-1234-1234-abcd-123456789abc kander-sha256=")
 			}
 			testassert.DeepEq(t, rig.calls(t, "release create"), []string{"release create " + tc.version + " --repo dualface/kander " + tc.create})
 			testassert.DeepEq(t, rig.calls(t, "release edit"), []string{"release edit " + tc.version + " --repo dualface/kander " + tc.edit})
+			testassert.Len(t, rig.calls(t, "release upload"), 1)
 			testassert.Contains(t, strings.Join(rig.calls(t, "run list --repo dualface/kander --workflow release.yml"), "\n"), "--commit "+rig.head(t))
 			testassert.NotContains(t, stderr, "--resume")
 			rig.requireNoLeftovers(t)
@@ -285,7 +290,7 @@ func TestDraftIsNotAPublishedRelease(t *testing.T) {
 		code, stderr := rig.run(t, nil, "--skip-tag", gateVersion)
 		testassert.Eq(t, code, 0, "%s", stderr)
 		testassert.Contains(t, stderr, "not published yet")
-		testassert.Eq(t, rig.tapSubject(t), "kander 2.0.0")
+		testassert.Eq(t, rig.tapSubject(t), "kander, kander-beta 2.0.0")
 		rig.requireNoReleaseWrites(t)
 	})
 	t.Run("sync-winget.sh waits", func(t *testing.T) {

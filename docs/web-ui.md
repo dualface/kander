@@ -77,7 +77,7 @@ npm run build
 npm run check:dist
 ```
 
-`npm run check:dist` rebuilds into a temporary output and verifies byte-for-byte parity with the committed `internal/web/dist/`. CI enforces `typecheck`, `test`, and `check:dist` on every push and pull request to `v2` via `.github/workflows/web-checks.yml`.
+`npm run check:dist` rebuilds into a temporary output and verifies byte-for-byte parity with the committed `internal/web/dist/`. CI enforces `typecheck`, `test`, and `check:dist` on every push and pull request to `main` via `.github/workflows/web-checks.yml`.
 
 ## Embedding Isolation (`cli.Options.NoWeb`)
 

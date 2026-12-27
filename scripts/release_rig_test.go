@@ -21,7 +21,6 @@ import (
 const (
 	gateVersion           = "v2.0.0"
 	gatePrerelease        = "v2.0.0-beta.1"
-	prereleaseBranch      = "v2"
 	retiredPrereleaseNote = "prereleases never reach the tap"
 	tapSkippedFlagNotice  = "skipping the Homebrew tap update (--skip-tap)"
 	tapChecksumsStep      = "reading checksums.txt"
@@ -334,6 +333,26 @@ func (r *gateRig) tapFile(t *testing.T, relPath string) (string, bool) {
 		return "", false
 	}
 	return string(out), true
+}
+
+func (r *gateRig) tapCommitCount(t *testing.T) string {
+	t.Helper()
+	return strings.TrimSpace(r.git(t, r.work, "-C", r.tap, "rev-list", "--count", "refs/heads/main"))
+}
+
+func (r *gateRig) tapCommitFiles(t *testing.T, files map[string]string, message string) string {
+	t.Helper()
+	cloneDir := filepath.Join(t.TempDir(), "tap-edit")
+	r.git(t, r.work, "clone", "-q", r.tap, cloneDir)
+	for rel, content := range files {
+		full := filepath.Join(cloneDir, filepath.FromSlash(rel))
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		writeTestFile(t, full, content)
+		r.git(t, cloneDir, "add", "--", rel)
+	}
+	r.git(t, cloneDir, "commit", "-q", "-m", message)
+	r.git(t, cloneDir, "push", "-q", "origin", "HEAD:main")
+	return r.tapHead(t)
 }
 
 func (r *gateRig) requireNoLeftovers(t *testing.T) {

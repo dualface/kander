@@ -144,7 +144,7 @@ Both scripts add `~/.elan/bin` to `PATH` when available. Elan selects the versio
 
 ## CI
 
-The [formal job](../.github/workflows/formal-checks.yml) runs for changes to formal paths on pushes to `v2` and pull requests targeting `v2`. It also accepts manual runs. The job checks pinned toolchain downloads, builds the Lean project, audits declarations, regenerates to a temporary directory and checks the Go kernels. The [retirement-boundary job](../.github/workflows/distributed-checks.yml) separately checks upgrades, standalone execution and handoff.
+The [formal job](../.github/workflows/formal-checks.yml) runs for changes to formal paths on pushes to `main` and pull requests targeting `main`. It also accepts manual runs. The job checks pinned toolchain downloads, builds the Lean project, audits declarations, regenerates to a temporary directory and checks the Go kernels. The [retirement-boundary job](../.github/workflows/distributed-checks.yml) separately checks upgrades, standalone execution and handoff.
 
 ## Trust Boundary
 
