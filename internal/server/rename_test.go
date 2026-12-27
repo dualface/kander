@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +52,24 @@ func TestProjectRenameLifecycleAndEvents(t *testing.T) {
 	_, err = f.client.ProjectByName(t.Context(), "golf")
 	requireAPICode(t, err, api.CodeNotFound, http.StatusNotFound)
 
+	requireGolfRenameEvent(t, f)
+
+	rawReg, err := os.ReadFile(filepath.Join(f.data, "projects.json"))
+	testassert.NoErr(t, err)
+	testassert.Contains(t, string(rawReg), `"dir"`)
+	testassert.Contains(t, string(rawReg), `"rename_revisions"`)
+
+	restartFixtureByID(t, f, f.info.ID)
+
+	afterRestart, err := f.client.ProjectByName(t.Context(), "golf-v2")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, afterRestart.ID, f.info.ID)
+	testassert.Eq(t, afterRestart.BoardPath, f.info.BoardPath)
+	testassert.Eq(t, f.srv.renameRevisions[f.info.ID], uint64(1))
+}
+
+func requireGolfRenameEvent(t *testing.T, f *policyFixture) {
+	t.Helper()
 	hist, err := f.project.EventsHistory(t.Context(), api.EventHistoryOptions{
 		Types: []string{api.EventTypeProjectRenamed},
 	})
@@ -71,19 +90,95 @@ func TestProjectRenameLifecycleAndEvents(t *testing.T) {
 	testassert.Eq(t, payload.RenameRevision, uint64(1))
 	testassert.Eq(t, payload.OldName, "golf")
 	testassert.Eq(t, payload.NewName, "golf-v2")
+}
 
-	rawReg, err := os.ReadFile(filepath.Join(f.data, "projects.json"))
+func TestProjectRenameReceiptRetriesPendingEvent(t *testing.T) {
+	t.Parallel()
+	f := newPolicyFixture(t, Hooks{})
+	p := f.policyProject()
+	var attempts atomic.Int32
+	f.srv.publicationFault = func(stage string) error {
+		if stage == "outbox-before-drain" && attempts.Add(1) <= 2 {
+			return errors.New("temporary event store outage")
+		}
+		return nil
+	}
+	const key = "rename-retry"
+	req := api.ProjectRename{ExpectedName: "golf", NewName: "golf-v2"}
+	first, err := f.project.Rename(t.Context(), key, req)
 	testassert.NoErr(t, err)
-	testassert.Contains(t, string(rawReg), `"dir"`)
-	testassert.Contains(t, string(rawReg), `"rename_revisions"`)
+	testassert.Eq(t, first.Name, req.NewName)
+	testassert.Eq(t, attempts.Load(), int32(1))
+	pending := pendingControlFiles(t, p)
+	testassert.Eq(t, len(pending), 1)
+	testassert.Eq(t, registryEvents(t, f, api.EventTypeProjectRenamed), 0)
 
-	restartFixtureByID(t, f, f.info.ID)
+	replay := func() {
+		t.Helper()
+		got, err := f.project.Rename(t.Context(), key, req)
+		testassert.NoErr(t, err)
+		testassert.DeepEq(t, got, first)
+	}
+	replay()
+	testassert.Eq(t, attempts.Load(), int32(2))
+	testassert.DeepEq(t, pendingControlFiles(t, p), pending)
+	testassert.Eq(t, registryEvents(t, f, api.EventTypeProjectRenamed), 0)
 
-	afterRestart, err := f.client.ProjectByName(t.Context(), "golf-v2")
+	_, err = f.project.Rename(t.Context(), key, api.ProjectRename{ExpectedName: "golf", NewName: "other"})
+	requireAPICode(t, err, api.CodeIdempotencyMismatch, http.StatusUnprocessableEntity)
+	failed := receiptScope{key: "rename-error"}
+	testassert.NoErr(t, p.writeReceipt(failed.receipt(renameOperation), receipt{
+		Schema: receiptSchema, Key: failed.key, Operation: renameOperation, Digest: requestDigest(renameOperation, req),
+		Status: receiptDone, HTTP: http.StatusConflict, Body: json.RawMessage(`{"code":"project_exists","message":"name taken"}`), CreatedAt: f.srv.now(),
+	}))
+	_, err = f.project.Rename(t.Context(), failed.key, req)
+	requireAPICode(t, err, api.CodeProjectExists, http.StatusConflict)
+	for range 2 {
+		_, err = f.project.Rename(t.Context(), "rename-noop", api.ProjectRename{ExpectedName: first.Name, NewName: first.Name})
+		testassert.NoErr(t, err)
+	}
+	testassert.DeepEq(t, pendingControlFiles(t, p), pending)
+	testassert.Eq(t, registryEvents(t, f, api.EventTypeProjectRenamed), 0)
+
+	replay()
+	testassert.Eq(t, pendingControlEvents(t, p), 0)
+	requireGolfRenameEvent(t, f)
+	replay()
+	requireGolfRenameEvent(t, f)
+	records, err := p.readRenameAudit()
 	testassert.NoErr(t, err)
-	testassert.Eq(t, afterRestart.ID, f.info.ID)
-	testassert.Eq(t, afterRestart.BoardPath, f.info.BoardPath)
-	testassert.Eq(t, f.srv.renameRevisions[f.info.ID], uint64(1))
+	testassert.Eq(t, len(records), 1)
+	testassert.Eq(t, records[0].Revision, uint64(1))
+}
+
+func TestProjectRenameReceiptAfterEventAppend(t *testing.T) {
+	t.Parallel()
+	for _, recovery := range []string{"replay", "restart"} {
+		t.Run(recovery, func(t *testing.T) {
+			f := newPolicyFixture(t, Hooks{})
+			f.srv.publicationFault = func(stage string) error {
+				if stage == "outbox-before-unlink" {
+					return errors.New("interrupted after append")
+				}
+				return nil
+			}
+			req := api.ProjectRename{ExpectedName: "golf", NewName: "golf-v2"}
+			first, err := f.project.Rename(t.Context(), "rename-unlink", req)
+			testassert.NoErr(t, err)
+			requireGolfRenameEvent(t, f)
+			testassert.Eq(t, pendingControlEvents(t, f.policyProject()), 1)
+			if recovery == "restart" {
+				restartFixtureByID(t, f, first.ID)
+			} else {
+				f.srv.publicationFault = nil
+				got, err := f.project.Rename(t.Context(), "rename-unlink", req)
+				testassert.NoErr(t, err)
+				testassert.DeepEq(t, got, first)
+			}
+			testassert.Eq(t, pendingControlEvents(t, f.policyProject()), 0)
+			requireGolfRenameEvent(t, f)
+		})
+	}
 }
 
 func restartFixtureByID(t *testing.T, f *policyFixture, projectID string) {

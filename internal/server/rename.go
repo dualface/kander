@@ -74,7 +74,9 @@ func (p *project) rename(scope receiptScope, req api.ProjectRename, clientID str
 		}
 		return p.decideRenameCheck(req, nameConflict, blockers, scanErr)
 	}
+	ran := false
 	run := func() outcome {
+		ran = true
 		if req.NewName == p.info.Name {
 			if err := p.decideRenameNoop(req); err != nil {
 				return outcome{err: err}
@@ -105,7 +107,11 @@ func (p *project) rename(scope receiptScope, req api.ProjectRename, clientID str
 		}
 		return outcome{}, false
 	}
-	return answerBindingWrite(p.idempotentChecked(scope, renameOperation, req, check, run, applied))
+	out := answerBindingWrite(p.idempotentChecked(scope, renameOperation, req, check, run, applied))
+	if !ran && req.ExpectedName != req.NewName && out.err == nil && out.status == http.StatusOK {
+		p.drainPendingControlEvents(false)
+	}
+	return out
 }
 
 func (p *project) renameAuditAppliedOutcome(scope receiptScope, r renameAudit, wantDigest string) outcome {

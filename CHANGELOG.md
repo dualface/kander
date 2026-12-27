@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Server — Retrying a successful project rename with the same idempotency key now delivers a pending `project.renamed` event once the event store recovers. The retry returns the original result without repeating the rename or duplicating the event.
 - macOS — New stable and prerelease packages require Apple notarization for both direct and Homebrew installs on Apple silicon and Intel. The Homebrew app includes a stapled ticket. The standalone command may need internet access on first use.
 
 ## v2.0.1 — 2026-12-26
