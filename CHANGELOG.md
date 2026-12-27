@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## v2.0.3 — 2026-12-27
 
-- Releases — `scripts/sync-winget.sh` now submits stable `v2.Y.Z` releases to both `Dualface.Kander` and `Dualface.Kander.Beta` using the same release assets and checksums (without prerelease notes on Beta), while prereleases update only `Dualface.Kander.Beta`. Each channel checks both upstream `microsoft/winget-pkgs` and its open pull request by SemVer and skips when a newer version is already present, preserving ahead-of-stable Beta versions and allowing safe reruns after a partial channel failure.
-- TUI / Upgrade reminder — Homebrew installs now keep their detected formula channel instead of inferring channel from the target version's prerelease flag. `dualface/tap/kander-beta` selects the highest strictly newer published stable or prerelease version (including advancing to newer prereleases even while running a stable binary) and always suggests `brew upgrade dualface/tap/kander-beta` without prompting to uninstall or switch formulas, while `dualface/tap/kander` tracks only newer stable releases and always upgrades `dualface/tap/kander`; direct download selection and Store/WinGet/dev/embedded exemptions remain unchanged.
-- Release & Homebrew — Cut both stable (`v2.Y.Z`) and prerelease (`v2.Y.Z-(alpha|beta|rc).N`) releases from `main`, update both `Formula/kander.rb` and behind `Formula/kander-beta.rb` from a single stable GitHub Release with SemVer no-downgrade protection and single-commit non-force tap pushes, support offline `--dry-run --tap-dir` preview, and remove the retired `v2` branch from CI workflow filters and `scripts/model-test-scope.sh`.
+- Homebrew and WinGet — Stable releases now update both the stable and Beta channels using the same release files. Prereleases update only Beta. If Beta already has a newer version, it keeps that version.
+- Upgrade reminders — The TUI now suggests upgrading the Homebrew formula you installed. Users of `kander-beta` continue to receive prerelease reminders even after upgrading to a stable version. Users of `kander` see only stable releases.
+- Release tooling — Both channels now ship from `main`. The release scripts can preview changes offline and safely retry a partial update. CI and model tests no longer use the retired `v2` branch.
 
 ## v2.0.2 — 2026-12-27
 
