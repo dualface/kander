@@ -3,8 +3,10 @@ set -euo pipefail
 printf '%s\n' "$*" | head -n 1 >>"$FAKE_LOG"
 call="$1 ${2-}"
 if [ "${FAKE_GH_FAIL-}" = "$call" ]; then
-	echo "gh: $call failed" >&2
-	exit 1
+	if [ -z "${FAKE_GH_FAIL_MATCH-}" ] || [[ "$*" == *"${FAKE_GH_FAIL_MATCH}"* ]]; then
+		echo "gh: $call failed" >&2
+		exit 1
+	fi
 fi
 store="$FAKE_STATE/prs.json"
 
@@ -49,12 +51,19 @@ case "$call" in
 "pr create")
 	[ "$(value --repo "$@")" = microsoft/winget-pkgs ] || exit 98
 	head="$(value --head "$@")"
-	update_store --arg head "${head#dualface:}" --arg title "$(value --title "$@")" --arg body "$(value --body "$@")" '
-		. + [{number: 900, url: "https://github.com/microsoft/winget-pkgs/pull/900", state: "open",
+	next_file="$FAKE_STATE/next_pr"
+	num=900
+	if [ -f "$next_file" ]; then
+		num="$(cat "$next_file")"
+	fi
+	printf '%s\n' "$((num + 1))" >"$next_file"
+	url="https://github.com/microsoft/winget-pkgs/pull/${num}"
+	update_store --argjson num "$num" --arg url "$url" --arg head "${head#dualface:}" --arg title "$(value --title "$@")" --arg body "$(value --body "$@")" '
+		. + [{number: $num, url: $url, state: "open",
 			title: $title, body: $body, headRefName: $head,
 			headRepository: {nameWithOwner: "dualface/winget-pkgs"},
 			baseRepository: {nameWithOwner: "microsoft/winget-pkgs"}}]'
-	echo https://github.com/microsoft/winget-pkgs/pull/900
+	echo "$url"
 	;;
 "api --method")
 	[ "$3" = PATCH ] || exit 98

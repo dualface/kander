@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Releases — `scripts/sync-winget.sh` now submits stable `v2.Y.Z` releases to both `Dualface.Kander` and `Dualface.Kander.Beta` using the same release assets and checksums (without prerelease notes on Beta), while prereleases update only `Dualface.Kander.Beta`. Each channel checks both upstream `microsoft/winget-pkgs` and its open pull request by SemVer and skips when a newer version is already present, preserving ahead-of-stable Beta versions and allowing safe reruns after a partial channel failure.
+
 ## v2.0.2 — 2026-12-27
 
 - Languages — The CLI, TUI, and Web interface now support Traditional Chinese (`tw`) and Korean (`ko`).
