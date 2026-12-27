@@ -173,6 +173,7 @@ var workflowEffectPaths = map[string][]string{
 		"call p.decideRenameCheck @ after 3 / after 1 / return p.decideRenameCheck(req, nameConflict, blockers, scanErr)",
 		"call p.decideRenameNoop @ after 3 / if req.NewName == p.info.Name / init err != nil / err := p.decideRenameNoop(req)",
 		"call p.writeRename @ after 3 / after 1 / return p.writeRename(scope, req.ExpectedName, req.NewName, clientID)",
+		"call p.drainPendingControlEvents @ after 3 / if !ran && req.ExpectedName != req.NewName && out.err == nil && out.status == http.StatusOK / p.drainPendingControlEvents(false)",
 	},
 
 	"rename.go writeRename": {

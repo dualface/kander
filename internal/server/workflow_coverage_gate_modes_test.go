@@ -519,6 +519,10 @@ var workflowSites = []workflowSite{
 			`p.decideRenameApplied(r, voided[r.Attempt], r.Receipt == wantReceipt)`,
 			`call p.decideRenameNoop`,
 		},
+		"rename/persist": {
+			`!ran && req.ExpectedName != req.NewName && out.err == nil && out.status == http.StatusOK`,
+			`call p.drainPendingControlEvents`,
+		},
 	}},
 
 	{"rename.go", `writeRename`, 8, 0, map[string][]string{
