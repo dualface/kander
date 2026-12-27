@@ -246,7 +246,7 @@ func TestStartSelectsAgentByScaleAndRecordsWindow(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.Contains(t, out, "SIZE=大任务\ttier=hard\tAgent=codex", "stdout")
 	cmd = lastCommand(t, root)
-	testassert.False(t, !strings.Contains(cmd, filepath.Join(fakeBin, "codex")) || !strings.Contains(cmd, `model_reasoning_effort="high"`), "large command=%s", cmd)
+	testassert.False(t, !strings.Contains(cmd, filepath.Join(fakeBin, "codex")+" --no-daemon --model ") || !strings.Contains(cmd, `model_reasoning_effort="high"`), "large command=%s", cmd)
 	testassert.NotContains(t, cmd, " resume ", "start should not resume")
 }
 

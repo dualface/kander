@@ -69,6 +69,14 @@ Argv templates are expanded in a single non-recursive pass directly into process
 - `args.review` placeholders: `{model}`, `{effort}`, `{root}`, `{runtime}`, `{home}`, `{output}`, `{prompt_file}`, `{instruction}`, `{rules_dir}`, `{def_dir}`, and `{prompt_file:<name>}` for declared `review.prompt_files`.
 - `review.last_message_report: true` adds the `last-message-output` contract to `review-contract.md` when the reviewer's final message is the complete report.
 
+### Codex CLI compatibility
+
+The built-in Codex definition passes the global `--no-daemon` option once per invocation to avoid sharing an app-server. Starts, takeovers, and chats use `codex --no-daemon`. Native resumes use `codex --no-daemon resume`, and reviews use `codex --no-daemon exec` with a trailing `-` to read the instruction from stdin.
+
+If `codex --no-daemon --help` rejects the option, upgrade the Codex CLI on the execution host to a version that supports it (verified with 0.180.0). Kander does not retry without the option.
+
+A global `agents/codex.json` replaces the entire built-in definition. Compare your file with `kander agent show --builtin codex`. To keep your custom settings, put `"--no-daemon"` first in each of `args.start`, `args.resume`, and `args.review`, before any subcommand. Use `kander agent check codex` to preview the active arguments without launching Codex.
+
 ## Session Policies
 
 `session.mode` selects how Kander obtains and tracks the agent's session identifier:

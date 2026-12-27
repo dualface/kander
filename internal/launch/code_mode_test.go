@@ -550,6 +550,21 @@ func TestRemoteCodexStartOnSessionReportRecordsTheDiscoveredSession(t *testing.T
 	testassert.False(t, !ok || reference == "" || facts.record != facts.card || facts.credential != facts.card || facts.journal != facts.card, "sessions=%+v, want all codex <id>", facts)
 }
 
+func TestRemoteCodexTakeoverUsesStartTemplate(t *testing.T) {
+	skipOnWindows(t)
+	launcher := registerCapsLauncher(t, "caps-codex-takeover", unmarkedCaps)
+	_, session, task, _, root := remoteLifecycleFixture(t, "codex-takeover")
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", launcher, task.TaskID)))
+	markRemoteExecutorStopped(t, session, task.TaskID)
+	code, stdout, stderr := commandtest.Capture(func() int {
+		return RunResumeRemote([]string{task.TaskID, "--agent", "codex", "--launcher", launcher, "--decision", "old executor stopped", "--message", "Take over"})
+	})
+	testassert.Eq(t, code, 0, "takeover: %s %s", stdout, stderr)
+	command := lastCommand(t, root)
+	testassert.Contains(t, command, "/codex --no-daemon --model ")
+	testassert.Eq(t, strings.Count(command, "--no-daemon"), 1)
+}
+
 func TestRemoteNativeResumeContinuesTheConfirmedCodexSession(t *testing.T) {
 	skipOnWindows(t)
 	launcher := registerCapsLauncher(t, "caps-herdr-core", herdrCoreCaps)
@@ -567,7 +582,7 @@ func TestRemoteNativeResumeContinuesTheConfirmedCodexSession(t *testing.T) {
 	next, found, err := session.Credential(task.TaskID)
 	testassert.False(t, err != nil || !found || next.Generation != old.Generation+1 || next.Session != old.Session, "continuation credential: %+v %v", next, err)
 	command := lastCommand(t, filepath.Dir(os.Getenv("KANBAN_TMUX_LOG")))
-	testassert.False(t, !strings.Contains(command, "/codex resume ") || !strings.Contains(command, " "+launchedCodexSession+" ") && !strings.Contains(command, " "+launchedCodexSession+"'"), "resume command does not continue the Codex session: %s", command)
+	testassert.False(t, !strings.Contains(command, "/codex --no-daemon resume ") || !strings.Contains(command, " "+launchedCodexSession+" ") && !strings.Contains(command, " "+launchedCodexSession+"'"), "resume command does not continue the Codex session: %s", command)
 }
 
 func readLaunchDiagnostic(t *testing.T, service *remote.Session, task string) remote.LaunchFailureRecord {

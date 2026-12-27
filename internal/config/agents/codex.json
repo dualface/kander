@@ -6,6 +6,7 @@
   "process_name": "codex",
   "args": {
     "start": [
+      "--no-daemon",
       "--model",
       "{model}",
       "--config",
@@ -13,6 +14,7 @@
       "--dangerously-bypass-approvals-and-sandbox"
     ],
     "resume": [
+      "--no-daemon",
       "resume",
       "--model",
       "{model}",
@@ -22,6 +24,7 @@
       "{session=}"
     ],
     "review": [
+      "--no-daemon",
       "exec",
       "--cd",
       "{root}",
@@ -51,7 +54,7 @@
       {
         "match": "Trust this folder?",
         "reason": "Codex is asking whether to trust the startup directory.",
-        "remedy": "Run codex once in the repository root of this project, choose \"Trust and continue\", and exit; then retry `kander start` for a new start or `kander resume` for a resume."
+        "remedy": "Run codex --no-daemon once in the repository root of this project, choose \"Trust and continue\", and exit; then retry `kander start` for a new start or `kander resume` for a resume."
       }
     ]
   },

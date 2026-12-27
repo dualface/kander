@@ -83,7 +83,7 @@ func TestBuiltinAgentArguments(t *testing.T) {
 		agent         string
 		start, resume []string
 	}{
-		{"codex", []string{"--model", "model", "--config", `model_reasoning_effort="high"`, "--dangerously-bypass-approvals-and-sandbox"}, []string{"resume", "--model", "model", "--config", `model_reasoning_effort="high"`, "--dangerously-bypass-approvals-and-sandbox", "session-id"}},
+		{"codex", []string{"--no-daemon", "--model", "model", "--config", `model_reasoning_effort="high"`, "--dangerously-bypass-approvals-and-sandbox"}, []string{"--no-daemon", "resume", "--model", "model", "--config", `model_reasoning_effort="high"`, "--dangerously-bypass-approvals-and-sandbox", "session-id"}},
 		{"claude", []string{"--model", "model", "--effort", "high", "--dangerously-skip-permissions", "--session-id", "session-id"}, []string{"--model", "model", "--effort", "high", "--dangerously-skip-permissions", "--resume", "session-id"}},
 		{"grok", []string{"--model", "model", "--effort", "high", "--permission-mode", "bypassPermissions", "--session-id", "session-id"}, []string{"--model", "model", "--effort", "high", "--permission-mode", "bypassPermissions", "--resume", "session-id"}},
 		{"cursor", []string{"--model", "model", "--trust", "--force", "--resume", "session-id"}, []string{"--model", "model", "--trust", "--force", "--resume", "session-id"}},
@@ -353,6 +353,16 @@ func captureTaskFile(t *testing.T) (body, path *string) {
 	}
 	t.Cleanup(func() { createTaskFile = oldCreate })
 	return body, path
+}
+
+func TestStartCodexChatUsesStartTemplate(t *testing.T) {
+	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
+	root, _, bin := setupBoard(t)
+	useChatConfig(t, "codex", "tmux")
+	testassert.NoErr(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "hello"})))
+	command := lastCommand(t, root)
+	testassert.Contains(t, command, filepath.Join(bin, "codex")+" --no-daemon --model ")
+	testassert.Eq(t, strings.Count(command, "--no-daemon"), 1)
 }
 
 func TestStartChatHandsTheMessageWithoutBoardWrites(t *testing.T) {

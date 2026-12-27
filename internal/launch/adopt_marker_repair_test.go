@@ -328,9 +328,9 @@ func TestBuiltinAgentArgumentsMatchPreChangeOutput(t *testing.T) {
 						}
 						options = append(options, "--config", `model_reasoning_effort="`+effort+`"`, "--dangerously-bypass-approvals-and-sandbox")
 						if resume {
-							want = append(append([]string{"resume"}, options...), ref)
+							want = append(append([]string{"--no-daemon", "resume"}, options...), ref)
 						} else {
-							want = options
+							want = append([]string{"--no-daemon"}, options...)
 						}
 					case "claude":
 						flag := "--session-id"
