@@ -28,7 +28,6 @@ case "$1 $2" in
 	if [ "$arch" = "${FAKE_FAIL_ARCH-amd64}" ]; then
 		case "$mode" in
 		request) exit 1 ;;
-		timeout) exit 124 ;;
 		interrupted) exit 130 ;;
 		rejected) status=Invalid ;;
 		pending) status="In Progress" ;;

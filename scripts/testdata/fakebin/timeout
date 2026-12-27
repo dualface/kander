@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+case "$4 $5 $6" in
+"xcrun notarytool history") [ "$1 $2 $3" = "-k 5s 60s" ] ;;
+"xcrun notarytool submit")
+	[ "$1 $2 $3" = "-k 10s 1500s" ]
+	if [[ "${FAKE_NOTARY-}" = timeout && "$7" = */amd64.zip ]]; then exit 124; fi
+	;;
+"xcrun stapler staple"|"xcrun stapler validate"|"codesign --verify --strict")
+	[ "$1 $2 $3" = "-k 5s 120s" ]
+	;;
+*) exit 1 ;;
+esac
+shift 3
+exec "$@"
