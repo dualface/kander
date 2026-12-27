@@ -98,6 +98,7 @@ func newGateRigOn(t *testing.T, branch, changelogVersion string) *gateRig {
 		"XDG_CONFIG_HOME=" + filepath.Join(root, "caller-config"),
 		"KANDER_CONFIG=" + filepath.Join(root, "caller-config.json"),
 		"KANDER_SIGN_HOST=" + signHost,
+		"KANDER_NOTARY_PROFILE=test-profile",
 		"TMPDIR=" + rig.tmpdir,
 		"FAKE_LOG=" + rig.log,
 		"FAKE_STATE=" + rig.state,
@@ -279,7 +280,8 @@ func (r *gateRig) requireSignedRelease(t *testing.T) {
 func requireSignedArchive(t *testing.T, path, identifier, version string) {
 	t.Helper()
 	files := archiveFiles(t, path)
-	testassert.Eq(t, len(files), 3, "files in %s", path)
+	testassert.Eq(t, len(files), 4, "files in %s", path)
+	testassert.Eq(t, files["Kander.app/Contents/CodeResources"], "ticket\n", "stapled ticket")
 	want := "binary of " + filepath.Base(path) + "\n\nsigned:" + identifier + "\n"
 	testassert.Eq(t, files["kander"], want, "kander")
 	testassert.Eq(t, files["Kander.app/Contents/MacOS/kander"], want, "Kander.app")

@@ -58,6 +58,10 @@ func TestSignMacOSFailureKeepsTheArchives(t *testing.T) {
 		{"wrong team", "FAKE_CODESIGN=wrong-team", "is not signed by team 73D5UVY728"},
 		{"wrong identifier", "FAKE_CODESIGN=wrong-identifier", "is not io.github.dualface.kander"},
 		{"wrong certificate", "FAKE_CODESIGN=wrong-authority", "Developer ID Application certificate"},
+		{"missing Hardened Runtime", "FAKE_CODESIGN=no-runtime", "lacks Hardened Runtime"},
+		{"damaged transfer", "FAKE_TRANSFER_CHANGE=1", "amd64.tar.gz changed on the way"},
+		{"online check", "FAKE_CODESIGN=offline", "online notarization check failed"},
+		{"changed binary", "FAKE_NOTARY=changed", "differs from the notarized input"},
 		{"no secure timestamp", "FAKE_CODESIGN=no-timestamp", "has no secure timestamp"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,6 +128,7 @@ func TestSignMacOSRejectsInputBeforeUsingTheHost(t *testing.T) {
 		{"option as host", "KANDER_SIGN_HOST=-oProxyCommand=x", "KANDER_SIGN_HOST must look like"},
 		{"command in host", "KANDER_SIGN_HOST=mac;true", "KANDER_SIGN_HOST must look like"},
 		{"command in identity", "KANDER_SIGN_IDENTITY=x$(true)", "KANDER_SIGN_IDENTITY contains unsupported characters"},
+		{"invalid profile", "KANDER_NOTARY_PROFILE=-p", "KANDER_NOTARY_PROFILE contains unsupported characters"},
 		{"changed archive", "", "kander-darwin-arm64.tar.gz does not match checksums.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -12,16 +12,23 @@ case "$1" in
 		echo "$3: no identity found" >&2
 		exit 1
 	fi
-	[ "$2" = --sign ] && [ "$4" = --identifier ] && [ "$6" = --timestamp ] || exit 1
+	[ "$2" = --sign ] && [ "$4" = --identifier ] && [ "$6" = --timestamp ] && [ "$7" = --options ] && [ "$8" = runtime ] || exit 1
 	if [ -d "$target" ]; then
 		grep -Fq "<string>$5</string>" "$target/Contents/Info.plist" || exit 1
 	fi
 	printf '\nsigned:%s\n' "$5" >>"$file"
 	;;
 --verify)
+	[ "$2" = --strict ]
+	if [ "$3" = --check-notarization ]; then
+		[ "$4" = -R=notarized ]
+		[[ "$target" = */verify/*/kander ]]
+		[ "$mode" != offline ]
+	fi
 	[ "$mode" != invalid ] && grep -aq '^signed:' "$file"
 	;;
 --display)
+	if [ "$mode" != no-runtime ]; then echo 'CodeDirectory v=20500 size=100 flags=0x10000(runtime)' >&2; fi
 	team=73D5UVY728
 	identifier="$(grep -a '^signed:' "$file" | tail -n 1 | cut -d: -f2)"
 	authority="Developer ID Application: YuLei Liao (73D5UVY728)"

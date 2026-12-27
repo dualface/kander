@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'xcrun %s\n' "$*" >>"$FAKE_LOG"
+echo 'PRIVATE-TOOL-DIAGNOSTIC' >&2
+mode="${FAKE_NOTARY-}"
+case "$1 $2" in
+"--find notarytool"|"--find stapler")
+	[ "$mode" != "missing-$2" ]
+	;;
+"notarytool history")
+	[ "$*" = "notarytool history --keychain-profile test-profile --output-format json" ]
+	[ "$mode" != bad-profile ]
+	echo '{"history":[],"message":"PRIVATE-TOOL-DIAGNOSTIC"}'
+	;;
+"notarytool submit")
+	[ "${*:4}" = "--keychain-profile test-profile --wait --timeout 20m --output-format json" ]
+	arch="$(basename "$3" .zip)"
+	stage="${3%/*}/stage/$arch"
+	for name in kander Kander.app/Contents/MacOS/kander Kander.app/Contents/Info.plist; do
+		unzip -p "$3" "$name" | cmp - "$stage/$name"
+	done
+	for file in "$stage/kander" "$stage/Kander.app/Contents/MacOS/kander"; do
+		grep -aq '^signed:' "$file"
+		grep -aq "darwin-$arch.tar.gz" "$file"
+	done
+	id=12345678-1234-1234-abcd-123456789abc
+	status=Accepted
+	if [ "$arch" = "${FAKE_FAIL_ARCH-amd64}" ]; then
+		case "$mode" in
+		request) exit 1 ;;
+		timeout) exit 124 ;;
+		interrupted) exit 130 ;;
+		rejected) status=Invalid ;;
+		pending) status="In Progress" ;;
+		malformed) echo '{"status":"Accepted",'; exit 0 ;;
+		missing-id) echo '{"status":"Accepted"}'; exit 0 ;;
+		bad-id) id=PRIVATE-TOOL-DIAGNOSTIC ;;
+		missing-status) echo "{\"id\":\"$id\"}"; exit 0 ;;
+		multiple) echo '{}' ;;
+		changed) echo changed >>"$stage/kander" ;;
+		esac
+	fi
+	printf '{"id":"%s","status":"%s","message":"PRIVATE-TOOL-DIAGNOSTIC"}\n' "$id" "$status"
+	[ "$mode" != failed-with-json ]
+	;;
+"stapler staple")
+	[[ "$3" = */stage/*/Kander.app ]]
+	if [[ "$3" = */amd64/* && "$mode" = staple ]]; then exit 1; fi
+	echo ticket >"$3/Contents/CodeResources"
+	;;
+"stapler validate")
+	[[ "$3" = */verify/*/Kander.app ]]
+	if [[ "$3" = */amd64/* && "$mode" = validate ]]; then exit 1; fi
+	grep -Fxq ticket "$3/Contents/CodeResources"
+	;;
+*) exit 1 ;;
+esac

@@ -22,7 +22,7 @@ func (r *gateRig) replaceAfterSleep(t *testing.T, name, content string) {
 
 func (r *gateRig) requireNoReleaseWrites(t *testing.T) {
 	t.Helper()
-	for _, prefix := range []string{"codesign", "ssh", "scp", "release create", "release upload", "release edit", "api --method"} {
+	for _, prefix := range []string{"codesign", "xcrun", "ssh", "scp", "release create", "release upload", "release edit", "api --method"} {
 		testassert.Len(t, r.calls(t, prefix), 0, "%s calls", prefix)
 	}
 }
@@ -38,9 +38,25 @@ func TestReleasePublishesSignedPackages(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newGateRigOn(t, tc.branch, tc.version)
-			code, stderr := rig.release(t, nil, tc.version)
+			code, stderr := rig.run(t, nil, tc.version)
 			testassert.Eq(t, code, 0, "%s", stderr)
 			rig.requireSignedRelease(t)
+			testassert.NotContains(t, stderr, "PRIVATE-TOOL-DIAGNOSTIC")
+			testassert.Len(t, rig.calls(t, "xcrun notarytool history"), 1)
+			testassert.Len(t, rig.calls(t, "xcrun notarytool submit"), 2)
+			testassert.Len(t, rig.calls(t, "xcrun stapler validate"), 2)
+			testassert.Len(t, rig.calls(t, "codesign --verify --strict --check-notarization"), 2)
+			formula := "Formula/kander.rb"
+			if tc.version == gatePrerelease {
+				formula = "Formula/kander-beta.rb"
+			}
+			body, ok := rig.tapFile(t, formula)
+			testassert.True(t, ok, "missing %s", formula)
+			for _, arch := range []string{"arm64", "amd64"} {
+				name := "kander-darwin-" + arch + ".tar.gz"
+				testassert.Contains(t, body, `sha256 "`+fileSHA(t, filepath.Join(rig.state, "assets", name))+`"`)
+				testassert.Contains(t, stderr, arch+" Accepted id=12345678-1234-1234-abcd-123456789abc kander-sha256=")
+			}
 			testassert.DeepEq(t, rig.calls(t, "release create"), []string{"release create " + tc.version + " --repo dualface/kander " + tc.create})
 			testassert.DeepEq(t, rig.calls(t, "release edit"), []string{"release edit " + tc.version + " --repo dualface/kander " + tc.edit})
 			testassert.Contains(t, strings.Join(rig.calls(t, "run list --repo dualface/kander --workflow release.yml"), "\n"), "--commit "+rig.head(t))
@@ -53,6 +69,10 @@ func TestReleasePublishesSignedPackages(t *testing.T) {
 func TestReleaseNeedsTheSigningHostBeforeTheTag(t *testing.T) {
 	requireReleaseTools(t)
 	for _, tc := range []struct{ name, env, want string }{
+		{"no profile", "KANDER_NOTARY_PROFILE=", "KANDER_NOTARY_PROFILE is not set"},
+		{"no notarytool", "FAKE_NOTARY=missing-notarytool", "missing Xcode tool: notarytool"},
+		{"no stapler", "FAKE_NOTARY=missing-stapler", "missing Xcode tool: stapler"},
+		{"unusable profile", "FAKE_NOTARY=bad-profile", "notarytool history failed"},
 		{"no host", "KANDER_SIGN_HOST=", "KANDER_SIGN_HOST is not set"},
 		{"unreachable host", "FAKE_SSH_FAIL=1", "Connection refused"},
 		{"no desktop login", "FAKE_OSASCRIPT_FAIL=1", "nobody is logged in"},
@@ -66,6 +86,8 @@ func TestReleaseNeedsTheSigningHostBeforeTheTag(t *testing.T) {
 			testassert.NotEq(t, code, 0)
 			testassert.Contains(t, stderr, tc.want)
 			testassert.Contains(t, stderr, "no tag was created")
+			testassert.NotContains(t, stderr, "PRIVATE-TOOL-DIAGNOSTIC")
+			testassert.Len(t, rig.calls(t, "xcrun notarytool submit"), 0)
 			testassert.Eq(t, rig.localTags(t)+rig.originTags(t), "", "tags")
 			testassert.Eq(t, rig.releaseState(t), "none", "release")
 			rig.requireNoLeftovers(t)
@@ -80,6 +102,7 @@ func TestReleaseResumesAfterFailure(t *testing.T) {
 		{"hash for checksums.txt", hashFailure + "3", "could not hash kander-windows-amd64.zip", "none"},
 		{"hashes of the uploaded package", hashFailure + "4 5", "could not hash kander-windows-amd64.zip from the draft release", "draft"},
 		{"signature check", "FAKE_CODESIGN=invalid", "the macOS packages are not signed", "none"},
+		{"interrupted notarization", "FAKE_NOTARY=interrupted", "amd64: notarytool submit failed", "none"},
 		{"draft creation", "FAKE_GH_FAIL=release create", "could not create the draft release", "none"},
 		{"upload", "FAKE_GH_FAIL=release upload", "could not upload the packages", "draft"},
 		{"partial upload", "FAKE_UPLOAD_LIMIT=3", "could not upload the packages", "draft"},
@@ -107,6 +130,9 @@ func TestReleaseResumesAfterFailure(t *testing.T) {
 			testassert.Eq(t, code, 0, "%s", stderr)
 			rig.requireSignedRelease(t)
 			testassert.Len(t, rig.calls(t, "run download 500"), 4, "artifact downloads")
+			if tc.name == "interrupted notarization" {
+				testassert.Len(t, rig.calls(t, "xcrun notarytool submit"), 4)
+			}
 			rig.requireNoLeftovers(t)
 		})
 	}
@@ -277,4 +303,53 @@ func TestDraftIsNotAPublishedRelease(t *testing.T) {
 		testassert.NotEq(t, code, 0)
 		testassert.Contains(t, stderr, "release v2.0.0 is a draft")
 	})
+}
+
+func TestReleaseNotaryFailureStopsBeforeUpload(t *testing.T) {
+	requireReleaseTools(t)
+	for _, tc := range []struct{ mode, arch, want string }{
+		{"rejected", "arm64", "status missing or not Accepted"},
+		{"pending", "amd64", "status missing or not Accepted"},
+		{"missing-status", "amd64", "status missing or not Accepted"},
+		{"missing-id", "amd64", "missing submission ID"},
+		{"bad-id", "amd64", "missing submission ID"},
+		{"malformed", "amd64", "invalid notarytool JSON"},
+		{"multiple", "amd64", "invalid notarytool JSON"},
+		{"request", "amd64", "submit failed"},
+		{"failed-with-json", "arm64", "submit failed"},
+		{"timeout", "amd64", "timed out (exit 124)"},
+		{"staple", "amd64", "stapler staple failed"},
+		{"validate", "amd64", "stapler validate failed after extraction"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			rig := newGateRig(t)
+			rig.pushTag(t, gateVersion)
+			writeTestFile(t, filepath.Join(rig.state, "release"), "draft\n")
+			writeTestFile(t, filepath.Join(rig.state, "assets", "old"), "original")
+			code, stderr := rig.release(t, []string{"FAKE_NOTARY=" + tc.mode, "FAKE_FAIL_ARCH=" + tc.arch}, "--resume", gateVersion)
+			testassert.NotEq(t, code, 0)
+			testassert.Contains(t, stderr, tc.arch+": ")
+			testassert.Contains(t, stderr, tc.want)
+			testassert.NotContains(t, stderr, "PRIVATE-TOOL-DIAGNOSTIC")
+			testassert.Eq(t, rig.releaseState(t), "draft")
+			for _, prefix := range []string{"release create", "release upload", "release edit", "api --method"} {
+				testassert.Len(t, rig.calls(t, prefix), 0, "%s calls", prefix)
+			}
+			rig.requireRemoteDirsRemoved(t)
+			rig.requireNoLeftovers(t)
+		})
+	}
+}
+
+func TestReleaseDryRunSkipsNotarization(t *testing.T) {
+	requireReleaseTools(t)
+	rig := newGateRig(t)
+	rig.publishUnsigned(t)
+	tap := rig.tapHead(t)
+	code, stderr := rig.run(t, []string{"KANDER_NOTARY_PROFILE="}, "--dry-run", gateVersion)
+	testassert.Eq(t, code, 0, "%s", stderr)
+	testassert.Eq(t, rig.tapHead(t), tap)
+	testassert.Eq(t, rig.localTags(t)+rig.originTags(t), "")
+	rig.requireNoReleaseWrites(t)
 }

@@ -63,11 +63,26 @@ The macOS packages of a GitHub Release are signed with the Developer ID Applicat
 
 macOS protects folders such as Desktop, Documents, and Downloads, and asks before a background Kander worker, or a program it starts, reads them. macOS remembers the answer for a plain executable by its path, and a Homebrew path contains the version, so a plain executable asks again after every upgrade. It remembers the answer for an application by its identifier and signing team, so the Homebrew install asks once and keeps the answer across upgrades. The first upgrade from an unsigned version asks once more.
 
-The packages are not notarized. Homebrew downloads carry no quarantine mark and run normally. Gatekeeper blocks an archive downloaded with a browser until the user allows it in System Settings or removes the mark with `xattr -d com.apple.quarantine`.
+New stable and prerelease packages after v2.0.1 require Apple notarization of both copies. Earlier downloads, including v2.0.1, have no such guarantee. Keep quarantine and Gatekeeper enabled. Verify the downloaded archive against the release's `checksums.txt` before extracting it.
 
-To check an install, run `codesign --verify --strict "$(brew --prefix kander)/Kander.app"` and `codesign -d --verbose=2 "$(brew --prefix kander)/Kander.app"` (substitute `kander-beta` for a prerelease install); the second must print `TeamIdentifier=73D5UVY728`.
+For a direct install, check the extracted file before installation. [Apple issues tickets for standalone executables](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) but does not support stapling them. Allow network access for first use and for the explicit online check. After installation, substitute `~/.local/bin/kander` for `./kander`.
 
-How a release is signed is in the "Releases" section of `AGENTS.md`.
+```sh
+codesign --verify --strict --check-notarization -R='notarized' ./kander
+./kander version
+```
+
+For Homebrew, verify the complete bundle and its stapled ticket. Substitute `kander-beta` for the formula name in a prerelease install. To check the extracted archive directly, set `app=./Kander.app`.
+
+```sh
+app="$(brew --prefix kander)/Kander.app"
+codesign --verify --strict "$app"
+codesign -d --verbose=4 "$app"
+xcrun stapler validate "$app"
+"$app/Contents/MacOS/kander" version
+```
+
+Check for `TeamIdentifier=73D5UVY728`, `Identifier=io.github.dualface.kander`, a timestamp and the `runtime` flag. Both commands should print `kander` followed by the installed version. See [Notarizing macOS releases](macos-release.md) for the signing and recovery procedure.
 
 ### Homebrew kander and other binaries
 

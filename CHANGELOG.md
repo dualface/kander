@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- macOS — New stable and prerelease packages require Apple notarization for both direct and Homebrew installs on Apple silicon and Intel. The Homebrew app includes a stapled ticket. The standalone command may need internet access on first use.
+
 ## v2.0.1 — 2026-12-26
 
 - Windows — Microsoft Store installations now skip automatic service registration during setup and `kander doctor`. Opening Kander again no longer repeats setup because scheduled tasks are missing or an older background process is running. Use `kander server start` to start a local server, or connect to a remote server.

@@ -25,9 +25,10 @@ usage: scripts/release.sh [options] <version>
   <version>      release tag v2.Y.Z (from main, updates Formula/kander.rb)
                  or v2.Y.Z-alpha|beta|rc.N (from v2, updates Formula/kander-beta.rb)
 
-Pushes the tag, waits for the Release workflow to build it, signs the macOS
+Pushes the tag, waits for the Release workflow to build it, signs and notarizes the macOS
 packages with scripts/sign-macos.sh, publishes the GitHub Release, and updates
 the Homebrew formula. KANDER_SIGN_HOST must name the macOS signing host.
+KANDER_NOTARY_PROFILE must name its notarytool keychain profile.
 
 options:
   --resume       the tag is already pushed and its release is not published yet:
@@ -119,6 +120,7 @@ cleanup() {
 		else
 			printf '\n%s is tagged but not published. Continue with:\n' "$version" >&2
 		fi
+		printf '  Set KANDER_NOTARY_PROFILE to the signing host profile before resuming an unpublished release.\n' >&2
 		printf '  KANDER_SIGN_HOST=%q scripts/release.sh --resume %s%s\n' \
 			"${KANDER_SIGN_HOST:-user@host}" "$([ "$skip_tap" -eq 0 ] || printf -- '--skip-tap ')" "$version" >&2
 	fi
@@ -164,8 +166,8 @@ publish_release() {
 	step "downloading the built packages of $version"
 	download_build "$version" "$packages"
 
-	step "signing the macOS packages"
-	"$script_dir/sign-macos.sh" --version "$bare_version" "$packages" || die "the macOS packages are not signed"
+	step "signing and notarizing the macOS packages"
+	"$script_dir/sign-macos.sh" --version "$bare_version" "$packages" || die "the macOS packages are not signed and notarized"
 	for name in "${PACKAGES[@]}"; do
 		sha="$(sha256_of "$packages/$name")" || die "could not hash $name"
 		printf '%s  %s\n' "$sha" "$name" >>"$workdir/checksums.new"
@@ -275,8 +277,8 @@ if [ "$skip_tag" -eq 0 ] && [ "$resume" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
 		printf 'skipping the release gate check (--no-test)\n' >&2
 	fi
 
-	step "checking the macOS signing host"
-	"$script_dir/sign-macos.sh" --check || die "the macOS packages cannot be signed; no tag was created"
+	step "checking macOS signing and notarization access"
+	"$script_dir/sign-macos.sh" --check || die "the macOS packages cannot be signed and notarized; no tag was created"
 
 	step "tagging $version at $local_head"
 	git tag -a "$version" -m "kander $bare_version"

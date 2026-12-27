@@ -21,12 +21,12 @@ usage: scripts/sign-macos.sh [options] --version <version> <dir>
 
   <dir>            directory with kander-darwin-arm64.tar.gz,
                    kander-darwin-amd64.tar.gz and their checksums.txt; both
-                   archives are replaced by signed ones, checksums.txt is not.
+                   archives are signed and notarized, checksums.txt is not.
                    With the release identifier, both must be the ones that the
                    Release workflow built for tag v<version>
 
 options:
-  --check          sign one temporary file on the signing host and stop
+  --check          test signing and notary access without submitting
   --version V      kander version written to Kander.app, without the leading v
   --identifier ID  code signing identifier (default: ${DEFAULT_IDENTIFIER};
                    use another one only for tests)
@@ -35,6 +35,7 @@ options:
 environment:
   KANDER_SIGN_HOST      macOS host to sign on, [user@]host for ssh (required).
                         A user must be logged in to its desktop.
+  KANDER_NOTARY_PROFILE notarytool keychain profile name on that desktop (required)
   KANDER_SIGN_IDENTITY  signing identity
                         (default: ${DEFAULT_IDENTITY})
 EOF
@@ -78,7 +79,13 @@ host="${KANDER_SIGN_HOST-}"
 identity="${KANDER_SIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 [[ "$identity" =~ ^[A-Za-z0-9][A-Za-z0-9\ .:\(\)_-]*$ ]] || die "KANDER_SIGN_IDENTITY contains unsupported characters"
 
+profile="${KANDER_NOTARY_PROFILE-}"
+[ -n "$profile" ] || die "KANDER_NOTARY_PROFILE is not set; name a notarytool keychain profile on the signing host"
+[[ "$profile" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "KANDER_NOTARY_PROFILE contains unsupported characters"
+
+session_timeout=3600
 if [ "$check" -eq 1 ]; then
+	session_timeout=180
 	[ -z "$dir$version$identifier" ] || die "--check takes no other arguments"
 	identifier="$CHECK_IDENTIFIER"
 else
@@ -164,7 +171,7 @@ deadline=$(($(date +%s) + timeout))
 while [ ! -f "$run_dir/status" ]; do
 	if [ "$(date +%s)" -ge "$deadline" ]; then
 		cat "$run_dir/log" >&2 || true
-		echo "signing did not finish within ${timeout}s" >&2
+		echo "signing and notarization did not finish within ${timeout}s" >&2
 		exit 1
 	fi
 	sleep 1
@@ -182,8 +189,8 @@ rm -rf -- "$run_dir"
 '
 
 write_worker() {
-	printf '#!/bin/bash\nidentity=%q\nidentifier=%q\nteam=%q\ncheck=%q\nshort_version=%q\n' \
-		"$identity" "$identifier" "$TEAM_ID" "$check" "$version"
+	printf '#!/bin/bash\nidentity=%q\nidentifier=%q\nteam=%q\ncheck=%q\nshort_version=%q\nprofile=%q\n' \
+		"$identity" "$identifier" "$TEAM_ID" "$check" "$version" "$profile"
 	cat <<'WORKER'
 set -euo pipefail
 run_dir="$1"
@@ -202,7 +209,7 @@ fail() {
 }
 
 sign() {
-	codesign --force --sign "$identity" --identifier "$identifier" --timestamp "$1" ||
+	codesign --force --sign "$identity" --identifier "$identifier" --timestamp --options runtime "$1" ||
 		fail "codesign failed for $1"
 }
 
@@ -214,16 +221,52 @@ verify() {
 	grep -Fxq "Identifier=$identifier" <<<"$display" || fail "the identifier of $path is not $identifier"
 	grep -Eq '^Authority=Developer ID Application: ' <<<"$display" || fail "$path is not signed with a Developer ID Application certificate"
 	grep -Eq '^Timestamp=.*[0-9]' <<<"$display" || fail "the signature of $path has no secure timestamp"
+	grep -Eq 'flags=0x[0-9a-fA-F]+\(([^,)]*,)*runtime[,)]' <<<"$display" || fail "$path lacks Hardened Runtime"
 	printf 'verified %s\n' "${path#"$run_dir"/}"
 }
+
+for tool in codesign xcrun timeout jq zip tar gzip shasum; do
+	command -v "$tool" >/dev/null || fail "missing required signing host tool: $tool"
+done
+for tool in notarytool stapler; do
+	xcrun --find "$tool" >/dev/null 2>&1 || fail "missing Xcode tool: $tool"
+done
 
 if [ "$check" -eq 1 ]; then
 	cp /usr/bin/true "$run_dir/probe"
 	chmod 755 "$run_dir/probe"
 	sign "$run_dir/probe"
 	verify "$run_dir/probe"
+	timeout -k 5s 60s xcrun notarytool history --keychain-profile "$profile" --output-format json 2>/dev/null |
+		jq -es 'length == 1 and (.[0].history | type == "array")' >/dev/null 2>&1 ||
+		fail "notarytool history failed; check KANDER_NOTARY_PROFILE in the desktop keychain and Apple connectivity"
 	exit 0
 fi
+
+digest() {
+	local sum
+	sum="$(shasum -a 256 <"$1")" || return 1
+	sum="${sum%% *}"
+	[[ "$sum" =~ ^[0-9a-f]{64}$ ]] || return 1
+	printf '%s' "$sum"
+}
+
+notarize() {
+	local archive="$run_dir/$arch.zip" result="$run_dir/$arch.json" id code=0
+	(cd "$stage" && zip -qr "$archive" kander Kander.app) || fail "$arch: cannot create submission ZIP"
+	timeout -k 10s 1500s xcrun notarytool submit "$archive" --keychain-profile "$profile" \
+		--wait --timeout 20m --output-format json >"$result" 2>/dev/null || code=$?
+	id="$(jq -ers 'select(length == 1) | .[0].id | strings |
+		select(test("\\A[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"))' "$result" 2>/dev/null)" || id=
+	if [ -n "$id" ]; then printf '%s submission %s\n' "$arch" "$id"; fi
+	[ "$code" = 0 ] || fail "$arch: notarytool submit failed or timed out (exit $code)"
+	[ -n "$id" ] || fail "$arch: invalid notarytool JSON or missing submission ID"
+	jq -e '.status == "Accepted"' "$result" >/dev/null 2>&1 ||
+		fail "$arch: notarytool status missing or not Accepted"
+	printf '%s Accepted id=%s kander-sha256=%s\n' "$arch" "$id" "$submitted_sha"
+	timeout -k 5s 120s xcrun stapler staple "$stage/Kander.app" >/dev/null 2>&1 ||
+		fail "$arch: stapler staple failed"
+}
 
 write_info_plist() {
 	cat <<PLIST
@@ -264,14 +307,27 @@ for arch in arm64 amd64; do
 	write_info_plist >"$stage/Kander.app/Contents/Info.plist"
 	sign "$stage/kander"
 	sign "$stage/Kander.app"
+	verify "$stage/kander"
+	verify "$stage/Kander.app"
+	submitted_sha="$(digest "$stage/kander")" || fail "$arch: cannot hash signed kander"
+	notarize
 
-	COPYFILE_DISABLE=1 tar --no-xattrs --format=ustar -cf "$run_dir/out/$arch.tar" -C "$stage" kander Kander.app
-	mkdir -p "$run_dir/verify/$arch"
-	tar -xf "$run_dir/out/$arch.tar" -C "$run_dir/verify/$arch"
-	verify "$run_dir/verify/$arch/kander"
-	verify "$run_dir/verify/$arch/Kander.app"
-	(cd "$run_dir/out" && shasum -a 256 "$arch.tar") >>"$run_dir/out/sha256.txt"
+	archive="$run_dir/out/$arch.tar.gz"
+	unpacked="$run_dir/verify/$arch"
+	COPYFILE_DISABLE=1 tar --no-xattrs --format=ustar -cf - -C "$stage" kander Kander.app | gzip -n >"$archive"
+	mkdir -p "$unpacked"
+	tar -xzf "$archive" -C "$unpacked"
+	verify "$unpacked/Kander.app"
+	timeout -k 5s 120s xcrun stapler validate "$unpacked/Kander.app" >/dev/null 2>&1 ||
+		fail "$arch: stapler validate failed after extraction"
+	verify "$unpacked/kander"
+	final_sha="$(digest "$unpacked/kander")" || fail "$arch: cannot hash extracted kander"
+	[ "$final_sha" = "$submitted_sha" ] || fail "$arch: kander differs from the notarized input"
+	timeout -k 5s 120s codesign --verify --strict --check-notarization -R='notarized' "$unpacked/kander" >/dev/null 2>&1 ||
+		fail "$arch: online notarization check failed for kander"
+	printf '%s verified stapled app and online kander ticket\n' "$arch"
 done
+(cd "$run_dir/out" && shasum -a 256 arm64.tar.gz amd64.tar.gz >sha256.txt)
 WORKER
 }
 
@@ -338,26 +394,26 @@ if [ "$check" -eq 0 ]; then
 fi
 
 log "signing on $host as $identifier; if a keychain dialog opens on its desktop, answer it there"
-if ! remote_bash "$run_script" "$SESSION" "$window" "$remote_dir" "$WAIT_TIMEOUT"; then
-	[ "$check" -eq 1 ] || die "signing on $host failed; the local archives are unchanged"
-	die "$host cannot sign with $identity"
+if ! remote_bash "$run_script" "$SESSION" "$window" "$remote_dir" "$session_timeout"; then
+	[ "$check" -eq 1 ] || die "signing or notarization on $host failed; the local archives are unchanged"
+	die "signing and notarization preflight failed on $host"
 fi
 
 if [ "$check" -eq 1 ]; then
-	log "$host can sign with $identity"
+	log "signing and notarization preflight succeeded on $host"
 	exit 0
 fi
 
 mkdir "$workdir/out"
 scp -q "${ssh_options[@]}" "$host:$remote_dir/out/sha256.txt" "$workdir/out/sha256.txt" || die "could not fetch the signed files from $host"
 for arch in "${ARCHES[@]}"; do
-	scp -q "${ssh_options[@]}" "$host:$remote_dir/out/$arch.tar" "$workdir/out/$arch.tar" || die "could not fetch the signed files from $host"
-	want="$(sha_for "$workdir/out/sha256.txt" "$arch.tar")" || die "$host reported no checksum for $arch.tar"
-	got="$(sha256_of "$workdir/out/$arch.tar")" || die "could not hash $arch.tar"
-	[ "$got" = "$want" ] || die "$arch.tar changed on the way from $host"
-	gzip -n -c "$workdir/out/$arch.tar" >"$dir/.kander-darwin-$arch.tar.gz.signed"
+	scp -q "${ssh_options[@]}" "$host:$remote_dir/out/$arch.tar.gz" "$workdir/out/$arch.tar.gz" || die "could not fetch the signed files from $host"
+	want="$(sha_for "$workdir/out/sha256.txt" "$arch.tar.gz")" || die "$host reported no checksum for $arch.tar.gz"
+	got="$(sha256_of "$workdir/out/$arch.tar.gz")" || die "could not hash $arch.tar.gz"
+	[ "$got" = "$want" ] || die "$arch.tar.gz changed on the way from $host"
+	mv "$workdir/out/$arch.tar.gz" "$dir/.kander-darwin-$arch.tar.gz.signed"
 done
 for arch in "${ARCHES[@]}"; do
 	mv -f -- "$dir/.kander-darwin-$arch.tar.gz.signed" "$dir/kander-darwin-$arch.tar.gz"
-	log "signed kander-darwin-$arch.tar.gz"
+	log "signed and notarized kander-darwin-$arch.tar.gz"
 done
