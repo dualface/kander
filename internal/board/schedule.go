@@ -66,8 +66,14 @@ func (g *ScheduleGraph) ensureLoaded() error {
 	g.incoming = incoming
 	g.resolveRaw = resolveRaw
 	g.resolveWait = resolveWait
-	g.waitEdges = buildCombinedWaitEdges(view, outgoing, incoming, resolveWait)
 	return nil
+}
+
+func (g *ScheduleGraph) combinedWaitEdges() map[string][]string {
+	if g.waitEdges == nil {
+		g.waitEdges = buildCombinedWaitEdges(g.view, g.outgoing, g.incoming, g.resolveWait)
+	}
+	return g.waitEdges
 }
 
 func (g *ScheduleGraph) ScheduleDependencies(task string) ([]string, error) {
@@ -83,7 +89,7 @@ func (g *ScheduleGraph) ScheduleDependencies(task string) ([]string, error) {
 			return nil, kanbanError("board.handoff_prerequisite_not_tail", task, id)
 		}
 	}
-	return deps.ExpandedTaskIDs, checkCombinedWaitCyclesWithEdges(g.waitEdges, []string{task})
+	return deps.ExpandedTaskIDs, checkCombinedWaitCyclesWithEdges(g.combinedWaitEdges(), []string{task})
 }
 
 func (r *ReadTx) ScheduleDependencies(task string) ([]string, error) {
