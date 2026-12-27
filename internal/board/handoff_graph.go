@@ -150,8 +150,9 @@ func (g *ScheduleGraph) InspectHandoffChain(taskID string, binding HandoffBindin
 	if err != nil {
 		return HandoffChainView{}, err
 	}
-	outgoing, incoming, waitEdges := g.outgoing, g.incoming, g.waitEdges
-	if rootOut != "" && outgoing[id] != rootOut {
+	outgoing, incoming := g.outgoing, g.incoming
+	temporaryEdge := rootOut != "" && outgoing[id] != rootOut
+	if temporaryEdge {
 		outgoing = maps.Clone(g.outgoing)
 		incoming = make(map[string][]string, len(g.incoming)+1)
 		for k, v := range g.incoming {
@@ -162,7 +163,6 @@ func (g *ScheduleGraph) InspectHandoffChain(taskID string, binding HandoffBindin
 			incoming[rootOut] = append(incoming[rootOut], id)
 			slices.Sort(incoming[rootOut])
 		}
-		waitEdges = buildCombinedWaitEdges(view, outgoing, incoming, g.resolveWait)
 	}
 	freeze, frozen, err := r.GetHandoffFreeze(id)
 	if err != nil {
@@ -310,6 +310,12 @@ func (g *ScheduleGraph) InspectHandoffChain(taskID string, binding HandoffBindin
 		}
 	}
 
+	var waitEdges map[string][]string
+	if temporaryEdge {
+		waitEdges = buildCombinedWaitEdges(view, outgoing, incoming, g.resolveWait)
+	} else {
+		waitEdges = g.combinedWaitEdges()
+	}
 	if err := checkCombinedWaitCyclesWithEdges(waitEdges, members); err != nil {
 		return HandoffChainView{}, err
 	}

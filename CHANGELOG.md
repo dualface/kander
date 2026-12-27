@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Performance — Checking a standalone card for handoffs now skips parsing dependencies across the board. Handoff and scheduling checks share the same wait graph when they need to detect cycles.
 - macOS — New stable and prerelease packages require Apple notarization for both direct and Homebrew installs on Apple silicon and Intel. The Homebrew app includes a stapled ticket. The standalone command may need internet access on first use.
 
 ## v2.0.1 — 2026-12-26
