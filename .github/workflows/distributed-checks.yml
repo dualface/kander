@@ -97,7 +97,9 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/winget"
           mkdir -p "$work/beta-only/manifests/d/Dualface/Kander/Beta/2.0.0-beta.1" \
-            "$work/released/manifests/d/Dualface/Kander/2.0.0"
+            "$work/released/manifests/d/Dualface/Kander/2.0.0" \
+            "$work/beta-ahead/manifests/d/Dualface/Kander/2.0.3" \
+            "$work/beta-ahead/manifests/d/Dualface/Kander/Beta/2.1.0-beta.1"
           zero=0000000000000000000000000000000000000000000000000000000000000000
           printf '%s  kander-windows-amd64.zip\n%s  kander-windows-arm64.zip\n' "$zero" "$zero" > "$work/checksums.txt"
           dry() { ./scripts/sync-winget.sh --dry-run --checksums "$work/checksums.txt" --release-date 2026-01-01 "$@"; }
@@ -110,9 +112,18 @@ jobs:
           done
           stable="$(dry --existing-tree "$work/beta-only" v2.1.0)"
           grep -qx 'path: manifests/d/Dualface/Kander/2.1.0' <<< "$stable"
+          grep -qx 'path: manifests/d/Dualface/Kander/Beta/2.1.0' <<< "$stable"
           grep -qx 'PackageIdentifier: Dualface.Kander' <<< "$stable"
+          grep -qx 'PackageIdentifier: Dualface.Kander.Beta' <<< "$stable"
           grep -qx 'pr_kind: New package' <<< "$stable"
+          grep -qx 'pr_kind: New version' <<< "$stable"
+          ! grep -qF 'Prerelease' <<< "$stable"
           grep -qx 'pr_kind: New version' <<< "$(dry --existing-tree "$work/released" v2.1.0)"
+          ahead="$(dry --existing-tree "$work/beta-ahead" v2.0.4)"
+          grep -qx 'path: manifests/d/Dualface/Kander/2.0.4' <<< "$ahead"
+          grep -qx 'action: submit' <<< "$ahead"
+          grep -qx 'action: skip' <<< "$ahead"
+          grep -qF 'already has newer version 2.1.0-beta.1 than 2.0.4' <<< "$ahead"
           beta="$(dry --existing-tree "$work/beta-only" v2.1.0-beta.3)"
           grep -qx 'path: manifests/d/Dualface/Kander/Beta/2.1.0-beta.3' <<< "$beta"
           grep -qx 'PackageIdentifier: Dualface.Kander.Beta' <<< "$beta"
