@@ -203,7 +203,7 @@ The formal toolchain check needs elan (Lean from `formal/lean-toolchain`) and ne
 scripts/formal-check.sh
 ```
 
-The only Python in the repository is the read-only stats tool in `scripts/production-stats/` (standard library only, outside `go test`). There is no coverage threshold. Tests must isolate themselves in temporary directories and never rewrite the user's real board or `$HOME` configuration.
+The read-only Python tools in `scripts/production-stats/` and `scripts/execution-tokens/` use only the standard library and run outside `go test`. Run `python3 -IB -m unittest discover -s scripts/execution-tokens` for execution token measurements. There is no coverage threshold. Tests must isolate themselves in temporary directories and never rewrite the user's real board or `$HOME` configuration.
 
 Packages whose test binaries link `internal/launch` must end `TestMain` with `os.Exit(testtemp.Run(m))`, which uses a private directory below the resolved `/tmp` instead of the inherited `TMPDIR` on Linux and macOS, as enforced for all linking packages by `internal/testtemp`'s `TestLaunchTestBinariesUseTestTemp`.
 
@@ -259,6 +259,7 @@ Go runtime writes of configuration, board migration, the review runtime, Git exc
 
 ## Documentation Index
 
+- [Execution token measurements](scripts/execution-tokens/usage.md) covers local data selection, rule fingerprints, counter reconciliation and comparison groups.
 - [What's New in Kander 2.0](docs/whats-new-2.0.md): overview of Kander 2.0 highlights, differences from 1.x, detailed documentation links, and event hooks (`kander hook`), with Simplified Chinese (`-cn`), Traditional Chinese (`-tw`), Japanese (`-ja`), and Korean (`-ko`) translations.
 - [Upgrading Kander from 1.x to 2.0](docs/upgrade-v1-to-v2.md): upgrading from Kander 1.x to 2.0, one-key TUI import and the 3-step `kander migrate` wizard, configuration and Project Policy boundaries, importing `kanban/` boards, and troubleshooting, with Simplified Chinese (`-cn`) and Japanese (`-ja`) translations.
 - [Request cards](docs/request-cards.md): optional creation descriptions, protected request records, validation, and list and access facts.
