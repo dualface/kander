@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## v2.0.2 — 2026-12-27
 
+- Languages — The CLI, TUI, and Web interface now support Traditional Chinese (`tw`) and Korean (`ko`).
 - Performance — Checking a standalone card for handoffs now skips parsing dependencies across the board. Handoff and scheduling checks share the same wait graph when they need to detect cycles.
 - Server — Retrying a successful project rename with the same idempotency key now delivers a pending `project.renamed` event once the event store recovers. The retry returns the original result without repeating the rename or duplicating the event.
 - macOS — New stable and prerelease packages require Apple notarization for both direct and Homebrew installs on Apple silicon and Intel. The Homebrew app includes a stapled ticket. The standalone command may need internet access on first use.
 - Codex — Built-in sessions and reviews now use `--no-daemon` to avoid sharing an app-server. [Upgrade older CLIs and update custom definitions](docs/agent-definitions.md#codex-cli-compatibility) to use this option.
 - Added a [local measurement script](scripts/execution-tokens/usage.md) for comparing executor token counts before and after phased rule loading.
+- Documentation — Clarified how remote starts select a launcher when a standalone card uses `--launcher auto`. Removed outdated PDF and PowerPoint copies of the guides.
 
 ## v2.0.1 — 2026-12-26
 
