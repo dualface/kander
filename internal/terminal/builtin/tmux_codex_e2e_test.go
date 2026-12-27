@@ -26,19 +26,8 @@ import (
 	"github.com/dualface/kander/v2/internal/worker"
 )
 
-// realCodexEnv opts into TestTmuxDeliverTextSubmitsRealCodexTurn. The test
-// spends model quota and needs a logged-in Codex, so CI never sets it.
 const realCodexEnv = "KANDER_REAL_CODEX_E2E"
 
-// TestTmuxDeliverTextSubmitsRealCodexTurn delivers a notify-style line to a
-// real Codex TUI through the built-in tmux definition and requires the
-// acknowledgement marker that only the agent can print. The delivered line
-// names a file instead of carrying the marker, so an unsubmitted composer
-// cannot satisfy the test.
-//
-// Optional settings: KANDER_REAL_CODEX_DIR is the working directory, which
-// Codex must already trust (default: the module root); KANDER_REAL_CODEX_MODEL
-// selects the model.
 func TestTmuxDeliverTextSubmitsRealCodexTurn(t *testing.T) {
 	conn, backend, pane, _ := startRealCodexPane(t)
 
@@ -66,13 +55,12 @@ func startRealCodexPane(t *testing.T, initialPrompt ...string) (terminal.Conn, t
 		testassert.NoErr(t, err)
 		dir = root
 	}
-	codex := []string{"codex", "--sandbox", "read-only"}
+	codex := []string{"codex", "--no-daemon", "--sandbox", "read-only"}
 	if model := os.Getenv("KANDER_REAL_CODEX_MODEL"); model != "" {
 		codex = append(codex, "--model", model)
 	}
 	codex = append(codex, initialPrompt...)
 
-	// A private tmux server keeps the test away from the user's sessions.
 	socket := "kander-e2e-" + randomHex(t, 4)
 	conn := terminal.Conn{Program: "tmux", Run: func(ctx context.Context, program string, args []string) (probe.Result, error) {
 		return terminal.SpawnRunner(ctx, program, append([]string{"-L", socket}, args...))
@@ -91,8 +79,6 @@ func startRealCodexPane(t *testing.T, initialPrompt ...string) (terminal.Conn, t
 	backend, err := builtin.DefinitionBackend(builtin.Tmux, builtin.Tmux, os.Getenv)
 	testassert.NoErr(t, err)
 
-	// Wait for the composer. A hooks review dialog is skipped once with Esc,
-	// which continues without trusting any hook.
 	skipped := false
 	waitPane(t, conn, backend, pane, 90*time.Second, func(text string) bool {
 		if !skipped && strings.Contains(text, "Continue without trusting") {
@@ -137,8 +123,6 @@ func TestTmuxWorkerSubmitsRealCodexRequests(t *testing.T) {
 		deliverRealCodexRequest(t, window, ref, strings.Repeat("中", 4096), worker.Resolve)
 	})
 	t.Run("busy with another turn", func(t *testing.T) {
-		// Start the unrelated turn from argv. It isn't itself a test of the
-		// worker's typing, and must not depend on a previous turn settling.
 		const initial = "Run sleep 25 in the shell now to simulate ongoing work. Then reply with BUSY-TURN-ENDED."
 		conn, backend, pane, tmux := startRealCodexPane(t, initial)
 		window, ref := routeWorkerToTestPane(t, pane, tmux)
@@ -154,8 +138,6 @@ func TestTmuxWorkerSubmitsRealCodexRequests(t *testing.T) {
 			}
 			prompt := target.Prompt
 			target.Prompt = func(line string) error {
-				// The footer can disappear briefly between model and tool
-				// events. Look for a live turn again immediately before typing.
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 				defer cancel()
 				ticker := time.NewTicker(100 * time.Millisecond)
@@ -181,8 +163,6 @@ func TestTmuxWorkerSubmitsRealCodexRequests(t *testing.T) {
 
 func routeWorkerToTestPane(t *testing.T, pane string, tmux func(...string) string) (window, ref string) {
 	t.Helper()
-	// The production resolver runs tmux itself. Route its commands to the
-	// test socket rather than to the user's tmux server.
 	t.Setenv("TMUX", strings.TrimSpace(tmux("display-message", "-p", "-t", pane, "#{socket_path},#{pid},0")))
 	t.Setenv("TMUX_PANE", pane)
 	ref = "request-test-" + randomHex(t, 4)
@@ -245,8 +225,6 @@ func deliverRealCodexRequest(t *testing.T, window, ref, message string, resolve 
 		testassert.CheckNoErr(t, <-workerDone)
 	})
 
-	// The worker enforces the 120-second window from typing. Allow time
-	// for the worker to start, resolve the target and write the receipt.
 	readCtx, stop := context.WithTimeout(ctx, 135*time.Second)
 	defer stop()
 	var last string

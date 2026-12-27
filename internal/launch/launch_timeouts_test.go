@@ -571,7 +571,8 @@ func (r bareResume) requireWarning(t *testing.T, task, want string) {
 
 func (r bareResume) requireNewSessionCommand(t *testing.T) {
 	t.Helper()
-	testassert.NotContains(t, r.command, "/codex resume ", "the agent command resumes a session")
+	testassert.Contains(t, r.command, "/codex --no-daemon --model ")
+	testassert.NotContains(t, r.command, " resume ", "the agent command resumes a session")
 	requireNoEmptyArgument(t, r.command)
 }
 
@@ -611,7 +612,7 @@ func TestNativeResumeContinuesTheProvenBareCodexSession(t *testing.T) {
 	session, task, old := bareCodexExecution(t, "bare-codex-proven", nil)
 	writeLaunchRolloutOf(t, old, "proven-codex-session")
 	resumed := resumeNatively(t, task, "caps-unmarked-bare", "g2")
-	testassert.False(t, !strings.Contains(resumed.command, "/codex resume ") || !strings.Contains(resumed.command, " proven-codex-session ") && !strings.Contains(resumed.command, " proven-codex-session'"), "the agent command does not resume the proven session: %s", resumed.command)
+	testassert.False(t, !strings.Contains(resumed.command, "/codex --no-daemon resume ") || !strings.Contains(resumed.command, " proven-codex-session ") && !strings.Contains(resumed.command, " proven-codex-session'"), "the agent command does not resume the proven session: %s", resumed.command)
 	requireNoEmptyArgument(t, resumed.command)
 	requireLaunchPrompt(t, task, true)
 	requireResumedSession(t, session, task, old, "codex proven-codex-session")
@@ -720,6 +721,6 @@ func TestNativeResumeOfABareSessionOnAMarkingLauncherRecordsTheNewSession(t *tes
 	again := resumeNatively(t, task, marking, "g3")
 	identity := config.Text("launch.start_identity_changed")
 	testassert.False(t, slices.ContainsFunc(again.warnings, func(w string) bool { return strings.Contains(w, identity) }), "the next resume reported a changed identity: %q", again.warnings)
-	testassert.False(t, !strings.Contains(again.command, "/codex resume ") || !strings.Contains(again.command, " "+launchedCodexSession+" ") && !strings.Contains(again.command, " "+launchedCodexSession+"'"), "the next resume does not continue the new session: %s", again.command)
+	testassert.False(t, !strings.Contains(again.command, "/codex --no-daemon resume ") || !strings.Contains(again.command, " "+launchedCodexSession+" ") && !strings.Contains(again.command, " "+launchedCodexSession+"'"), "the next resume does not continue the new session: %s", again.command)
 	requireResumedSession(t, session, task, prior, want)
 }

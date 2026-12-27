@@ -121,12 +121,27 @@ func TestCleanReviewReturnsReport(t *testing.T) {
 	testassert.Contains(t, out, "QA-1 没有发现问题", "out")
 }
 
+func TestCodexRejectsNoDaemonWithoutRetry(t *testing.T) {
+	h := newCodexHarness(t)
+	writeFake(t, h.fake, `#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> "$FAKE_CODEX_ARGV"
+echo "unexpected argument '--no-daemon'" >&2
+exit 2
+`)
+	code, _, stderr := h.defaultReview()
+	testassert.Eq(t, code, 2, "stderr=%s", stderr)
+	testassert.Contains(t, stderr, "unexpected argument '--no-daemon'")
+	testassert.Eq(t, readFile(t, h.argvLog), "--no-daemon exec\n")
+}
+
 func TestCodexIsolationFlags(t *testing.T) {
 	h := newCodexHarness(t)
 	code, _, err := h.defaultReview()
 	testassert.Eq(t, code, 0, "code=%d err=%s", code, err)
 	argv := strings.Split(strings.TrimRight(readFile(t, h.argvLog), "\n"), "\n")
-	testassert.Eq(t, argv[0], "exec", "argv0")
+	testassert.Eq(t, argv[0], "--no-daemon", "global option")
+	testassert.Eq(t, argv[1], "exec", "subcommand")
+	testassert.Eq(t, argv[len(argv)-1], "-", "read instruction from stdin")
 	assertArg(t, argv, "--sandbox", "read-only")
 	testassert.True(t, contains(argv, "--ephemeral"), "missing --ephemeral")
 	assertArg(t, argv, "--cd", h.repoReal)
