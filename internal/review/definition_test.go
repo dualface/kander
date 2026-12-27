@@ -101,7 +101,7 @@ func previousBuiltinArgv(t *testing.T, agent, model, effort, root, runtime, outp
 	}
 	switch agent {
 	case "codex":
-		return append(append([]string{"exec", "--cd", root}, modelArgs...),
+		return append(append([]string{"--no-daemon", "exec", "--cd", root}, modelArgs...),
 			"--sandbox", "read-only",
 			"--ephemeral",
 			"--config", `model_reasoning_effort="`+effort+`"`,

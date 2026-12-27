@@ -3,6 +3,7 @@
 ## Unreleased
 
 - macOS — New stable and prerelease packages require Apple notarization for both direct and Homebrew installs on Apple silicon and Intel. The Homebrew app includes a stapled ticket. The standalone command may need internet access on first use.
+- Codex — Built-in sessions and reviews now use `--no-daemon` to avoid sharing an app-server. [Upgrade older CLIs and update custom definitions](docs/agent-definitions.md#codex-cli-compatibility) to use this option.
 
 ## v2.0.1 — 2026-12-26
 
