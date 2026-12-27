@@ -133,6 +133,40 @@ func SelectUpgradeTarget(current, latestStable, latestPrerelease string) (string
 	return "", false
 }
 
+func SelectUpgradeTargetForInstall(method InstallMethod, formula, current, latestStable, latestPrerelease string) (string, bool) {
+	if method != InstallMethodHomebrew {
+		return SelectUpgradeTarget(current, latestStable, latestPrerelease)
+	}
+	cur, curKind := classifyReleaseVersion(current)
+	if curKind == versionKindNone {
+		return "", false
+	}
+	stable, stableKind := classifyReleaseVersion(latestStable)
+	pre, preKind := classifyReleaseVersion(latestPrerelease)
+	switch formula {
+	case BrewFormulaStable:
+		if stableKind == versionKindStable && version.Compare(stable, cur) > 0 {
+			return stable, false
+		}
+		return "", false
+	case BrewFormulaBeta:
+		best := ""
+		bestPrerelease := false
+		if stableKind == versionKindStable && version.Compare(stable, cur) > 0 {
+			best = stable
+		}
+		if preKind == versionKindPrerelease && version.Compare(pre, cur) > 0 {
+			if best == "" || version.Compare(pre, best) > 0 {
+				best = pre
+				bestPrerelease = true
+			}
+		}
+		return best, bestPrerelease
+	default:
+		return SelectUpgradeTarget(current, latestStable, latestPrerelease)
+	}
+}
+
 func DetectInstallMethod() (InstallMethod, string) {
 	if Packaged() {
 		return InstallMethodStore, ""
@@ -337,7 +371,7 @@ func CheckUpgradeReminder(ctx context.Context) (*UpgradeReminder, error) {
 }
 
 func reminderFromCatalog(goos, goarch string, method InstallMethod, formula, current, latestStable, latestPrerelease string) *UpgradeReminder {
-	target, targetPrerelease := SelectUpgradeTarget(current, latestStable, latestPrerelease)
+	target, targetPrerelease := SelectUpgradeTargetForInstall(method, formula, current, latestStable, latestPrerelease)
 	if target == "" {
 		return nil
 	}

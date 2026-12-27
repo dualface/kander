@@ -8,7 +8,6 @@
   "upgrade.label_target": "대상 버전",
   "upgrade.method_direct": "직접 다운로드",
   "upgrade.method_homebrew": "Homebrew ({{.V0}})",
-  "upgrade.note_brew_switch": "Formula {{.V0}}이 {{.V1}}과 충돌하므로 명령 실행 시 {{.V0}}을 먼저 제거한 뒤 {{.V1}}을 설치합니다.",
   "upgrade.note_data_preserved": "칸반 데이터와 설정은 그대로 보존됩니다.",
   "upgrade.note_exit_first": "명령을 실행하기 전에 실행 중인 Kander를 종료하세요.",
   "upgrade.note_manual_docs": "Homebrew를 사용하지 않으려면 업그레이드 가이드를 참고하세요: {{.V0}}",

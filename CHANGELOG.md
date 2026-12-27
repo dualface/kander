@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Releases — `scripts/sync-winget.sh` now submits stable `v2.Y.Z` releases to both `Dualface.Kander` and `Dualface.Kander.Beta` using the same release assets and checksums (without prerelease notes on Beta), while prereleases update only `Dualface.Kander.Beta`. Each channel checks both upstream `microsoft/winget-pkgs` and its open pull request by SemVer and skips when a newer version is already present, preserving ahead-of-stable Beta versions and allowing safe reruns after a partial channel failure.
+- TUI / Upgrade reminder — Homebrew installs now keep their detected formula channel instead of inferring channel from the target version's prerelease flag. `dualface/tap/kander-beta` selects the highest strictly newer published stable or prerelease version (including advancing to newer prereleases even while running a stable binary) and always suggests `brew upgrade dualface/tap/kander-beta` without prompting to uninstall or switch formulas, while `dualface/tap/kander` tracks only newer stable releases and always upgrades `dualface/tap/kander`; direct download selection and Store/WinGet/dev/embedded exemptions remain unchanged.
 
 ## v2.0.2 — 2026-12-27
 

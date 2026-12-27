@@ -117,6 +117,54 @@ func TestSelectUpgradeTarget(t *testing.T) {
 	}
 }
 
+func TestSelectUpgradeTargetForInstall(t *testing.T) {
+	cases := []struct {
+		name             string
+		method           InstallMethod
+		formula          string
+		current          string
+		latestStable     string
+		latestPrerelease string
+		wantTarget       string
+		wantPrerelease   bool
+	}{
+		{"beta_both_behind_stable_203", InstallMethodHomebrew, BrewFormulaBeta, "2.0.2", "2.0.3", "2.0.0-rc.6", "2.0.3", false},
+		{"beta_on_stable_advances_to_next_beta", InstallMethodHomebrew, BrewFormulaBeta, "2.0.3", "2.0.3", "2.1.0-beta.1", "2.1.0-beta.1", true},
+		{"beta_on_stable_next_series_beta_beats_old_patch", InstallMethodHomebrew, BrewFormulaBeta, "2.0.3", "2.0.4", "2.1.0-beta.1", "2.1.0-beta.1", true},
+		{"beta_never_downgrades_to_old_patch", InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-beta.1", "2.0.4", "2.1.0-beta.1", "", false},
+		{"beta_advances_beta1_to_beta2", InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-beta.1", "2.0.4", "2.1.0-beta.2", "2.1.0-beta.2", true},
+		{"beta_advances_beta2_to_beta10", InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-beta.2", "2.0.4", "2.1.0-beta.10", "2.1.0-beta.10", true},
+		{"beta_advances_beta10_to_rc1", InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-beta.10", "2.0.4", "2.1.0-rc.1", "2.1.0-rc.1", true},
+		{"beta_same_base_stable_beats_rc", InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-rc.1", "2.1.0", "2.1.0-rc.2", "2.1.0", false},
+		{"beta_rc_to_same_base_stable", InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-rc.1", "2.1.0", "2.1.0-rc.1", "2.1.0", false},
+		{"beta_next_series_beta_beats_older_stable", InstallMethodHomebrew, BrewFormulaBeta, "2.0.0-rc.4", "2.0.0", "2.1.0-beta.1", "2.1.0-beta.1", true},
+		{"beta_on_210_ignores_older_candidates", InstallMethodHomebrew, BrewFormulaBeta, "2.1.0", "2.0.4", "2.1.0-rc.1", "", false},
+		{"beta_on_210_advances_to_220_beta1", InstallMethodHomebrew, BrewFormulaBeta, "2.1.0", "2.1.0", "2.2.0-beta.1", "2.2.0-beta.1", true},
+		{"beta_dev_excluded", InstallMethodHomebrew, BrewFormulaBeta, "2.0.3-2-g1234abc", "2.0.4", "2.1.0-beta.1", "", false},
+		{"stable_advances_to_203", InstallMethodHomebrew, BrewFormulaStable, "2.0.2", "2.0.3", "2.0.0-rc.6", "2.0.3", false},
+		{"stable_ignores_210_beta1", InstallMethodHomebrew, BrewFormulaStable, "2.0.3", "2.0.3", "2.1.0-beta.1", "", false},
+		{"stable_advances_to_204_ignoring_beta", InstallMethodHomebrew, BrewFormulaStable, "2.0.3", "2.0.4", "2.1.0-beta.1", "2.0.4", false},
+		{"stable_advances_to_210", InstallMethodHomebrew, BrewFormulaStable, "2.0.4", "2.1.0", "2.1.0-rc.1", "2.1.0", false},
+		{"stable_ignores_older_stable_and_newer_beta", InstallMethodHomebrew, BrewFormulaStable, "2.1.0", "2.0.4", "2.2.0-beta.1", "", false},
+		{"stable_skew_prerelease_binary_ignores_prerelease", InstallMethodHomebrew, BrewFormulaStable, "2.0.0-rc.4", "1.6.6", "2.0.0-rc.5", "", false},
+		{"stable_skew_prerelease_binary_takes_stable_only", InstallMethodHomebrew, BrewFormulaStable, "2.0.0-rc.4", "2.0.0", "2.1.0-beta.1", "2.0.0", false},
+		{"direct_stable_ignores_beta", InstallMethodDirect, "", "2.0.3", "2.0.3", "2.1.0-beta.1", "", false},
+		{"direct_prerelease_prefers_stable_over_higher_beta", InstallMethodDirect, "", "2.0.0-rc.4", "2.0.0", "2.1.0-beta.1", "2.0.0", false},
+		{"direct_prerelease_takes_newer_prerelease", InstallMethodDirect, "", "2.0.0-rc.4", "1.6.6", "2.0.0-rc.5", "2.0.0-rc.5", true},
+		{"brew_unknown_formula_falls_back_to_default", InstallMethodHomebrew, "", "2.0.3", "2.0.3", "2.1.0-beta.1", "", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, pre := SelectUpgradeTargetForInstall(tc.method, tc.formula, tc.current, tc.latestStable, tc.latestPrerelease)
+			if got != tc.wantTarget || pre != tc.wantPrerelease {
+				t.Fatalf("SelectUpgradeTargetForInstall(%q, %q, %q, %q, %q) = (%q, %v), want (%q, %v)",
+					tc.method, tc.formula, tc.current, tc.latestStable, tc.latestPrerelease, got, pre, tc.wantTarget, tc.wantPrerelease)
+			}
+		})
+	}
+}
+
 func TestParseUpgradeReleases(t *testing.T) {
 	body := `[
 		{"tag_name": "v2.0.0-rc.5", "draft": true, "prerelease": true},
@@ -307,6 +355,106 @@ func TestCheckUpgradeReminderCacheAndRecompare(t *testing.T) {
 	}
 }
 
+func TestCheckUpgradeReminderHomebrewChannelMatrix(t *testing.T) {
+	var body atomic.Value
+	var hits atomic.Int32
+	body.Store(`[
+		{"tag_name":"v2.0.3","draft":false,"prerelease":false},
+		{"tag_name":"v2.0.0-rc.6","draft":false,"prerelease":true}
+	]`)
+	_, nowPtr := setupUpgradeCheckTest(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body.Load().(string)))
+	})
+
+	const (
+		wantStableCmd = "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r"
+		wantBetaCmd   = "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander-beta && hash -r"
+	)
+
+	assertCheck := func(t *testing.T, method InstallMethod, formula, cur, wantTarget string, wantPre bool, wantCmd string) {
+		t.Helper()
+		upgradeDetectMethod = func() (InstallMethod, string) { return method, formula }
+		version.Version = cur
+		rem, err := CheckUpgradeReminder(t.Context())
+		if err != nil {
+			t.Fatalf("CheckUpgradeReminder error: %v", err)
+		}
+		if wantTarget == "" {
+			if rem != nil {
+				t.Fatalf("got reminder %+v, want nil", rem)
+			}
+			return
+		}
+		if rem == nil {
+			t.Fatalf("got nil reminder, want target %s", wantTarget)
+		}
+		if rem.Target != wantTarget || rem.TargetPrerelease != wantPre || rem.Formula != formula || rem.Command != wantCmd {
+			t.Fatalf("got %+v, want target=%s pre=%v formula=%s cmd=%q", rem, wantTarget, wantPre, formula, wantCmd)
+		}
+	}
+
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.0.2", "2.0.3", false, wantBetaCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaStable, "2.0.2", "2.0.3", false, wantStableCmd)
+	if hits.Load() != 1 {
+		t.Fatalf("expected second check to use cache, hits=%d", hits.Load())
+	}
+
+	*nowPtr = nowPtr.Add(25 * time.Hour)
+	body.Store(`[
+		{"tag_name":"v2.0.3","draft":false,"prerelease":false},
+		{"tag_name":"v2.1.0-beta.1","draft":false,"prerelease":true}
+	]`)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.0.3", "2.1.0-beta.1", true, wantBetaCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.0.3", "2.1.0-beta.1", true, wantBetaCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaStable, "2.0.3", "", false, "")
+	assertCheck(t, InstallMethodDirect, "", "2.0.3", "", false, "")
+	if hits.Load() != 2 {
+		t.Fatalf("expected cache reuse across channel re-compares, hits=%d", hits.Load())
+	}
+
+	*nowPtr = nowPtr.Add(25 * time.Hour)
+	body.Store(`[
+		{"tag_name":"v2.0.4","draft":false,"prerelease":false},
+		{"tag_name":"v2.1.0-beta.1","draft":false,"prerelease":true}
+	]`)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaStable, "2.0.3", "2.0.4", false, wantStableCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-beta.1", "", false, "")
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.0.3", "2.1.0-beta.1", true, wantBetaCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaStable, "2.0.0-rc.4", "2.0.4", false, wantStableCmd)
+
+	*nowPtr = nowPtr.Add(25 * time.Hour)
+	body.Store(`[
+		{"tag_name":"v2.0.4","draft":false,"prerelease":false},
+		{"tag_name":"v2.1.0-beta.2","draft":false,"prerelease":true},
+		{"tag_name":"v2.1.0-beta.10","draft":false,"prerelease":true},
+		{"tag_name":"v2.1.0-rc.1","draft":false,"prerelease":true}
+	]`)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-beta.1", "2.1.0-rc.1", true, wantBetaCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-beta.2", "2.1.0-rc.1", true, wantBetaCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-beta.10", "2.1.0-rc.1", true, wantBetaCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaStable, "2.0.4", "", false, "")
+
+	*nowPtr = nowPtr.Add(25 * time.Hour)
+	body.Store(`[
+		{"tag_name":"v2.1.0","draft":false,"prerelease":false},
+		{"tag_name":"v2.1.0-rc.1","draft":false,"prerelease":true},
+		{"tag_name":"v2.0.4","draft":false,"prerelease":false}
+	]`)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.1.0-rc.1", "2.1.0", false, wantBetaCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaStable, "2.0.4", "2.1.0", false, wantStableCmd)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaBeta, "2.1.0", "", false, "")
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaStable, "2.1.0", "", false, "")
+
+	*nowPtr = nowPtr.Add(25 * time.Hour)
+	body.Store(`[
+		{"tag_name":"v1.6.6","draft":false,"prerelease":false},
+		{"tag_name":"v2.0.0-rc.5","draft":false,"prerelease":true}
+	]`)
+	assertCheck(t, InstallMethodHomebrew, BrewFormulaStable, "2.0.0-rc.4", "", false, "")
+}
+
 func TestCheckUpgradeReminderIOFailureAndInvalidCache(t *testing.T) {
 	var mode atomic.Int32
 	var hits atomic.Int32
@@ -428,16 +576,25 @@ func TestDetectInstallMethod(t *testing.T) {
 	tmp := t.TempDir()
 
 	if runtime.GOOS != "windows" {
-		cellarBin := filepath.Join(tmp, "homebrew", "Cellar", "kander-beta", "2.0.0-rc.4", "Kander.app", "Contents", "MacOS", binaryName())
-		if err := os.MkdirAll(filepath.Dir(cellarBin), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cellarBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		lookupExecutable = func() (string, error) { return cellarBin, nil }
-		if m, f := DetectInstallMethod(); m != InstallMethodHomebrew || f != BrewFormulaBeta {
-			t.Fatalf("homebrew beta: got (%q, %q)", m, f)
+		for _, tc := range []struct {
+			formula string
+			ver     string
+		}{
+			{BrewFormulaBeta, "2.0.0-rc.4"},
+			{BrewFormulaBeta, "2.0.3"},
+			{BrewFormulaStable, "2.0.3"},
+		} {
+			cellarBin := filepath.Join(tmp, "homebrew", "Cellar", tc.formula, tc.ver, "Kander.app", "Contents", "MacOS", binaryName())
+			if err := os.MkdirAll(filepath.Dir(cellarBin), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cellarBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			lookupExecutable = func() (string, error) { return cellarBin, nil }
+			if m, f := DetectInstallMethod(); m != InstallMethodHomebrew || f != tc.formula {
+				t.Fatalf("homebrew %s %s: got (%q, %q)", tc.formula, tc.ver, m, f)
+			}
 		}
 	}
 
@@ -505,7 +662,7 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved"},
 		},
 		{
-			name:             "brew_beta_to_stable",
+			name:             "brew_beta_stable_target",
 			goos:             "darwin",
 			goarch:           "arm64",
 			method:           InstallMethodHomebrew,
@@ -513,8 +670,20 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 			current:          "2.0.0-rc.4",
 			target:           "2.0.0",
 			targetPrerelease: false,
-			wantCommand:      "brew update && brew trust dualface/tap && brew uninstall kander-beta && hash -r && brew install dualface/tap/kander",
-			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved", "upgrade.note_brew_switch"},
+			wantCommand:      "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander-beta && hash -r",
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved"},
+		},
+		{
+			name:             "brew_beta_from_stable_to_prerelease",
+			goos:             "linux",
+			goarch:           "amd64",
+			method:           InstallMethodHomebrew,
+			installedFormula: BrewFormulaBeta,
+			current:          "2.0.3",
+			target:           "2.1.0-beta.1",
+			targetPrerelease: true,
+			wantCommand:      "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander-beta && hash -r",
+			wantNoteKeys:     []string{"upgrade.note_exit_first", "upgrade.note_data_preserved"},
 		},
 		{
 			name:             "direct_linux_prerelease",
@@ -593,11 +762,23 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 					t.Errorf("command mentions forbidden %q: %s", bad, rem.Command)
 				}
 			}
+			if tc.method == InstallMethodHomebrew {
+				wantFormula := tc.installedFormula
+				if wantFormula == "" {
+					wantFormula = BrewFormulaStable
+				}
+				if rem.Formula != wantFormula || rem.TargetPrerelease != tc.targetPrerelease {
+					t.Errorf("formula=%q targetPrerelease=%v, want (%q, %v)", rem.Formula, rem.TargetPrerelease, wantFormula, tc.targetPrerelease)
+				}
+				if strings.Contains(rem.Command, "uninstall") {
+					t.Errorf("homebrew upgrade command must not uninstall: %q", rem.Command)
+				}
+			}
 			for i, note := range rem.Notes {
 				if note.Key != tc.wantNoteKeys[i] {
 					t.Errorf("note[%d] = %q, want %q", i, note.Key, tc.wantNoteKeys[i])
 				}
-				for _, lang := range []string{"en", "cn", "ja"} {
+				for _, lang := range []string{"en", "cn", "tw", "ja", "ko"} {
 					rendered := i18n.Text(lang, note.Key, note.Args...)
 					if rendered == note.Key || rendered == "" {
 						t.Errorf("untranslated note %s in %s", note.Key, lang)
@@ -613,6 +794,12 @@ func TestBuildUpgradeReminderAllRows(t *testing.T) {
 		})
 	}
 
+	if rem, ok := BuildUpgradeReminder("linux", "amd64", InstallMethodHomebrew, "kander-other", "2.0.0", "2.0.1", false); ok || rem != nil {
+		t.Fatalf("unknown homebrew formula should fail")
+	}
+	if rem, ok := BuildUpgradeReminder("linux", "amd64", InstallMethodHomebrew, BrewFormulaStable, "2.0.0-rc.4", "2.0.0-rc.5", true); ok || rem != nil {
+		t.Fatalf("stable homebrew formula must reject prerelease target")
+	}
 	if rem, ok := BuildUpgradeReminder("windows", "386", InstallMethodDirect, "", "2.0.0", "2.0.1", false); ok || rem != nil {
 		t.Fatalf("unsupported windows arch should fail")
 	}

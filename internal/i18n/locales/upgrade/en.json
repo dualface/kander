@@ -8,7 +8,6 @@
   "upgrade.label_target": "Target version",
   "upgrade.method_direct": "Direct download",
   "upgrade.method_homebrew": "Homebrew ({{.V0}})",
-  "upgrade.note_brew_switch": "Formula {{.V0}} conflicts with {{.V1}}, so the command uninstalls {{.V0}} before installing {{.V1}}.",
   "upgrade.note_data_preserved": "Your kanban data and configuration will be preserved.",
   "upgrade.note_exit_first": "Exit running Kander before executing the command.",
   "upgrade.note_manual_docs": "Prefer not to use Homebrew? See the upgrade guide: {{.V0}}",

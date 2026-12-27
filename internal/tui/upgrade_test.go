@@ -240,6 +240,85 @@ func TestUpgradeDialogInteractionsAndCopy(t *testing.T) {
 	}
 }
 
+func TestUpgradeDialogHomebrewChannelDisplayAndCopy(t *testing.T) {
+	cases := []struct {
+		name             string
+		formula          string
+		current, target  string
+		targetPrerelease bool
+		wantCmd          string
+		wantContains     []string
+		forbidContains   []string
+	}{
+		{
+			name:             "beta_rc_to_stable_stays_on_beta_formula",
+			formula:          install.BrewFormulaBeta,
+			current:          "2.0.0-rc.4",
+			target:           "2.0.0",
+			targetPrerelease: false,
+			wantCmd:          "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander-beta && hash -r",
+			wantContains:     []string{"v2.0.0-rc.4", "v2.0.0", "Homebrew (kander-beta)", "brew upgrade dualface/tap/kander-beta"},
+			forbidContains:   []string{"brew uninstall", "brew install dualface/tap/kander"},
+		},
+		{
+			name:             "beta_stable_to_next_beta_stays_on_beta_formula",
+			formula:          install.BrewFormulaBeta,
+			current:          "2.0.3",
+			target:           "2.1.0-beta.1",
+			targetPrerelease: true,
+			wantCmd:          "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander-beta && hash -r",
+			wantContains:     []string{"v2.0.3", "v2.1.0-beta.1", "Homebrew (kander-beta)", "brew upgrade dualface/tap/kander-beta"},
+			forbidContains:   []string{"brew uninstall", "brew install dualface/tap/kander"},
+		},
+		{
+			name:             "stable_stays_on_stable_formula",
+			formula:          install.BrewFormulaStable,
+			current:          "2.0.3",
+			target:           "2.0.4",
+			targetPrerelease: false,
+			wantCmd:          "brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r",
+			wantContains:     []string{"v2.0.3", "v2.0.4", "Homebrew (kander)", "brew upgrade dualface/tap/kander"},
+			forbidContains:   []string{"kander-beta", "brew uninstall"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newUpgradeTestApp(t)
+			app.Width, app.Height = 110, 30
+			rem := sampleUpgradeReminder(t, "darwin", "arm64", install.InstallMethodHomebrew, tc.formula, tc.current, tc.target, tc.targetPrerelease)
+			app.UpgradeReminder = &rem
+
+			var copied string
+			app.CopyFn = func(s string) (bool, string) {
+				copied = s
+				return true, ""
+			}
+
+			app.HandleKey("u")
+			if app.UpgradeDialog == nil {
+				t.Fatalf("pressing u must open upgrade dialog")
+			}
+			rendered := ansi.Strip(app.View())
+			for _, want := range tc.wantContains {
+				if !strings.Contains(rendered, want) {
+					t.Errorf("dialog missing %q:\n%s", want, rendered)
+				}
+			}
+			for _, bad := range tc.forbidContains {
+				if strings.Contains(rendered, bad) {
+					t.Errorf("dialog must not contain %q:\n%s", bad, rendered)
+				}
+			}
+
+			app.HandleKey("y")
+			if copied != tc.wantCmd {
+				t.Fatalf("copied = %q, want %q", copied, tc.wantCmd)
+			}
+		})
+	}
+}
+
 func TestUpgradeKeyBlockedByOverlays(t *testing.T) {
 	rem := sampleUpgradeReminder(t, "linux", "amd64", install.InstallMethodHomebrew, install.BrewFormulaStable, "2.0.0", "2.0.1", false)
 
