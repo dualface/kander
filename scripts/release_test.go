@@ -365,11 +365,11 @@ func TestReleaseVersionChannels(t *testing.T) {
 
 	t.Run("stable on main updates both kander and missing kander-beta in one commit", func(t *testing.T) {
 		rig := newGateRigOn(t, "main", gateVersion)
-		commitsBefore := rig.tapCommitCount(t)
+		testassert.Eq(t, rig.tapCommitCount(t), "1")
 		code, stderr := rig.run(t, nil, gateVersion)
 		testassert.Eq(t, code, 0, "%s", stderr)
 		testassert.Eq(t, rig.tapSubject(t), "kander, kander-beta 2.0.0")
-		testassert.NotEq(t, rig.tapCommitCount(t), commitsBefore)
+		testassert.Eq(t, rig.tapCommitCount(t), "2")
 		testassert.Contains(t, stderr, "pushed kander, kander-beta 2.0.0 to dualface/homebrew-tap")
 
 		stable, ok := rig.tapFile(t, "Formula/kander.rb")
@@ -488,7 +488,7 @@ func TestReleaseTapConcurrency(t *testing.T) {
 	realGit, err := exec.LookPath("git")
 	testassert.NoErr(t, err)
 
-	makeRaceGitBin := func(t *testing.T, rig *gateRig, raceMarker, raceScript string) string {
+	makeRaceGitBin := func(t *testing.T, raceMarker, raceScript string) string {
 		t.Helper()
 		binDir := t.TempDir()
 		wrapper := fmt.Sprintf(`#!/usr/bin/env bash
@@ -537,7 +537,7 @@ EOF
 "$real_git" -C %q commit -q -m "kander, kander-beta 2.1.0"
 "$real_git" -C %q push -q origin HEAD:main
 `, raceDir, raceDir, raceDir, raceDir, raceDir)
-		raceBin := makeRaceGitBin(t, rig, marker, raceScript)
+		raceBin := makeRaceGitBin(t, marker, raceScript)
 		raceEnv := []string{"PATH=" + raceBin + string(os.PathListSeparator) + strings.TrimPrefix(rig.callerEnv[0], "PATH=")}
 
 		code, stderr := rig.run(t, raceEnv, "--skip-tag", "v2.0.4")
@@ -581,7 +581,7 @@ EOF
 "$real_git" -C %q commit -q -m "kander-beta 2.1.0-beta.1"
 "$real_git" -C %q push -q origin HEAD:main
 `, raceDir, raceDir, raceDir, raceDir)
-		raceBin := makeRaceGitBin(t, rig, marker, raceScript)
+		raceBin := makeRaceGitBin(t, marker, raceScript)
 		raceEnv := []string{"PATH=" + raceBin + string(os.PathListSeparator) + strings.TrimPrefix(rig.callerEnv[0], "PATH=")}
 
 		code, stderr := rig.run(t, raceEnv, "--skip-tag", "v2.0.4")
@@ -614,6 +614,7 @@ func TestReleaseTapFailureAndInvalidState(t *testing.T) {
 		{"invalid semver missing patch", "class KanderBeta < Formula\n  version \"2.0\"\nend\n", "invalid semver version"},
 		{"invalid semver v prefix", "class KanderBeta < Formula\n  version \"v2.0.0\"\nend\n", "invalid semver version"},
 		{"invalid semver leading zero", "class KanderBeta < Formula\n  version \"2.0.0-beta.01\"\nend\n", "invalid semver version"},
+		{"invalid semver backslash escape", "class KanderBeta < Formula\n  version \"2.0.\\060\"\nend\n", "invalid semver version"},
 	} {
 		t.Run("malformed beta blocks partial push: "+tc.name, func(t *testing.T) {
 			t.Parallel()

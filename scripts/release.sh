@@ -282,7 +282,7 @@ read_formula_version() {
 }
 
 semver_compare() {
-	LC_ALL=C awk -v a="$1" -v b="$2" '
+	SEMVER_A="$1" SEMVER_B="$2" LC_ALL=C awk '
 	function valid_uint(s) {
 		return (s ~ /^(0|[1-9][0-9]*)$/)
 	}
@@ -323,6 +323,8 @@ semver_compare() {
 		return 1
 	}
 	BEGIN {
+		a = ENVIRON["SEMVER_A"]
+		b = ENVIRON["SEMVER_B"]
 		if (!parse(a, va)) exit 2
 		if (!parse(b, vb)) exit 3
 		c = cmp_uint(va["major"], vb["major"])
