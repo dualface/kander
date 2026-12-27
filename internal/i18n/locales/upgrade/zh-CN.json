@@ -8,7 +8,6 @@
   "upgrade.label_target": "目标版本",
   "upgrade.method_direct": "直接下载",
   "upgrade.method_homebrew": "Homebrew ({{.V0}})",
-  "upgrade.note_brew_switch": "公式 {{.V0}} 与 {{.V1}} 不能共存，上述指令会先卸载 {{.V0}}，再安装 {{.V1}}。",
   "upgrade.note_data_preserved": "原有的看板数据和配置会完整保留。",
   "upgrade.note_exit_first": "请先退出正在运行的 Kander，再执行上述指令。",
   "upgrade.note_manual_docs": "如不想使用 Homebrew，可参考升级文档手动升级：{{.V0}}",

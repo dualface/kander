@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- TUI / Upgrade reminder — Homebrew installs now keep their detected formula channel instead of inferring channel from the target version's prerelease flag. `dualface/tap/kander-beta` selects the highest strictly newer published stable or prerelease version (including advancing to newer prereleases even while running a stable binary) and always suggests `brew upgrade dualface/tap/kander-beta` without prompting to uninstall or switch formulas, while `dualface/tap/kander` tracks only newer stable releases and always upgrades `dualface/tap/kander`; direct download selection and Store/WinGet/dev/embedded exemptions remain unchanged.
+
 ## v2.0.2 — 2026-12-27
 
 - Languages — The CLI, TUI, and Web interface now support Traditional Chinese (`tw`) and Korean (`ko`).
