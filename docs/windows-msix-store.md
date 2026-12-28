@@ -14,8 +14,9 @@ The approach follows the QuickTUI server Store package: an MSIX bundle for x64 a
 ## Package
 
 - Manifest template: `packaging/msix/AppxManifest.xml.in`. A full-trust desktop app (`runFullTrust`), `TargetDeviceFamily Windows.Desktop` MinVersion `10.0.19041.0`, one package per architecture combined into one bundle.
+- Both x64 and arm64 manifests declare a default-disabled `desktop:Extension` (`Category="windows.startupTask"`, `TaskId="KanderServicesStartup"`, `Enabled="false"`, `Executable="kander.exe"`, `EntryPoint="Windows.FullTrustApplication"`, `uap10:Parameters="service msix-startup"`) without adding any restricted capabilities or raising `MinVersion`.
 - The package carries only `kander.exe` and the tile icons. It does not bundle or install any agent CLI or terminal backend.
-- The execution alias `kander.exe` lives in `%LOCALAPPDATA%\Microsoft\WindowsApps\`, which Windows keeps on PATH. The package directory `C:\Program Files\WindowsApps\<full name>` is read-only and changes with every version.
+- The execution alias (`kander.exe` in Store builds; `kander-localtest.exe` by default for `-TestIdentity` sideload builds so test packages do not collide with `dualface.Kander`) lives in `%LOCALAPPDATA%\Microsoft\WindowsApps\`, which Windows keeps on PATH. The package directory `C:\Program Files\WindowsApps\<full name>` is read-only and changes with every version.
 - A Start menu launch opens the terminal kanban, like a bare `kander`.
 - The manifest requests only `runFullTrust`. It leaves Windows file and registry write virtualization at their defaults. The worker monitors environment changes without writing registry keys.
 - Packaged processes share files with external programs under `%USERPROFILE%\.local\share\kander\agent-tmp`, outside AppData. The directory contains launch prompts, private review runtimes, collaboration requests, and temporary workspaces for Git probes, review statistics and terminal checks. Kander rejects reparse points and returns an error if it cannot prepare the directory. It never changes the host's `TEMP` or `TMP`. Other installations keep their normal temporary locations.
@@ -47,6 +48,7 @@ pwsh packaging/msix/build-msix.ps1 -Version 1.0.0 -BinDir bin -OutDir out -TestI
 ```
 
 - `-BinDir` holds `amd64\kander.exe` and `arm64\kander.exe`, built with `-ldflags "-X github.com/dualface/kander/v2/internal/version.Version=<X.Y.Z>"`. `-Arches` narrows the architectures (default `amd64 arm64`).
+- `-ExecutionAlias` defaults to `kander.exe` for Store builds (other values are rejected without `-TestIdentity`) and `kander-localtest.exe` when `-TestIdentity` is set.
 - Without `-TestIdentity`, a missing package identity value fails the build; there are no defaults.
 - Version mapping: kander `X.Y.Z` becomes MSIX `X.Y.Z.0`. The Store requires revision 0, every part at most 65535, and a first part above 0; customers receive an update only when its version is higher than the one they have. A Store build therefore rejects a kander version whose first part is 0 (every `0.Y.Z` release); a sideload test bundle may keep it. Prerelease versions (with `-`) are rejected.
 - `-ValidateOnly` checks the version and identity, prints the MSIX version, and builds nothing; the workflow uses it to check these rules on every run.
@@ -134,4 +136,17 @@ Record each result:
 
 ## v2 service component
 
-The v2 bundle contains only `kander.exe` for both architectures. One application and one execution alias expose client commands and `kander server`. The Store owns replacement; packaged processes refuse self-copy, skip Kander's TUI upgrade reminder check, and never self-update. `kander server start` can detach a background process, with authenticated loopback HTTP stop and logs in the private data directory. The package installs no boot service, `kander service install` refuses Store installs, and `kander uninstall` skips the packaged executable and leaves binary removal to Windows Settings. Prerelease tags (`alpha`, `beta`, `rc` — any tag containing `-`) skip MSIX, preserving the stable channel.
+The v2 bundle contains only `kander.exe` for both architectures. One application and one execution alias expose client commands and `kander server`. The Store owns replacement; packaged processes refuse self-copy, skip Kander's TUI upgrade reminder check, and never self-update. `kander server start` can detach a background process, with authenticated loopback HTTP stop and logs in the private data directory.
+
+### Internal MSIX Startup Runtime
+
+The package declares a single shared default-disabled `windows.startupTask` (`TaskId="KanderServicesStartup"`) targeting hidden internal entry `kander service msix-startup` (with `Windows.ApplicationModel.AppInstance.GetActivatedEventArgs()` fallback on bare packaged `kander.exe`). The backend in `internal/svcinstall` (`MSIXManager`) and `internal/servicecmd` (`NewMSIXManager`, hidden `service msix-startup` and `service msix-supervise`) manages:
+
+- Per-`PackageFamilyName` private state under `%USERPROFILE%\.local\share\kander\msix-services\<package-family-name>\` (outside `%LOCALAPPDATA%` virtualization, protected DACL, reparse-point checks, exclusive `services.lock`, atomic private JSON writes).
+- Independent `server` and `worker` role registrations (four combinations: none, server only, worker only, both). The shared Windows `StartupTask` is enabled when at least one role is registered and disabled only when both are removed, honoring `DisabledByUser`, `DisabledByPolicy`, and `EnabledByPolicy` without attempting programmatic override.
+- Strict Schema 1 `services.json` storing only typed service parameters (`data_dir`, `listen`, `ttl`, `renew`, `client_home`, `log_path`) with no executable path, arbitrary command arguments, tokens, or environment snapshots. Execution specs are reconstructed solely from the current package's `kander.exe`, allowing parameters to carry across Store version updates. Corrupt files, unknown fields, or unknown roles are rejected.
+- Per-role detached supervisors (`supervisor-<role>.lock`, `supervisor-<role>.json`, sequence-fenced `control-<role>.json`, `startup.log`) enforcing a single managed instance per role, isolating pre-existing unmanaged instances, recovering unexpected child crashes with bounded exponential backoff (1s to 30s, stopping after 5 consecutive failures without 60s stable uptime), and never restarting on normal exit, managed handover, or active stop/remove (including stop/remove during backoff).
+
+User-facing `kander service install server|worker` still refuses Store installs (`service.msix_refused`) in this phase, and `kander uninstall` leaves binary removal to Windows Settings. Follow-up work integrates the backend into user service commands, `doctor`, and full sign-in/upgrade acceptance. Prerelease tags (`alpha`, `beta`, `rc` — any tag containing `-`) skip MSIX, preserving the stable channel.
+
+Verified on `lab5700` (`Windows 11`, `Kander.LocalTest 0.0.1.0`, isolated alias `kander-localtest.exe`): x64/arm64 bundle packaging and manifests, WinRT `StartupTask` state transitions (`disabled` -> `enabled` -> role removal retaining `enabled` -> last role removal returning to `disabled`), non-interactive packaged `msix-startup` execution without scheduled tasks, unexpected child crash recovery with `managed: true`, and clean authenticated shutdown without restart. Full OS sign-in logon trigger and Store in-place upgrade remain unverified and belong to follow-up command-integration acceptance.

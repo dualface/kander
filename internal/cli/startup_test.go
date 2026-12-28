@@ -28,6 +28,8 @@ func TestStartupMaintenanceExemptions(t *testing.T) {
 		{[]string{"uninstall"}, true},
 		{[]string{"guard-write"}, true},
 		{[]string{"service", "run"}, true},
+		{[]string{"service", "msix-startup"}, true},
+		{[]string{"service", "msix-supervise"}, true},
 		{[]string{"service", "status"}, false},
 		{[]string{"doctor"}, false},
 		{[]string{"init"}, false},
@@ -95,7 +97,7 @@ func TestVersionRefreshSkipsExemptCommands(t *testing.T) {
 		}
 	}
 	root := NewRoot()
-	for _, args := range [][]string{{"uninstall"}, {"guard-write"}, {"version"}, {"service", "run"}} {
+	for _, args := range [][]string{{"uninstall"}, {"guard-write"}, {"version"}, {"service", "run"}, {"service", "msix-startup"}, {"service", "msix-supervise"}} {
 		c, _, err := root.Find(args)
 		if err != nil {
 			t.Fatal(err)
@@ -285,5 +287,31 @@ func TestHostForgetSkipsStartupWrites(t *testing.T) {
 		if tc.code == 0 && tc.args[0] == "help" && !strings.Contains(out, "forget <server-url>") {
 			t.Fatal(out)
 		}
+	}
+}
+
+func TestBareKanderRoutesMSIXStartupActivationWithoutTUIOrMaintenance(t *testing.T) {
+	resetLang(t)
+	refreshCalls := stubRefresh(t, menu.VersionRefresh{Status: menu.VersionRefreshDone})
+	oldDefault := DefaultRunner
+	oldAct := isMSIXStartupActivation
+	oldRun := runMSIXStartup
+	t.Cleanup(func() {
+		DefaultRunner = oldDefault
+		isMSIXStartupActivation = oldAct
+		runMSIXStartup = oldRun
+	})
+
+	var tuiCalls, startupCalls int
+	DefaultRunner = func() int { tuiCalls++; return 0 }
+	isMSIXStartupActivation = func() bool { return true }
+	runMSIXStartup = func() int { startupCalls++; return 0 }
+
+	code, _, stderr := captureRun(t, []string{"kander"})
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if startupCalls != 1 || tuiCalls != 0 || *refreshCalls != 0 {
+		t.Fatalf("startupCalls=%d tuiCalls=%d refreshCalls=%d", startupCalls, tuiCalls, *refreshCalls)
 	}
 }

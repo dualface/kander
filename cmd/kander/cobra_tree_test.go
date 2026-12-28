@@ -146,6 +146,8 @@ var samplePositionals = map[string][]string{
 	"server stop":              {},
 	"service install server":   {},
 	"service install worker":   {},
+	"service msix-startup":     {},
+	"service msix-supervise":   {},
 	"service run":              {"worker"},
 	"service status":           {},
 	"service uninstall server": {},
@@ -211,6 +213,12 @@ func sampleValue(path, flag string) (string, bool) {
 	}
 	if path == "service run" && flag == "client-home" {
 		return sampleAbsPath("/tmp/client"), true
+	}
+	if path == "service msix-supervise" && flag == "role" {
+		return "worker", true
+	}
+	if path == "service msix-supervise" && flag == "seq" {
+		return "1", true
 	}
 	value, ok := sampleValues[flag]
 	return value, ok
@@ -333,6 +341,12 @@ func TestCommandTreeHasEveryCommandPath(t *testing.T) {
 	}
 	if cmd, _, err := root.Find([]string{"service", "run"}); err != nil || !cmd.Hidden {
 		t.Fatalf("service run must be a hidden command: %v %v", cmd, err)
+	}
+	if cmd, _, err := root.Find([]string{"service", "msix-startup"}); err != nil || !cmd.Hidden {
+		t.Fatalf("service msix-startup must be a hidden command: %v %v", cmd, err)
+	}
+	if cmd, _, err := root.Find([]string{"service", "msix-supervise"}); err != nil || !cmd.Hidden {
+		t.Fatalf("service msix-supervise must be a hidden command: %v %v", cmd, err)
 	}
 }
 
@@ -501,6 +515,14 @@ func TestRemovedAndRetiredForms(t *testing.T) {
 	runHelp := runCLI(t, "service", "run", "--help")
 	if runHelp.code != 0 || strings.Count(strings.TrimSpace(runHelp.stdout), "\n") != 0 || !strings.Contains(runHelp.stdout, "internally") {
 		t.Fatalf("service run --help: exit=%d stdout=%q", runHelp.code, runHelp.stdout)
+	}
+	msixStartupHelp := runCLI(t, "service", "msix-startup", "--help")
+	if msixStartupHelp.code != 0 || strings.Count(strings.TrimSpace(msixStartupHelp.stdout), "\n") != 0 || !strings.Contains(msixStartupHelp.stdout, "internally") {
+		t.Fatalf("service msix-startup --help: exit=%d stdout=%q", msixStartupHelp.code, msixStartupHelp.stdout)
+	}
+	msixSuperviseHelp := runCLI(t, "service", "msix-supervise", "--help")
+	if msixSuperviseHelp.code != 0 || strings.Count(strings.TrimSpace(msixSuperviseHelp.stdout), "\n") != 0 || !strings.Contains(msixSuperviseHelp.stdout, "internally") {
+		t.Fatalf("service msix-supervise --help: exit=%d stdout=%q", msixSuperviseHelp.code, msixSuperviseHelp.stdout)
 	}
 }
 

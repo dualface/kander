@@ -28,6 +28,11 @@ func Register(build func() *cobra.Command) { builders = append(builders, build) 
 
 var DefaultRunner func() int
 
+var (
+	isMSIXStartupActivation = servicecmd.IsMSIXStartupActivation
+	runMSIXStartup          = servicecmd.RunMSIXStartup
+)
+
 func init() {
 	Register(menu.NewDoctorCommand)
 	Register(menu.NewConfigCommand)
@@ -80,6 +85,9 @@ func NewRootWithOptions(options RootOptions) *cobra.Command {
 	root.RunE = func(*cobra.Command, []string) error {
 		if err := command.NoJSON(); err != nil {
 			return err
+		}
+		if isMSIXStartupActivation() {
+			return command.Exit(runMSIXStartup())
 		}
 		if DefaultRunner == nil {
 			return command.UsageText("")

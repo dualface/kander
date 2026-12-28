@@ -34,6 +34,9 @@ type testServiceRunReport struct {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv(envTestMSIXChildHelper) == "1" {
+		os.Exit(runTestMSIXChildHelper())
+	}
 	if os.Getenv(envTestServiceRunHelper) == "1" {
 		os.Exit(runTestServiceHelper())
 	}

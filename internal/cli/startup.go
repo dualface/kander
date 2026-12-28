@@ -82,13 +82,16 @@ func preserveEmptyOverlayForReadOnlyCommands(root *cobra.Command) {
 }
 
 func startupExempt(c *cobra.Command) bool {
+	if !c.HasParent() && isMSIXStartupActivation() {
+		return true
+	}
 	if c.Name() == "retirement" && c.HasParent() && (c.Parent().Name() == "host" || c.Parent().Name() == "server") {
 		return true
 	}
 	if c.Name() == "forget" && c.HasParent() && c.Parent().Name() == "host" {
 		return true
 	}
-	if c.Name() == "run" && c.HasParent() && c.Parent().Name() == "service" {
+	if c.HasParent() && c.Parent().Name() == "service" && (c.Name() == "run" || c.Name() == "msix-startup" || c.Name() == "msix-supervise") {
 		return true
 	}
 	top := c
