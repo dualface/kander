@@ -32,6 +32,10 @@ func msixSupervisorLockName(kind Kind) string {
 	return "supervisor-" + string(kind) + ".lock"
 }
 
+func msixInstallLockName(kind Kind) string {
+	return "install-" + string(kind) + ".lock"
+}
+
 func msixSupervisorStateFileName(kind Kind) string {
 	return "supervisor-" + string(kind) + ".json"
 }

@@ -189,12 +189,17 @@ func (m *MSIXManager) SuperviseRole(ctx context.Context, kind Kind, expectedSeq 
 		return err
 	}
 	defer lockFile.Close()
-	lock, locked, err := fs.TryLockExclusive(lockFile)
+	lockCtx, lockCancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	lock, err := fs.LockExclusiveContext(lockCtx, lockFile)
+	lockCancel()
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil
+		}
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			return nil
+		}
 		return err
-	}
-	if !locked {
-		return nil
 	}
 	defer lock.Unlock()
 
@@ -600,7 +605,7 @@ func (m *MSIXManager) watchRunningChild(
 				probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 				ps, probeErr := rt.Probe(probeCtx, spec)
 				probeCancel()
-				if probeErr == nil && ps.Running && !isOwnedByMSIX(pfn, ps) {
+				if probeErr != nil || (ps.Running && !isOwnedByMSIX(pfn, ps)) {
 					canProtocolStop = false
 				}
 			}

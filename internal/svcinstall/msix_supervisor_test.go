@@ -546,3 +546,115 @@ func TestMSIXForeignManagedInstanceConflictAndNoStop(t *testing.T) {
 		}
 	}
 }
+
+func TestMSIXStartupLoginOnlySpawnsSelectedRoles(t *testing.T) {
+	for _, enabled := range Kinds {
+		t.Run(string(enabled), func(t *testing.T) {
+			api := &fakeStartupAPI{state: MSIXStartupDisabled}
+			exe := filepath.Join(t.TempDir(), "kander.exe")
+			mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_single", exe, api)
+			srvCfg, wrkCfg := sampleMSIXConfigs(t)
+			if enabled == KindServer {
+				if _, err := mgr.InstallServer(t.Context(), srvCfg, false); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := mgr.InstallWorker(t.Context(), wrkCfg, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var spawned []Kind
+			mgr.SupervisorSpawner = func(_ context.Context, _ string, kind Kind, _ uint64) error {
+				spawned = append(spawned, kind)
+				return nil
+			}
+			rep, err := mgr.StartupLogin(t.Context())
+			if err != nil || !rep.Configured {
+				t.Fatalf("StartupLogin: %+v %v", rep, err)
+			}
+			if !slices.Equal(spawned, []Kind{enabled}) {
+				t.Fatalf("spawned=%v want [%s]", spawned, enabled)
+			}
+		})
+	}
+}
+
+func TestMSIXWatchRunningChildProbeFailureSkipsProtocolStopAndTerminatesChild(t *testing.T) {
+	api := &fakeStartupAPI{state: MSIXStartupDisabled}
+	exe := filepath.Join(t.TempDir(), "kander.exe")
+	mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_probefail", exe, api)
+	_, wrkCfg := sampleMSIXConfigs(t)
+	if _, err := mgr.InstallWorker(t.Context(), wrkCfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	child := newFakeChild(8123, 0, nil, false)
+	started := make(chan struct{})
+	var stopCalls atomic.Int32
+	mgr.ChildStarter = func(context.Context, Spec) (MSIXChildProcess, error) {
+		close(started)
+		return child, nil
+	}
+	mgr.Runtime = map[Kind]MSIXRoleRuntime{
+		KindWorker: {
+			Probe: func(context.Context, Spec) (MSIXProcessStatus, error) {
+				select {
+				case <-started:
+					return MSIXProcessStatus{}, errors.New("probe timeout")
+				default:
+					return MSIXProcessStatus{}, nil
+				}
+			},
+			Stop: func(context.Context, Spec) error {
+				stopCalls.Add(1)
+				return nil
+			},
+		},
+	}
+
+	supDone := make(chan error, 1)
+	go func() {
+		supDone <- mgr.SuperviseRole(t.Context(), KindWorker, 0)
+	}()
+	<-started
+	if _, err := mgr.StopRole(t.Context(), KindWorker); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-supDone; err != nil {
+		t.Fatal(err)
+	}
+	if stopCalls.Load() != 0 {
+		t.Fatalf("protocol stop must be skipped when ownership probe fails: calls=%d", stopCalls.Load())
+	}
+	if !child.killed.Load() {
+		t.Fatal("expected supervisor to terminate its own child directly when probe failed")
+	}
+}
+
+func TestMSIXPlatformUseForTestAndLookupIsolation(t *testing.T) {
+	api := &fakeStartupAPI{state: MSIXStartupDisabled}
+	exe := filepath.Join(t.TempDir(), "kander.exe")
+	mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_plat", exe, api)
+	srvCfg, _ := sampleMSIXConfigs(t)
+	UseMSIXForTest(t, mgr)
+
+	if got := Manager(); got != MSIXManagerName {
+		t.Fatalf("Manager()=%q want %q", got, MSIXManagerName)
+	}
+	if _, found, err := Lookup(t.Context(), KindServer); err != nil || found {
+		t.Fatalf("expected unregistered Lookup: found=%v err=%v", found, err)
+	}
+	if _, err := mgr.InstallServer(t.Context(), srvCfg, false); err != nil {
+		t.Fatal(err)
+	}
+	inst, found, err := Lookup(t.Context(), KindServer)
+	if err != nil || !found || !inst.Managed || inst.Manager != MSIXManagerName {
+		t.Fatalf("Lookup after install: %+v found=%v err=%v", inst, found, err)
+	}
+	if _, ok, err := ManagedForHome(t.Context(), KindServer, srvCfg.ClientHome); err != nil || !ok {
+		t.Fatalf("ManagedForHome matching home: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := ManagedForHome(t.Context(), KindServer, filepath.Join(t.TempDir(), "other")); err != nil || ok {
+		t.Fatalf("ManagedForHome other home must be false: ok=%v err=%v", ok, err)
+	}
+}

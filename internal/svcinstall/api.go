@@ -27,6 +27,9 @@ func Available(ctx context.Context) error { return current().available(ctx) }
 
 func Lookup(ctx context.Context, k Kind) (Installed, bool, error) {
 	p := current()
+	if mp, ok := p.(msixPlatform); ok {
+		return mp.manager.LookupRole(ctx, k)
+	}
 	data, found, err := p.read(ctx, k)
 	if err != nil || !found {
 		return Installed{}, false, err

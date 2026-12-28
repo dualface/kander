@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	MSIXManagerName           = "msix"
 	MSIXStartupTaskID         = "KanderServicesStartup"
 	MSIXStoreSchema           = 1
 	MSIXControlSchema         = 1
@@ -296,6 +297,7 @@ type MSIXInstallResult struct {
 	Kind          Kind             `json:"kind"`
 	Location      string           `json:"location"`
 	Changed       bool             `json:"changed"`
+	Restarted     bool             `json:"restarted,omitzero"`
 	Spec          Spec             `json:"spec"`
 	StartupState  MSIXStartupState `json:"startup_state"`
 	StartupSynced bool             `json:"startup_synced"`

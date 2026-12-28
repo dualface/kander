@@ -388,6 +388,10 @@ func (m *MSIXManager) installRole(ctx context.Context, kind Kind, apply func(*MS
 			return &MSIXStartupBlockedError{TaskID: m.taskID(), State: currentState, Action: "enable"}
 		}
 
+		prevRoles := store.Roles.Clone()
+		prevUpdatedAt := store.UpdatedAt
+		wasRegistered := found && store.Roles.Has(kind)
+
 		changed := apply(&store.Roles)
 		spec, ok, err := BuildMSIXRoleSpec(kind, store.Roles, exe, defaultHome)
 		if err != nil {
@@ -416,6 +420,11 @@ func (m *MSIXManager) installRole(ctx context.Context, kind Kind, apply func(*MS
 			res.StartupState = newState
 			if !newState.AllowsLoginStart() {
 				res.StartupSynced = false
+				if !wasRegistered && res.Changed {
+					store.Roles = prevRoles
+					store.UpdatedAt = prevUpdatedAt
+					_ = writeMSIXJSON(m.WriteStoreFile, dir, msixStoreFileName, store)
+				}
 				return &MSIXStartupBlockedError{TaskID: m.taskID(), State: newState, Action: "enable"}
 			}
 		}
@@ -477,6 +486,7 @@ func (m *MSIXManager) installRole(ctx context.Context, kind Kind, apply func(*MS
 		}
 		started, err := m.StartRole(ctx, kind)
 		res.Started = started
+		res.Restarted = err == nil
 		return res, err
 	}
 	if needSpawn {
