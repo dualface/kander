@@ -50,6 +50,7 @@ type Options struct {
 	openRetryDelay          func(attempt int, computed time.Duration) time.Duration
 	openFault               func(*project) error
 	openProjectWorkers      int
+	beforeHookDispatcher    func(*Server)
 	eventRetentionInterval  time.Duration
 	DataDir                 string
 	TTL                     time.Duration
@@ -324,6 +325,9 @@ func openWithRegistry(o Options, readProjects func(*Server) (registry, error)) (
 		}
 		s.log.Info("server ready", "data", s.data, "projects", len(s.projects)+len(s.unopened), "unavailable", len(s.unopened), "duration_ms", time.Since(s.startedAt).Milliseconds())
 		if s.offlineImportProject == "" {
+			if o.beforeHookDispatcher != nil {
+				o.beforeHookDispatcher(s)
+			}
 			s.eventWorkers.Go(s.runEventRetention)
 			if s.eventHooks != nil {
 				s.hookWorkers.Go(s.runHookDispatcher)

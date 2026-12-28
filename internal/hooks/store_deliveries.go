@@ -263,6 +263,9 @@ func (s *Store) RecoverInterrupted(ctx context.Context) (deadCount int, retryCou
 	if s.closed.Load() {
 		return 0, 0, ErrStoreClosed
 	}
+	if err := s.ensureLegacyModeIndexLocked(ctx); err != nil {
+		return 0, 0, err
+	}
 
 	nowNS := s.now().UTC().UnixNano()
 	tx, err := s.writer.BeginTx(ctx, nil)
@@ -373,6 +376,9 @@ func (s *Store) claimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	defer s.mu.Unlock()
 	if s.closed.Load() {
 		return nil, false, ErrStoreClosed
+	}
+	if err := s.ensureLegacyModeIndexLocked(ctx); err != nil {
+		return nil, false, err
 	}
 
 	tx, err := s.writer.BeginTx(ctx, nil)

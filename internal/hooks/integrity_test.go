@@ -517,8 +517,10 @@ CREATE INDEX idx_deliveries_prune ON deliveries (status, updated_at_ns, id);
 
 	if _, err := store.writer.ExecContext(ctx,
 		`INSERT INTO deliveries (server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, next_attempt_at_ns, created_at_ns, updated_at_ns)
-		 VALUES ('local', 'history-hook', '', 'ep-1:legacy-1', 'ep-1:legacy-1', 10001, 'task.moved', '{}', ?, 0, 5, ?, ?, ?)`,
-		DeliveryStatusPending, now.UnixNano(), now.UnixNano(), now.UnixNano()); err != nil {
+		 VALUES ('local', 'history-hook', '', 'ep-1:legacy-1', 'ep-1:legacy-1', 10001, 'task.moved', '{}', ?, 0, 5, ?, ?, ?),
+		        ('local', 'history-hook', ?, 'ep-1:valid-1', 'ep-1:valid-1', 10002, 'task.moved', '{}', ?, 0, 5, ?, ?, ?)`,
+		DeliveryStatusPending, now.UnixNano(), now.UnixNano(), now.UnixNano(),
+		ModeWebhook, DeliveryStatusPending, now.UnixNano(), now.UnixNano(), now.UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -532,7 +534,28 @@ CREATE INDEX idx_deliveries_prune ON deliveries (status, updated_at_ns, id);
 	defer reopenedWithLegacy.Close()
 
 	if !reopenedWithLegacy.NeedsLegacyModeIndex() {
-		t.Fatalf("expected NeedsLegacyModeIndex=true even after quarantining legacy row")
+		t.Fatalf("expected NeedsLegacyModeIndex=true before deferred backfill")
+	}
+	if err := reopenedWithLegacy.writer.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&hasIdx); err != nil {
+		t.Fatal(err)
+	}
+	if hasIdx != 0 {
+		t.Fatalf("idx_deliveries_legacy_mode must not be built synchronously during OpenStore")
+	}
+
+	claimed, err := reopenedWithLegacy.ClaimDue(ctx, ClaimDueOptions{
+		Limit:     10,
+		Now:       now.Add(time.Minute),
+		HookModes: map[string]string{"history-hook": ModeWebhook},
+	})
+	if err != nil {
+		t.Fatalf("ClaimDue(pre-index with legacy row): %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].EventID != "ep-1:valid-1" {
+		t.Fatalf("claimed = %+v; want only ep-1:valid-1 (legacy empty-mode row must be quarantined before claim)", claimed)
+	}
+	if reopenedWithLegacy.NeedsLegacyModeIndex() {
+		t.Fatalf("expected NeedsLegacyModeIndex=false after ClaimDue quarantine/backfill")
 	}
 	var legacyStatus, legacyErr string
 	if err := reopenedWithLegacy.writer.QueryRowContext(ctx, `SELECT status, last_error FROM deliveries WHERE event_id = 'ep-1:legacy-1'`).Scan(&legacyStatus, &legacyErr); err != nil {
@@ -544,7 +567,7 @@ CREATE INDEX idx_deliveries_prune ON deliveries (status, updated_at_ns, id);
 	if err := reopenedWithLegacy.writer.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&hasIdx); err != nil {
 		t.Fatal(err)
 	}
-	if hasIdx != 0 {
-		t.Fatalf("idx_deliveries_legacy_mode must still be deferred after quarantining legacy row")
+	if hasIdx != 1 {
+		t.Fatalf("expected idx_deliveries_legacy_mode after ClaimDue backfill")
 	}
 }

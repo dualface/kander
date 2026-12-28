@@ -15,7 +15,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 const (
@@ -296,11 +296,15 @@ func (s *Store) EnsureLegacyModeIndex(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed.Load() {
-		return ErrStoreClosed
-	}
+	return s.ensureLegacyModeIndexLocked(ctx)
+}
+
+func (s *Store) ensureLegacyModeIndexLocked(ctx context.Context) error {
 	if !s.needsLegacyModeIndex.Load() {
 		return nil
+	}
+	if s.closed.Load() {
+		return ErrStoreClosed
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -311,8 +315,69 @@ func (s *Store) EnsureLegacyModeIndex(ctx context.Context) error {
 		}
 		return err
 	}
+	var hasLegacyUnfinished int
+	err := s.writer.QueryRowContext(ctx,
+		`SELECT 1 FROM deliveries
+		 WHERE mode = '' AND status IN (?, ?, ?)
+		 LIMIT 1`,
+		DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
+	).Scan(&hasLegacyUnfinished)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if isSQLiteCorrupt(err) {
+			return corruptDBError(s.path, err.Error())
+		}
+		return err
+	}
+	if err == nil {
+		if _, err := s.writer.ExecContext(ctx,
+			`UPDATE deliveries
+			 SET status = ?, next_attempt_at_ns = 0, last_error = ?, updated_at_ns = ?
+			 WHERE mode = '' AND status IN (?, ?, ?)`,
+			DeliveryStatusDead, legacyUnknownModeError, s.now().UTC().UnixNano(),
+			DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
+		); err != nil {
+			if isSQLiteCorrupt(err) {
+				return corruptDBError(s.path, err.Error())
+			}
+			return err
+		}
+	}
 	s.needsLegacyModeIndex.Store(false)
 	return nil
+}
+
+func (s *Store) WriterCacheStats(ctx context.Context) (hit, miss, write int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return 0, 0, 0, ErrStoreClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	conn, err := s.writer.Conn(ctx)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer conn.Close()
+	err = conn.Raw(func(dc any) error {
+		st, ok := dc.(sqlite.DBStatus)
+		if !ok {
+			return fmt.Errorf("driver conn %T does not implement sqlite.DBStatus", dc)
+		}
+		var stErr error
+		if hit, _, stErr = st.Status(sqlite.DBStatusCacheHit, false); stErr != nil {
+			return stErr
+		}
+		if miss, _, stErr = st.Status(sqlite.DBStatusCacheMiss, false); stErr != nil {
+			return stErr
+		}
+		if write, _, stErr = st.Status(sqlite.DBStatusCacheWrite, false); stErr != nil {
+			return stErr
+		}
+		return nil
+	})
+	return hit, miss, write, err
 }
 
 func (s *Store) Path() string {
@@ -850,6 +915,9 @@ func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) 
 	}
 	needsIndex := hasLegacyModeIdx == 0
 	if hasMode {
+		if needsIndex {
+			return true, nil
+		}
 		var hasLegacyUnfinished int
 		err := db.QueryRowContext(ctx,
 			`SELECT 1 FROM deliveries
@@ -858,7 +926,7 @@ func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) 
 			DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
 		).Scan(&hasLegacyUnfinished)
 		if errors.Is(err, sql.ErrNoRows) {
-			return needsIndex, nil
+			return false, nil
 		}
 		if err != nil {
 			return false, err
