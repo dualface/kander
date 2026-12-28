@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.5 — 2026-12-28
+
+- Settings — The terminal and Web interfaces now show global defaults separately from project overrides and server policy. Editing global defaults leaves project policy untouched. The Web workflow chart follows the selected scope and keeps the selected task size when you switch scopes.
+- Terminal — After initial setup, Options opens while Kander checks agent versions in the background. Reviewer choices update without moving focus or losing edits.
+- Terminal — A color tint distinguishes project settings from global defaults, even when the tabs are hidden. Each tab keeps its own draft. Press Enter to save the current tab or choose Save and Apply to save both. Removing the last project override returns you to Global when no server policy applies.
+
 ## v2.0.4 — 2026-12-28
 
 - Microsoft Store — Kander no longer requests `unvirtualizedResources` or disables file and registry virtualization. The Store build shares task instructions, review files, and collaboration requests with external tools through `%USERPROFILE%\.local\share\kander\agent-tmp`.
