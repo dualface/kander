@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -149,32 +150,69 @@ func hrFailed(hr uintptr) bool {
 	return int32(uint32(hr)) < 0
 }
 
+type winRTJob struct {
+	ctx  context.Context
+	fn   func() error
+	done chan error
+}
+
+var (
+	winRTWorkerOnce sync.Once
+	winRTJobs       chan winRTJob
+	winRTInitErr    error
+)
+
+func startWinRTWorker() {
+	winRTWorkerOnce.Do(func() {
+		ready := make(chan error, 1)
+		ch := make(chan winRTJob)
+		go func() {
+			runtime.LockOSThread()
+			if err := procRoInitialize.Find(); err != nil {
+				ready <- fmt.Errorf("winrt unavailable: %w", err)
+				return
+			}
+			hr, _, _ := procRoInitialize.Call(roInitMultithreaded)
+			code := uint32(hr)
+			switch code {
+			case hrSOk, hrSFalse, hrRPCChangedMode:
+			default:
+				if hrFailed(hr) {
+					ready <- hresultError("RoInitialize", hr)
+					return
+				}
+			}
+			ready <- nil
+			for job := range ch {
+				if err := job.ctx.Err(); err != nil {
+					job.done <- err
+					continue
+				}
+				job.done <- job.fn()
+			}
+		}()
+		if err := <-ready; err != nil {
+			winRTInitErr = err
+			return
+		}
+		winRTJobs = ch
+	})
+}
+
 func runWinRT(ctx context.Context, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	startWinRTWorker()
+	if winRTInitErr != nil {
+		return winRTInitErr
+	}
 	done := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		if err := procRoInitialize.Find(); err != nil {
-			done <- fmt.Errorf("winrt unavailable: %w", err)
-			return
-		}
-		hr, _, _ := procRoInitialize.Call(roInitMultithreaded)
-		code := uint32(hr)
-		switch code {
-		case hrSOk, hrSFalse:
-			defer procRoUninitialize.Call()
-		case hrRPCChangedMode:
-		default:
-			if hrFailed(hr) {
-				done <- hresultError("RoInitialize", hr)
-				return
-			}
-		}
-		done <- fn()
-	}()
+	select {
+	case winRTJobs <- winRTJob{ctx: ctx, fn: fn, done: done}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	return <-done
 }
 
