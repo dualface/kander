@@ -16,6 +16,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
@@ -200,7 +201,7 @@ func Check(backend terminal.Backend, options Options, out io.Writer) (result err
 	if _, err := rand.Read(token[:]); err != nil {
 		return err
 	}
-	cwd, err := os.MkdirTemp("", "kander-terminal-test-")
+	cwd, err := process.CreateChildTempDir("kander-terminal-test-")
 	if err != nil {
 		return err
 	}

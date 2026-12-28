@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 type gitRunner func(context.Context, string, ...string) (string, error)
@@ -436,7 +437,7 @@ func scratchServes(ctx context.Context, dir, remote, commit string) error {
 	if err != nil {
 		return err
 	}
-	scratch, err := os.MkdirTemp("", "kander-remote-probe-")
+	scratch, err := process.CreateChildTempDir("kander-remote-probe-")
 	if err != nil {
 		return err
 	}

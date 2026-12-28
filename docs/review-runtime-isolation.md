@@ -107,4 +107,6 @@ Before sending the final result, the client saves the exact request in `pending-
 - Cleanup rejects reparse points level by level from the pinned handle, with a bounded budget. Cleanup failures such as reparse points, files in use, or budget exhaustion all reject the result; silent leftovers are forbidden.
 - Publication settles only after process collection, worktree verification, and runtime cleanup. See [Review evidence and recovery](review-evidence.md) for what is archived per run and how interrupted publications recover.
 
+The [Store edition](windows-msix-store.md#package) uses `%USERPROFILE%\.local\share\kander\agent-tmp` as its temporary root for reviews. If it overlaps the worktree, move the worktree. Changing `TEMP` or `TMP` does not change this root.
+
 Preflight refuses a worktree that overlaps either the temporary directory or the reviewer home, in either containment direction, with exit 2. The error names both paths. A temporary-directory error suggests moving the repository or setting `TMPDIR` (`TMP`/`TEMP` on Windows) outside the worktree and outside its ancestors. A reviewer-home error also names the selecting `review.home_env` variable, or `HOME` when none is declared, and suggests a non-overlapping directory.

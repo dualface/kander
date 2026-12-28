@@ -201,7 +201,7 @@ func checkGeneratedAttributes(ctx context.Context, cwd, target string, paths []s
 }
 
 func checkGeneratedAttributesFallback(ctx context.Context, cwd, target string, stdin []byte, paths []string) ([]bool, error) {
-	tmpDir, err := os.MkdirTemp("", "kander-delivery-stats-*")
+	tmpDir, err := process.CreateChildTempDir("kander-delivery-stats-")
 	if err != nil {
 		return nil, err
 	}

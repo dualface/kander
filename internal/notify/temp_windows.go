@@ -4,10 +4,15 @@ import (
 	"errors"
 	"path/filepath"
 
+	"github.com/dualface/kander/v2/internal/process"
+
 	"golang.org/x/sys/windows"
 )
 
 func notificationTempRoot() (string, error) {
+	if process.Packaged() {
+		return process.PackagedAgentDir()
+	}
 	var buf [32768]uint16
 	length, err := windows.GetTempPath(uint32(len(buf)), &buf[0])
 	if err != nil {
