@@ -49,6 +49,7 @@ type Options struct {
 	maintenance             *maintenanceRequest
 	openRetryDelay          func(attempt int, computed time.Duration) time.Duration
 	openFault               func(*project) error
+	openProjectWorkers      int
 	eventRetentionInterval  time.Duration
 	DataDir                 string
 	TTL                     time.Duration
@@ -84,6 +85,7 @@ type Server struct {
 	startupProgress         *startupProgressTracker
 	openRetryDelay          func(attempt int, computed time.Duration) time.Duration
 	openFault               func(*project) error
+	openProjectWorkers      int
 	openWorkers             sync.WaitGroup
 	maintenance             *maintenanceRequest
 	maintenanceChanged      int
@@ -193,6 +195,7 @@ func openWithRegistry(o Options, readProjects func(*Server) (registry, error)) (
 		projects: map[string]*project{}, byName: map[string]string{}, shutdown: shutdown, shutdownCancel: shutdownCancel, startedAt: time.Now().UTC(),
 		openRetryDelay:          o.openRetryDelay,
 		openFault:               o.openFault,
+		openProjectWorkers:      o.openProjectWorkers,
 		offlineImportProject:    o.offlineImportProject,
 		startupProgressInterval: o.startupProgressInterval,
 		startupProgressWrite:    o.startupProgressWrite,
@@ -487,7 +490,11 @@ func (s *Server) load(reg registry) error {
 		}
 		items[i] = projectLoadItem{regIndex: i, rp: rp, info: info, storeBytes: storeBytes}
 	}
-	workers := min(len(items), max(1, min(runtime.GOMAXPROCS(0), 8)))
+	workerLimit := s.openProjectWorkers
+	if workerLimit <= 0 {
+		workerLimit = max(1, min(runtime.GOMAXPROCS(0), 8))
+	}
+	workers := min(len(items), workerLimit)
 	if online && !hasLegacy && workers > 1 {
 		results := s.openProjectsParallel(items, workers)
 		for i, item := range items {

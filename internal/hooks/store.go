@@ -105,7 +105,10 @@ CREATE TABLE deliveries (
 CREATE INDEX idx_deliveries_due   ON deliveries (status, next_attempt_at_ns, id);
 CREATE INDEX idx_deliveries_hook  ON deliveries (server_key, hook_name, status, seq, id);
 CREATE INDEX idx_deliveries_prune ON deliveries (status, updated_at_ns, id);
+CREATE INDEX idx_deliveries_legacy_mode ON deliveries (status, id) WHERE mode = '';
 `
+
+const legacyModeIndexDDL = `CREATE INDEX IF NOT EXISTS idx_deliveries_legacy_mode ON deliveries (status, id) WHERE mode = ''`
 
 type Cursor struct {
 	ServerKey   string
@@ -209,7 +212,6 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 	}
 
 	needsInit := !files.main
-	probed := false
 	if files.main {
 		info, err := regularDBFileInfo(absDir, absPath)
 		if err != nil {
@@ -218,13 +220,8 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 		size := info.Size()
 		if size == 0 && !files.wal && !files.journal {
 			needsInit = true
-		} else if !files.wal && !files.journal {
-			if err := probeExistingDispatchDB(context.Background(), absPath); err != nil {
-				return nil, err
-			}
-			probed = true
-		} else if size > 0 {
-			if err := verifySQLiteHeader(absDir, absPath); err != nil {
+		} else {
+			if err := probeExistingDispatchDB(context.Background(), absDir, absPath, files); err != nil {
 				return nil, err
 			}
 		}
@@ -246,7 +243,7 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 			return nil, errors.Join(err, writer.Close())
 		}
 	} else {
-		if !probed {
+		if files.wal || files.journal {
 			if err := verifyDispatchSchema(context.Background(), writer, absPath); err != nil {
 				return nil, errors.Join(err, writer.Close())
 			}
@@ -626,33 +623,43 @@ func openDispatchReaderDB(path string, immutable bool) (*sql.DB, error) {
 	return sql.Open("sqlite", dispatchSQLiteURI(path, query))
 }
 
-func probeExistingDispatchDB(ctx context.Context, path string) error {
-	db, err := openDispatchReaderDB(path, true)
-	if err != nil {
-		return err
+func probeExistingDispatchDB(ctx context.Context, absDir, path string, files dbFilePresence) error {
+	var lastErr error
+	for attempt := range 8 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if attempt > 0 {
+			var err error
+			files, err = inspectDBFiles(absDir, path)
+			if err != nil {
+				return err
+			}
+			if !files.main {
+				if files.anySidecar() {
+					return corruptDBError(path, "database file is missing while SQLite sidecar files exist")
+				}
+				return os.ErrNotExist
+			}
+		}
+		err := withDispatchReadOnlySnapshot(ctx, absDir, path, files, func(q sqlQueryRunner) error {
+			return verifyDispatchSchema(ctx, q, path)
+		})
+		if err == nil || !errors.Is(err, ErrSnapshotChanged) {
+			return err
+		}
+		lastErr = err
+		if attempt+1 < 8 {
+			timer := time.NewTimer(time.Duration(attempt+1) * 10 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+		}
 	}
-	db.SetMaxOpenConns(1)
-	defer db.Close()
-
-	return verifyDispatchSchema(ctx, db, path)
-}
-
-func verifySQLiteHeader(absDir, absPath string) error {
-	const sqliteMagic = "SQLite format 3\x00"
-	f, err := fs.OpenRegularFileIfExists(absDir, absPath)
-	if err != nil {
-		return err
-	}
-	if f == nil {
-		return corruptDBError(absPath, "database file disappeared")
-	}
-	defer f.Close()
-	var hdr [16]byte
-	n, err := f.ReadAt(hdr[:], 0)
-	if err != nil || n < len(sqliteMagic) || string(hdr[:]) != sqliteMagic {
-		return corruptDBError(absPath, "file is not a SQLite database")
-	}
-	return nil
+	return lastErr
 }
 
 type sqlQueryRunner interface {
@@ -669,11 +676,15 @@ func (s *Store) IntegrityCheck(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return checkDispatchQuickCheck(ctx, s.writer, s.path)
+	return runDispatchPragmaCheck(ctx, s.writer, s.path, "PRAGMA integrity_check")
 }
 
 func checkDispatchQuickCheck(ctx context.Context, q sqlQueryRunner, path string) error {
-	rows, err := q.QueryContext(ctx, "PRAGMA quick_check")
+	return runDispatchPragmaCheck(ctx, q, path, "PRAGMA quick_check")
+}
+
+func runDispatchPragmaCheck(ctx context.Context, q sqlQueryRunner, path, pragma string) error {
+	rows, err := q.QueryContext(ctx, pragma)
 	if err != nil {
 		if isSQLiteCorrupt(err) {
 			return corruptDBError(path, err.Error())
@@ -699,7 +710,7 @@ func checkDispatchQuickCheck(ctx context.Context, q sqlQueryRunner, path string)
 		return err
 	}
 	if len(lines) != 1 || lines[0] != "ok" {
-		return corruptDBError(path, fmt.Sprintf("PRAGMA quick_check returned %q", strings.Join(lines, "; ")))
+		return corruptDBError(path, fmt.Sprintf("%s returned %q", pragma, strings.Join(lines, "; ")))
 	}
 	return nil
 }
@@ -799,11 +810,15 @@ func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) 
 		return err
 	}
 	hasMode := cols["mode"]
-	if hasMode {
+	var hasLegacyModeIdx int
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&hasLegacyModeIdx); err != nil {
+		return err
+	}
+	if hasMode && hasLegacyModeIdx != 0 {
 		var hasLegacyUnfinished int
 		err := db.QueryRowContext(ctx,
 			`SELECT 1 FROM deliveries
-			 WHERE status IN (?, ?, ?) AND mode = ''
+			 WHERE mode = '' AND status IN (?, ?, ?)
 			 LIMIT 1`,
 			DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
 		).Scan(&hasLegacyUnfinished)
@@ -826,10 +841,15 @@ func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) 
 			return err
 		}
 	}
+	if hasLegacyModeIdx == 0 {
+		if _, err := tx.ExecContext(ctx, legacyModeIndexDDL); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE deliveries
 		 SET status = ?, next_attempt_at_ns = 0, last_error = ?, updated_at_ns = ?
-		 WHERE status IN (?, ?, ?) AND mode = ''`,
+		 WHERE mode = '' AND status IN (?, ?, ?)`,
 		DeliveryStatusDead, legacyUnknownModeError, now.UTC().UnixNano(),
 		DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
 	); err != nil {

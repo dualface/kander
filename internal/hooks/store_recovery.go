@@ -61,6 +61,13 @@ func ensureHookRecoveryExtensions(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	var hasRecoveryTable int
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_recovery_cursors')`).Scan(&hasRecoveryTable); err != nil {
+		return err
+	}
+	if cols["initial_seq"] && hasRecoveryTable != 0 {
+		return nil
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -75,8 +82,10 @@ func ensureHookRecoveryExtensions(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, projectRecoveryCursorsDDL); err != nil {
-		return err
+	if hasRecoveryTable == 0 {
+		if _, err := tx.ExecContext(ctx, projectRecoveryCursorsDDL); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

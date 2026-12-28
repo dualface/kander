@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,16 +139,39 @@ func TestServerParallelProjectOpenAndPartialFailureIsolation(t *testing.T) {
 	clockOffset.Store(int64(30 * time.Second))
 	var logBuf bytes.Buffer
 	var faultCount atomic.Int32
+	enteredFirst := make(chan struct{})
+	enteredSecond := make(chan struct{})
+	var firstOnce, secondOnce sync.Once
+	var observedOverlap atomic.Bool
 	reopened, err := Open(Options{
-		DataDir: dir,
-		TTL:     90 * time.Second,
-		Now:     clock,
-		Version: "2.0.4-test",
-		Logger:  slog.New(slog.NewJSONHandler(&logBuf, nil)),
+		DataDir:            dir,
+		TTL:                90 * time.Second,
+		Now:                clock,
+		Version:            "2.0.4-test",
+		Logger:             slog.New(slog.NewJSONHandler(&logBuf, nil)),
+		openProjectWorkers: 4,
 		openRetryDelay: func(int, time.Duration) time.Duration {
 			return 5 * time.Millisecond
 		},
 		openFault: func(p *project) error {
+			switch p.info.Name {
+			case "proj-01":
+				firstOnce.Do(func() { close(enteredFirst) })
+				select {
+				case <-enteredSecond:
+					observedOverlap.Store(true)
+				case <-time.After(5 * time.Second):
+					return errors.New("proj-01 did not observe concurrent open of proj-02")
+				}
+			case "proj-02":
+				secondOnce.Do(func() { close(enteredSecond) })
+				select {
+				case <-enteredFirst:
+					observedOverlap.Store(true)
+				case <-time.After(5 * time.Second):
+					return errors.New("proj-02 did not observe concurrent open of proj-01")
+				}
+			}
 			if p.info.Name == "proj-05" && faultCount.Add(1) == 1 {
 				return errors.New("injected parallel open failure")
 			}
@@ -156,6 +180,7 @@ func TestServerParallelProjectOpenAndPartialFailureIsolation(t *testing.T) {
 	})
 	testassert.NoErr(t, err)
 	defer reopened.Close()
+	testassert.True(t, observedOverlap.Load(), "expected concurrent project open workers to overlap")
 
 	for _, name := range names {
 		if name == "proj-05" {

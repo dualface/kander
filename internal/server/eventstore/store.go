@@ -204,7 +204,7 @@ func (s *Store) IntegrityCheck(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return checkQuickCheck(ctx, s.writer, s.path)
+	return runPragmaCheck(ctx, s.writer, s.path, "PRAGMA integrity_check")
 }
 
 func (s *Store) Epoch() string {
@@ -464,7 +464,11 @@ func probeExistingDB(ctx context.Context, absDir, path string, files dbFilePrese
 }
 
 func checkQuickCheck(ctx context.Context, q queryRunner, path string) error {
-	rows, err := q.QueryContext(ctx, "PRAGMA quick_check")
+	return runPragmaCheck(ctx, q, path, "PRAGMA quick_check")
+}
+
+func runPragmaCheck(ctx context.Context, q queryRunner, path, pragma string) error {
+	rows, err := q.QueryContext(ctx, pragma)
 	if err != nil {
 		if isSQLiteCorruptError(err) {
 			return corruptError(path, err.Error())
@@ -490,7 +494,7 @@ func checkQuickCheck(ctx context.Context, q queryRunner, path string) error {
 		return err
 	}
 	if len(results) != 1 || results[0] != "ok" {
-		return corruptError(path, fmt.Sprintf("PRAGMA quick_check returned %q", strings.Join(results, "; ")))
+		return corruptError(path, fmt.Sprintf("%s returned %q", pragma, strings.Join(results, "; ")))
 	}
 	return nil
 }

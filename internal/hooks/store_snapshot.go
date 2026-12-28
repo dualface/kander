@@ -58,6 +58,9 @@ func withDispatchImmutableSnapshot(ctx context.Context, absDir, path string, fn 
 
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
+		if isSQLiteCorrupt(err) {
+			return corruptDBError(path, err.Error())
+		}
 		return err
 	}
 	defer tx.Rollback()
@@ -142,6 +145,9 @@ func withDispatchOverlaySnapshot(ctx context.Context, absDir, path string, fn fu
 
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
+		if isSQLiteCorrupt(err) {
+			return corruptDBError(path, err.Error())
+		}
 		return err
 	}
 	defer tx.Rollback()
