@@ -79,6 +79,34 @@ func fail(err error) int {
 	if errors.As(err, &foreign) {
 		return command.Fail(command.Coded("service_foreign_definition", err))
 	}
+	var blocked *svcinstall.MSIXStartupBlockedError
+	if errors.As(err, &blocked) {
+		switch blocked.State {
+		case svcinstall.MSIXStartupDisabledByUser:
+			return command.Fail(command.Coded("service_startup_disabled_by_user", errors.New(config.Text("service.msix_disabled_by_user", blocked.TaskID))))
+		case svcinstall.MSIXStartupDisabledByPolicy:
+			return command.Fail(command.Coded("service_startup_disabled_by_policy", errors.New(config.Text("service.msix_disabled_by_policy", blocked.TaskID))))
+		case svcinstall.MSIXStartupEnabledByPolicy:
+			return command.Fail(command.Coded("service_startup_enforced_by_policy", errors.New(config.Text("service.msix_enabled_by_policy", blocked.TaskID))))
+		default:
+			return command.Fail(errors.New(config.Text("service.msix_startup_blocked", blocked.TaskID, blocked.State)))
+		}
+	}
+	var cfgErr *svcinstall.MSIXConfigError
+	if errors.As(err, &cfgErr) {
+		return command.Fail(errors.New(config.Text("service.msix_config_invalid", cfgErr.Error())))
+	}
+	var conflict *svcinstall.MSIXUnmanagedConflictError
+	if errors.As(err, &conflict) {
+		if conflict.PID > 0 {
+			return command.Fail(errors.New(config.Text("service.msix_process_conflict", conflict.Kind, conflict.PID)))
+		}
+		return command.Fail(errors.New(config.Text("service.msix_process_conflict_no_pid", conflict.Kind)))
+	}
+	var crash *svcinstall.MSIXCrashLimitError
+	if errors.As(err, &crash) {
+		return command.Fail(errors.New(config.Text("service.msix_crash_limit", crash.Kind, crash.ConsecutiveFailures, crash.LastExitCode)))
+	}
 	return command.Fail(err)
 }
 

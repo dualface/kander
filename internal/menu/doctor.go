@@ -1,16 +1,19 @@
 package menu
 
 import (
+	"context"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/svcinstall"
 	"github.com/dualface/kander/v2/internal/terminal/builtin"
 	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
@@ -130,7 +133,14 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	reportAdjust := func() bool { return true }
 	if run.ReadOnly {
 		enterSection(sectionServices)
-		healthy = reportBackgroundWorker() && healthy
+		if install.Packaged() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			statuses := inspectServices(ctx, svcinstall.Kinds)
+			cancel()
+			healthy = reportPackagedServices(statuses) && healthy
+		} else {
+			healthy = reportBackgroundWorker() && healthy
+		}
 	} else {
 		var adjust func(*config.Config)
 		adjust, reportAdjust = doctorConfigAdjust(agents, tools, interactive)

@@ -48,6 +48,9 @@ type ServiceOutcome struct {
 
 	Background bool
 
+	Packaged         bool
+	PackagedStatuses []servicecmd.Status
+
 	Skipped string
 
 	Remote bool
@@ -62,6 +65,7 @@ var (
 	serviceManagerAvailable = svcinstall.Available
 	lookupService           = svcinstall.Lookup
 	installService          = servicecmd.Install
+	inspectServices         = servicecmd.Inspect
 	readWorkerProcess       = workerProcess
 	readServerProcess       = serverProcess
 	stopWorkerProcess       = stopWorker
@@ -135,11 +139,14 @@ func setupServicesWith(choice ServerChoice, quietProgress bool, r *SetupResult) 
 		}
 		out = append(out, server)
 	}
+	if install.Packaged() {
+		return append(out, ServiceOutcome{
+			Packaged:         true,
+			PackagedStatuses: inspectServices(ctx, svcinstall.Kinds),
+		})
+	}
 	if err := ServiceManagerAvailable(ctx); err != nil {
-		reason := err.Error()
-		if !install.Packaged() {
-			reason = config.Text("setup.service_manager_unavailable", reason)
-		}
+		reason := config.Text("setup.service_manager_unavailable", err.Error())
 		return append(out, ServiceOutcome{Kind: svcinstall.KindWorker, Skipped: reason})
 	}
 	if choice.Mode == ServerModeLocal {
@@ -343,6 +350,10 @@ func versionPID(p processVersion) string {
 func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 	healthy := true
 	for _, o := range outcomes {
+		if o.Packaged {
+			healthy = reportPackagedServices(o.PackagedStatuses) && healthy
+			continue
+		}
 		if o.Unmanaged {
 			reportUnmanagedService(o)
 			continue
@@ -390,6 +401,91 @@ func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 			hint(config.Text("setup.server_retained"))
 			suggest(config.Text("setup.server_retained_action"), "kander service uninstall server")
 		}
+	}
+	return healthy
+}
+
+func reportPackagedServices(statuses []servicecmd.Status) bool {
+	anyActiveOrError := false
+	for _, st := range statuses {
+		if st.Installed || st.ConfigError != "" || st.StartupError != "" || len(st.Warnings) > 0 {
+			if st.Installed || st.ConfigError != "" || st.StartupError != "" {
+				anyActiveOrError = true
+				break
+			}
+		}
+	}
+	if !anyActiveOrError {
+		hint(config.Text("setup.msix_services"))
+		for _, st := range statuses {
+			switch svcinstall.MSIXStartupState(st.StartupState) {
+			case svcinstall.MSIXStartupDisabledByUser:
+				hint(config.Text("service.msix_disabled_by_user", st.StartupTaskID))
+			case svcinstall.MSIXStartupDisabledByPolicy:
+				hint(config.Text("service.msix_disabled_by_policy", st.StartupTaskID))
+			}
+			break
+		}
+		return reportBackgroundWorker()
+	}
+
+	healthy := true
+	workerInstalled := false
+	for _, st := range statuses {
+		if st.Service == string(svcinstall.KindWorker) && st.Installed {
+			workerInstalled = true
+		}
+		headline, details := st.Lines()
+		if st.ConfigError != "" || st.StartupError != "" {
+			healthy = false
+			warning(serviceLine(st.Service, headline, append(details, st.Warnings...)...))
+			continue
+		}
+		if !st.Installed {
+			hint(serviceLine(st.Service, headline, details...))
+			continue
+		}
+
+		problem := st.MissingExecutable ||
+			(st.LoginStartAllowed == nil || !*st.LoginStartAllowed) ||
+			(st.Running && !st.Managed) ||
+			st.SupervisorPhase == string(svcinstall.MSIXSupervisorCrashLimitReached) ||
+			st.SupervisorPhase == string(svcinstall.MSIXSupervisorConflictUnmanaged) ||
+			st.SupervisorPhase == string(svcinstall.MSIXSupervisorConfigInvalid) ||
+			st.SupervisorPhase == string(svcinstall.MSIXSupervisorBackoff)
+
+		if problem {
+			healthy = false
+			warning(serviceLine(st.Service, headline, append(details, st.Warnings...)...))
+		} else if st.Running && st.Managed {
+			success(serviceLine(st.Service, headline, details...))
+			for _, w := range st.Warnings {
+				warning(w)
+			}
+		} else {
+			hint(serviceLine(st.Service, headline, details...))
+			for _, w := range st.Warnings {
+				warning(w)
+			}
+		}
+
+		if st.Service == string(svcinstall.KindWorker) {
+			if st.Running {
+				rec := st.WorkerRecord()
+				if rec.Version != "" && version.NeedsUpgrade(rec.Version, version.String()) {
+					healthy = false
+					executable, _ := os.Executable()
+					ws := remote.WorkerStatus{Run: remote.WorkerRunning, Record: rec, RecordState: remote.WorkerRecordRecorded}
+					warning(ws.MismatchText(version.String(), executable))
+				}
+				reportEnvDiff(&rec)
+			} else {
+				reportEnvDiff(nil)
+			}
+		}
+	}
+	if !workerInstalled {
+		healthy = reportBackgroundWorker() && healthy
 	}
 	return healthy
 }

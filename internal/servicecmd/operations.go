@@ -45,22 +45,22 @@ type ServerOptions struct {
 }
 
 type InstallResult struct {
-	Service    string   `json:"service"`
-	Manager    string   `json:"manager"`
-	Location   string   `json:"location"`
-	Executable string   `json:"executable"`
-	Args       []string `json:"args"`
-	ClientHome string   `json:"client_home,omitempty"`
-	Changed    bool     `json:"changed"`
-	Stopped    string   `json:"stopped,omitempty"`
-	Restarted  bool     `json:"restarted"`
-	Linger     string   `json:"linger,omitempty"`
+	Service           string   `json:"service"`
+	Manager           string   `json:"manager"`
+	Location          string   `json:"location"`
+	Executable        string   `json:"executable"`
+	Args              []string `json:"args"`
+	ClientHome        string   `json:"client_home,omitempty"`
+	Changed           bool     `json:"changed"`
+	Stopped           string   `json:"stopped,omitempty"`
+	Restarted         bool     `json:"restarted"`
+	Linger            string   `json:"linger,omitempty"`
+	StartupTaskID     string   `json:"startup_task_id,omitempty"`
+	StartupState      string   `json:"startup_state,omitempty"`
+	LoginStartAllowed *bool    `json:"login_start_allowed,omitempty"`
 }
 
 func spec(kind svcinstall.Kind, server ServerOptions) (svcinstall.Spec, error) {
-	if packaged() {
-		return svcinstall.Spec{}, errors.New(config.Text("service.msix_refused"))
-	}
 	entry, err := globalEntry()
 	if err != nil {
 		return svcinstall.Spec{}, err
@@ -160,6 +160,9 @@ func sameServiceLog(a, b string) bool {
 }
 
 func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (InstallResult, error) {
+	if isMSIXMode() {
+		return installMSIX(ctx, kind, server)
+	}
 	if err := svcinstall.Available(ctx); err != nil {
 		return InstallResult{}, err
 	}
@@ -306,10 +309,11 @@ type place struct {
 }
 
 type process struct {
-	at      place
-	managed bool
-	pid     int
-	record  remote.WorkerRecord
+	at        place
+	managed   bool
+	msixOwner string
+	pid       int
+	record    remote.WorkerRecord
 }
 
 func placeOf(s svcinstall.Spec) (place, error) {
@@ -395,7 +399,7 @@ func (p place) find(ctx context.Context) (process, bool, error) {
 		if status.RecordState != remote.WorkerRecordRecorded {
 			return process{at: p, pid: status.Record.PID}, true, nil
 		}
-		return process{at: p, managed: status.Record.Managed, pid: status.Record.PID, record: status.Record}, true, nil
+		return process{at: p, managed: status.Record.Managed, msixOwner: status.Record.MSIXOwner, pid: status.Record.PID, record: status.Record}, true, nil
 	}
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -413,7 +417,12 @@ func (p place) find(ctx context.Context) (process, bool, error) {
 	if err != nil {
 		return process{at: p, pid: info.PID}, true, err
 	}
-	return process{at: p, managed: found && record.Managed && record.PID == info.PID, pid: info.PID}, true, nil
+	managed := found && record.Managed && record.PID == info.PID
+	owner := ""
+	if managed {
+		owner = record.MSIXOwner
+	}
+	return process{at: p, managed: managed, msixOwner: owner, pid: info.PID}, true, nil
 }
 
 func (p place) stop(ctx context.Context) error {
@@ -556,6 +565,9 @@ func awaitReady(ctx context.Context, s svcinstall.Spec, refTime time.Time, start
 }
 
 func Uninstall(ctx context.Context, kind svcinstall.Kind) (location string, found bool, err error) {
+	if isMSIXMode() {
+		return uninstallMSIX(ctx, kind)
+	}
 	inst, found, err := svcinstall.Lookup(ctx, kind)
 	if err != nil || !found {
 		return svcinstall.Location(kind), false, err
@@ -581,6 +593,9 @@ func unregister(ctx context.Context, inst svcinstall.Installed) error {
 }
 
 func inspectUninstallServices(ctx context.Context) ([]install.UninstallService, error) {
+	if isMSIXMode() {
+		return inspectUninstallServicesMSIX(ctx)
+	}
 	var services []install.UninstallService
 	var failed error
 	for _, kind := range svcinstall.Kinds {

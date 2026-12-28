@@ -173,6 +173,9 @@ func StartWorker(home, executable string, extraEnv ...string) (*WorkerProcess, e
 }
 
 func detachedWorkerExecutable() (string, error) {
+	if install.Packaged() {
+		return os.Executable()
+	}
 	if brew, ok := install.FindBrewKander(); ok {
 		return brew.Link, nil
 	}

@@ -103,14 +103,16 @@ func TestMSIXHiddenCommandsRejectInvalidInvocations(t *testing.T) {
 	}
 }
 
-func TestMSIXInstallCommandStillRefusesStoreInstalls(t *testing.T) {
+func TestMSIXInstallRequiresPackageIdentity(t *testing.T) {
 	prev := packaged
 	packaged = func() bool { return true }
 	t.Cleanup(func() { packaged = prev })
 
 	for _, kind := range svcinstall.Kinds {
-		if _, err := spec(kind, ServerOptions{}); err == nil || !strings.Contains(err.Error(), config.Text("service.msix_refused")) {
-			t.Fatalf("%s: expected service.msix_refused, got %v", kind, err)
+		var notPkg *svcinstall.MSIXNotPackagedError
+		opts := ServerOptions{Listen: "127.0.0.1:17878", DataDir: t.TempDir(), TTL: 90 * time.Second, Renew: 30 * time.Second}
+		if _, err := Install(t.Context(), kind, opts); !errors.As(err, &notPkg) {
+			t.Fatalf("%s: expected MSIXNotPackagedError, got %v", kind, err)
 		}
 	}
 }

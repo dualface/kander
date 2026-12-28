@@ -211,11 +211,12 @@ func TestInstallRefusals(t *testing.T) {
 	t.Run("msix", func(t *testing.T) {
 		h := newWorkerHost(t)
 		packaged = func() bool { return true }
-		if _, err := Install(t.Context(), svcinstall.KindWorker, ServerOptions{}); err == nil || !strings.Contains(err.Error(), "Microsoft Store") {
-			t.Fatalf("an MSIX install must be refused: %v", err)
+		var notPkg *svcinstall.MSIXNotPackagedError
+		if _, err := Install(t.Context(), svcinstall.KindWorker, ServerOptions{}); !errors.As(err, &notPkg) {
+			t.Fatalf("expected MSIXNotPackagedError without package identity, got %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(h.unitDir, "kander-worker.service")); !os.IsNotExist(err) {
-			t.Fatal("a refused install wrote a unit")
+			t.Fatal("a packaged install must not write a non-MSIX unit")
 		}
 	})
 	t.Run("no systemd user instance", func(t *testing.T) {
