@@ -322,14 +322,18 @@ func TestMaintainRunsStoreIntegrityCheck(t *testing.T) {
 	testassert.ErrIs(t, err, board.ErrStoreCorrupt)
 }
 
+func dispatchFixtureURI(path, query string) string {
+	name := filepath.ToSlash(path)
+	if !strings.HasPrefix(name, "/") {
+		name = "/" + name
+	}
+	return (&url.URL{Scheme: "file", Path: name, RawQuery: query}).String()
+}
+
 func seedPreIndexDispatchDB(t *testing.T, dispatchPath string, now time.Time, status string, count int, extraRows func(tx *sql.Tx)) {
 	t.Helper()
 	ctx := t.Context()
-	fileURI := func(path, query string) string {
-		u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: query}
-		return u.String()
-	}
-	rawDB, err := sql.Open("sqlite", fileURI(dispatchPath, "mode=rwc&_pragma=journal_mode(WAL)"))
+	rawDB, err := sql.Open("sqlite", dispatchFixtureURI(dispatchPath, "mode=rwc&_pragma=journal_mode(WAL)"))
 	testassert.NoErr(t, err)
 	preIndexDDL := `
 CREATE TABLE dispatch_meta (
@@ -419,10 +423,6 @@ func TestServerUpgradeWithPreIndexDispatchDBReadyBeforeLegacyModeIndexBackfill(t
 	t.Parallel()
 	ctx := t.Context()
 	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
-	fileURI := func(path, query string) string {
-		u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: query}
-		return u.String()
-	}
 
 	runServerStartupCheck := func(status string, count int) (hit, miss, write int) {
 		dir := FastTempDir(t)
@@ -463,7 +463,7 @@ func TestServerUpgradeWithPreIndexDispatchDBReadyBeforeLegacyModeIndexBackfill(t
 					if st, statErr := os.Stat(dispatchPath + "-wal"); statErr == nil && st.Size() > 0 {
 						readyWALNonEmpty.Store(true)
 					}
-					roDB, openErr := sql.Open("sqlite", fileURI(dispatchPath, "mode=ro&immutable=1&_pragma=query_only(1)"))
+					roDB, openErr := sql.Open("sqlite", dispatchFixtureURI(dispatchPath, "mode=ro&immutable=1&_pragma=query_only(1)"))
 					if openErr == nil {
 						var exists int
 						if roDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&exists) == nil {
@@ -502,7 +502,7 @@ func TestServerUpgradeWithPreIndexDispatchDBReadyBeforeLegacyModeIndexBackfill(t
 		}
 		testassert.NoErr(t, s.Close())
 
-		roDB, err := sql.Open("sqlite", fileURI(dispatchPath, "mode=ro&immutable=1&_pragma=query_only(1)"))
+		roDB, err := sql.Open("sqlite", dispatchFixtureURI(dispatchPath, "mode=ro&immutable=1&_pragma=query_only(1)"))
 		testassert.NoErr(t, err)
 		defer roDB.Close()
 		var exists int
@@ -613,7 +613,7 @@ func TestServerUpgradeWithPreIndexDispatchDBReadyBeforeLegacyModeIndexBackfill(t
 	testassert.True(t, received["ep-1:valid"] >= 1, "known-mode pending delivery must be dispatched")
 	recvMu.Unlock()
 
-	qRO, err := sql.Open("sqlite", fileURI(qDispatch, "mode=ro&immutable=1&_pragma=query_only(1)"))
+	qRO, err := sql.Open("sqlite", dispatchFixtureURI(qDispatch, "mode=ro&immutable=1&_pragma=query_only(1)"))
 	testassert.NoErr(t, err)
 	defer qRO.Close()
 	var legacyStatus, legacyErr string

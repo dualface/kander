@@ -17,7 +17,9 @@ The approach follows the QuickTUI server Store package: an MSIX bundle for x64 a
 - The package carries only `kander.exe` and the tile icons. It does not bundle or install any agent CLI or terminal backend.
 - The execution alias `kander.exe` lives in `%LOCALAPPDATA%\Microsoft\WindowsApps\`, which Windows keeps on PATH. The package directory `C:\Program Files\WindowsApps\<full name>` is read-only and changes with every version.
 - A Start menu launch opens the terminal kanban, like a bare `kander`.
-- File and registry write virtualization is disabled (`desktop6:FileSystemWriteVirtualization` and `desktop6:RegistryWriteVirtualization` set to `disabled`, plus the `unvirtualizedResources` restricted capability). kander writes task files under `%TEMP%`, which is below `%LOCALAPPDATA%`, and hands them to agents that run outside the package (Claude, Codex, and others). With virtualization on, MSIX redirects AppData writes of a packaged process to a package-private location, so those agents might not find the files. Windows 10 2004 (19041) is the first release with these switches, which sets the minimum version. The Store asks for a justification of `unvirtualizedResources` at submission.
+- The manifest requests only `runFullTrust`. It leaves Windows file and registry write virtualization at their defaults. The worker monitors environment changes without writing registry keys.
+- Packaged processes share files with external programs under `%USERPROFILE%\.local\share\kander\agent-tmp`, outside AppData. The directory contains launch prompts, private review runtimes, collaboration requests, and temporary workspaces for Git probes, review statistics and terminal checks. Kander rejects reparse points and returns an error if it cannot prepare the directory. It never changes the host's `TEMP` or `TMP`. Other installations keep their normal temporary locations.
+- Agent prompts can remain if the agent does not delete them. Removing the Store package does not remove this directory. After all Kander and agent processes have exited, the user can remove it.
 - Store and non-Store installs share the user's configuration and rules (`~/.config/kander` and `~/.agents/kander`). The [server](distributed-server.md) owns each project's `project.sqlite` store, which may live on another host.
 
 ## Store Install Behavior
@@ -98,7 +100,7 @@ Record each result:
 2. The Start menu entry opens the board in a terminal window.
 3. Bare `kander` shows no PATH copy question.
 4. `kander install` (global) copies no binary and prints no PATH hint.
-5. `kander start` on a test card: the agent outside the package reads the task file under `%TEMP%`.
+5. `kander start` on a test card. Check that the agent outside the package reads the task file under `%USERPROFILE%\.local\share\kander\agent-tmp`.
 6. `kander review` on a test card: the reviewer starts, finishes, and its processes are collected.
 7. A herdr or other container launcher started from the packaged kander works and keeps running after kander exits.
 8. Uninstall through PowerShell (`Remove-AppxPackage`) and through Settings > Apps; the alias disappears.
@@ -108,14 +110,14 @@ Record each result:
 
 - Description: what kander does and that it drives AI coding agent CLIs the user installs separately (policy 10.2.4 dependency disclosure).
 - Privacy policy URL (policy 10.5.1).
-- Justifications for the restricted capabilities: `runFullTrust` (a desktop CLI that starts agent and terminal processes) and `unvirtualizedResources` (task files and settings must be visible to those processes outside the package). Each field takes at most 500 characters.
+- Justify the single restricted capability `runFullTrust` within 500 characters. Kander is a desktop CLI that runs Git, terminal processes and user-installed coding agents.
 - Certification notes (policy 10.3.2): how a reviewer runs `kander` from a terminal and opens the board.
 - Store logo: 1:1 box art 1080x1080 or 2160x2160 PNG, exported from the same SVG, for example `rsvg-convert -w 2160 -h 2160 docs/images/kander-icon.svg -o kander-store-2160.png`.
 - Screenshots: PNG, at least 1366x768, up to 10, showing the board in a Windows terminal.
 
 ## Unverified Items and Risks
 
-- Not verified by the build: interactive sideload installation and the execution alias; agents outside the package reading task files with write virtualization disabled; `kander review` inside the package, whose Windows launcher uses a job object and `CREATE_NEW_PROCESS_GROUP` (the QuickTUI package notes that process-group flags change console and shutdown behavior); terminal backends such as herdr started by a packaged process; uninstall paths; WACK; Smart App Control; Store certification.
+- Not verified by the build: interactive sideload installation and the execution alias; agents outside the package reading task files with default write virtualization; `kander review` inside the package, whose Windows launcher uses a job object and `CREATE_NEW_PROCESS_GROUP` (the QuickTUI package notes that process-group flags change console and shutdown behavior); terminal backends such as herdr started by a packaged process; uninstall paths; WACK; Smart App Control; Store certification.
 - Updates pushed by the Store (rather than a sideload `Add-AppxPackage`) are untested.
 - Child processes inherit package identity only when their executable is inside the package. Agent CLIs and terminal backends run outside it, as in a direct install.
 

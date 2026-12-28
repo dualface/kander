@@ -1,5 +1,5 @@
 //go:build !windows
 
-package install
+package process
 
 func detectPackaged() bool { return false }

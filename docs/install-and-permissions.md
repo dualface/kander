@@ -178,6 +178,8 @@ Existing skill installs left by earlier releases are handled by the shared legac
 
 ## Task Files
 
+The [Microsoft Store package](windows-msix-store.md#package) writes files shared with external agents under the user's private `.local/share/kander/agent-tmp` directory. It leaves AppData and registry virtualization enabled.
+
 - On every platform the executing agent and the reviewer read the complete task from a UTF-8 temporary file; the launch arguments contain only the CLI's required control options and a one-line instruction with the file path. The file asks the agent to try deleting it when done; a failed deletion or a leftover file does not affect the result.
 - Automation involving special characters must invoke the command root's `kander` through a process API argv array; PowerShell/cmd command strings are never assembled.
 

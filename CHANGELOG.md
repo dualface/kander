@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Microsoft Store — Kander no longer requests `unvirtualizedResources` or disables file and registry virtualization. The Store build shares task instructions, review files, and collaboration requests with external tools through `%USERPROFILE%\.local\share\kander\agent-tmp`.
 - Performance — Dramatically sped up `kander server` cold startup across large multi-project installations by moving full-database `PRAGMA quick_check` and FTS5 integrity checks out of normal SQLite store opens into explicit `IntegrityCheck` / `kander server maintain` verification (while preserving zero-write header, schema, and WAL version validation on open), replacing full-scan `LIKE ... ESCAPE` prefix queries with primary-key B-tree range scans and bulk document fetches, eliminating redundant startup transactions, `BoardView()` reads, and duplicate lease extensions, and opening migrated SQLite projects concurrently in largest-first order.
 
 ## v2.0.3 — 2026-12-27

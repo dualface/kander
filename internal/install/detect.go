@@ -19,6 +19,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 const EnvSkipInstall = "KANDER_SKIP_INSTALL"
@@ -27,7 +28,7 @@ const startupStateFileName = "kander-startup-state.json"
 
 var lookupExecutable = os.Executable
 
-var packaged = detectPackaged
+var packaged = process.Packaged
 
 func Packaged() bool { return packaged() }
 

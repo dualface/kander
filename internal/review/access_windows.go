@@ -5,9 +5,14 @@ package review
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 func reviewTempRoot() (string, error) {
+	if process.Packaged() {
+		return process.PackagedAgentDir()
+	}
 	return filepath.Clean(os.TempDir()), nil
 }
 
