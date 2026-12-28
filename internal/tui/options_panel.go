@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -56,12 +57,13 @@ type languageEdit struct {
 }
 
 type optionsPanel struct {
-	app        *App
-	session    *menu.Session
-	loadErr    string
-	loadSeq    uint64
-	loadedTUI  config.TUI
-	appliedTUI *config.TUI
+	app         *App
+	session     *menu.Session
+	loadErr     string
+	loadSeq     uint64
+	probeCancel context.CancelFunc
+	loadedTUI   config.TUI
+	appliedTUI  *config.TUI
 
 	rows            []optionRow
 	focused         int
@@ -139,7 +141,7 @@ func (p *optionsPanel) Init() tea.Cmd {
 func (p *optionsPanel) hasForm() bool { return len(p.rows) > 0 }
 func (p *optionsPanel) markDirty()    { p.dirty = true }
 
-var newOptionsSession = menu.NewSession
+var newOptionsSession = menu.NewOptionsSession
 
 func (p *optionsPanel) requestSession() {
 	seq := p.loadSeq
@@ -271,11 +273,18 @@ func (p *optionsPanel) applyOptionsWork(payload any) tea.Cmd {
 		if result.overlayPath != "" {
 			p.overlayNotice = t("tui.overlay_file", result.overlayPath)
 		}
+		probe := p.startAgentProbe()
 		if section := p.initial; section != "" {
 			p.initial = ""
-			return p.dispatch(section)
+			return tea.Batch(p.dispatch(section), probe)
 		}
-		return p.openRoot()
+		return tea.Batch(p.openRoot(), probe)
+	case optionsAgentResult:
+		if result.seq == p.loadSeq && p.probeCancel != nil {
+			p.cancelAgentProbe()
+			p.session.ApplyAgentSnapshot(result.snapshot)
+			p.refreshAgentChoices()
+		}
 	case terminalToolsResult:
 		return p.beginDoctor(result.tools)
 	case doctorLines:
@@ -284,11 +293,59 @@ func (p *optionsPanel) applyOptionsWork(payload any) tea.Cmd {
 	return nil
 }
 
+type optionsAgentResult struct {
+	seq      uint64
+	snapshot menu.AgentSnapshot
+}
+
+func (p *optionsPanel) startAgentProbe() tea.Cmd {
+	if !p.session.ProbingAgents() {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.probeCancel = cancel
+	seq := p.loadSeq
+	return func() tea.Msg {
+		defer cancel()
+		return workMsg{payload: optionsAgentResult{seq: seq, snapshot: menu.ProbeAgents(ctx)}}
+	}
+}
+
+func (p *optionsPanel) cancelAgentProbe() {
+	if p.probeCancel != nil {
+		p.probeCancel()
+		p.probeCancel = nil
+	}
+}
+
+func (p *optionsPanel) refreshAgentChoices() {
+	refresh := func(key string, choices func(string) []menu.Choice) {
+		if i := p.rowIndexByKey(key); i >= 0 {
+			row := &p.rows[i]
+			row.choices = choices(row.selected)
+		}
+	}
+	switch p.current {
+	case sectionExecution:
+		for _, tier := range config.ExecutionTierDisplayOrder {
+			refresh(scaleFocusKey(tier), p.session.ExecutionChoicesFor)
+		}
+		refresh(chatFocusKey(), p.session.ExecutionChoicesFor)
+	case sectionReview:
+		for _, scale := range config.TaskScales {
+			for _, role := range reviewOptionsRoles(p.session.Config, scale) {
+				refresh(reviewerFocusKey(role, scale), p.session.ReviewerChoicesFor)
+			}
+		}
+	}
+}
+
 func (p *optionsPanel) close() {
 	if err := p.restoreLanguage(); err != nil {
 		p.showReport(t("tui.load_failed"), nil, err.Error())
 		return
 	}
+	p.cancelAgentProbe()
 	p.app.Options = nil
 	p.app.maybeOpenWhatsNew()
 }
@@ -569,11 +626,24 @@ func (p *optionsPanel) persistNow() error {
 		p.persistUI()
 		p.session.Config.WelcomeComplete = true
 	}
-	if _, err := p.session.Save(); err != nil {
-		return err
+	_, err := p.saveChanges(p.session.Save)
+	return err
+}
+
+func (p *optionsPanel) saveChanges(save func() (string, error)) (string, error) {
+	projectEdit := p.session.EditingOverlay() && p.session.OverlayDirty
+	path, err := save()
+	if err != nil {
+		return path, err
+	}
+	if projectEdit && !p.session.HasProjectCustomization() {
+		if err := p.session.SetTarget(config.TargetScope); err != nil {
+			return path, err
+		}
+		p.syncAppFromSession()
 	}
 	p.dirty = p.session.HasUnsaved()
-	return nil
+	return path, nil
 }
 
 func (p *optionsPanel) abortSection() tea.Cmd {
@@ -634,13 +704,12 @@ func (p *optionsPanel) save() {
 		return
 	}
 	p.queuePolicySave()
-	path, err := p.session.SaveAllDirty()
+	path, err := p.saveChanges(p.session.SaveAllDirty)
 	p.advanceLanguageBaseline()
 	if err != nil {
 		p.showReport(t("tui.save_failed"), finishLines, err.Error())
 		return
 	}
-	p.dirty = p.session.HasUnsaved()
 	p.app.Context = tuiPageContext()
 	p.showReport(t("tui.configuration_saved"), finishLines, t("tui.configuration_saved_2")+path)
 	p.rows = nil

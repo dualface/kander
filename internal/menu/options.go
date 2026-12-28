@@ -1,6 +1,7 @@
 package menu
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"strings"
@@ -83,6 +84,7 @@ type Session struct {
 	overlayExisting map[string]any
 	overlayDraft    bool
 	agents          map[string]agentState
+	probing         bool
 	exec            []Choice
 	review          []Choice
 	policy          sessionPolicy
@@ -95,54 +97,62 @@ type Session struct {
 
 func NewSession(existing *config.Config, configValid bool) (*Session, error) {
 	session := &Session{existing: existing}
+	session.ApplyAgentSnapshot(ProbeAgents(context.Background()))
+	firstExecution := ""
+	if !existing.WelcomeComplete {
+		for _, choice := range session.exec {
+			if agentUsable(session.agents[choice.Value]) {
+				firstExecution = choice.Value
+				break
+			}
+		}
+		if firstExecution == "" {
+			return session, errors.New(config.Text("menu.no_usable_agent_found_install_a_built_in_agent"))
+		}
+		if len(session.review) == 0 {
+			return session, errors.New(config.Text("menu.no_usable_reviewer_found_install_a_built_in_agent"))
+		}
+	}
 	var err error
-	session.Warnings = CaptureReport(func() {
-		err = session.prepare(configValid)
-	})
-
+	warnings := CaptureReport(func() { err = session.prepareConfig(configValid, firstExecution) })
+	session.Warnings = append(session.Warnings, warnings...)
 	return session, err
 }
 
-func (s *Session) prepare(configValid bool) error {
-	s.agents = findAgents(s.existing)
-	labels := agentLabels()
-	for name, state := range s.agents {
-		if state.Path != "" && !agentUsable(state) {
-			warning(config.Text(
-				"menu.version_failed_unavailable_as_a_new_choice", labels[name], state.Path,
-			))
-		}
+func NewOptionsSession(existing *config.Config, configValid bool) (*Session, error) {
+	if !existing.WelcomeComplete {
+		return NewSession(existing, configValid)
 	}
-	firstExecution := ""
+	s := &Session{existing: existing, probing: true}
+	for _, name := range config.AgentNames() {
+		s.exec = append(s.exec, Choice{Value: name, Label: config.AgentDisplayName(name)})
+	}
+	return s, s.prepareConfig(configValid, "")
+}
+
+func (s *Session) ProbingAgents() bool { return s.probing }
+
+func (s *Session) ApplyAgentSnapshot(snapshot AgentSnapshot) {
+	s.probing = false
+	s.agents = snapshot.states
+	s.exec = nil
+	s.review = nil
+	labels := agentLabels()
 	for _, name := range config.AgentNames() {
 		state := s.agents[name]
-		if labels[name] == "" {
-			labels[name] = name
+		if state.Path != "" && !agentUsable(state) {
+			s.Warnings = append(s.Warnings, ReportLine{Level: LevelWarning, Text: config.Text("menu.version_failed_unavailable_as_a_new_choice", labels[name], state.Path)})
 		}
-		label := labels[name] + config.Text("menu.not_currently_installed")
-		if agentUsable(state) {
-			if firstExecution == "" {
-				firstExecution = name
-			}
-			label = labels[name] + " (" + state.Version + ")"
-		}
-
-		s.exec = append(s.exec, Choice{Value: name, Label: label})
-	}
-	if firstExecution == "" && !s.existing.WelcomeComplete {
-		return errors.New(config.Text("menu.no_usable_agent_found_install_a_built_in_agent"))
+		s.exec = append(s.exec, Choice{Value: name, Label: execChoiceLabel(labels, name, state)})
 	}
 	for _, name := range config.ReviewAgentNames() {
 		if reviewerUsable(s.agents[name]) {
-			s.review = append(s.review, Choice{Value: name, Label: labels[name] + " (" + reviewerState(s.agents[name]).Version + ")"})
+			s.review = append(s.review, Choice{Value: name, Label: agentDisplayName(labels, name) + " (" + reviewerState(s.agents[name]).Version + ")"})
 		}
 	}
-	if len(s.review) == 0 && !s.existing.WelcomeComplete {
-		return errors.New(config.Text(
-			"menu.no_usable_reviewer_found_install_a_built_in_agent",
-		))
-	}
+}
 
+func (s *Session) prepareConfig(configValid bool, firstExecution string) error {
 	cfg := cloneSessionConfig(s.existing)
 
 	replaceable := func(name string, usable func(string) bool) bool {
@@ -263,6 +273,9 @@ func (s *Session) ExecutionChoicesFor(current string) []Choice {
 }
 
 func (s *Session) ReviewerChoicesFor(current string) []Choice {
+	if s.probing {
+		return []Choice{{Value: current, Label: config.AgentDisplayName(current) + " (" + config.Text("tui.detecting_environment") + ")"}}
+	}
 	return choicesWithCurrent(s.review, current)
 }
 

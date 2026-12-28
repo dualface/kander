@@ -174,6 +174,9 @@ func (a *App) renderStartPopup(lines []string) (popupBox, string) {
 }
 
 func (a *App) requestQuit() {
+	if a.Options != nil {
+		a.Options.cancelAgentProbe()
+	}
 	a.cancelBoardEvents()
 	a.cancelPolicy()
 	a.cancelOwnedReads()

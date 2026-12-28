@@ -71,6 +71,10 @@ func (s *Session) AttachOverlay(loc config.OverlayLocation, raw map[string]any) 
 	return s.ensureScopeRaw()
 }
 
+func (s *Session) HasProjectCustomization() bool {
+	return s.PolicyBacked() || config.OverlayHasCustomization(s.overlayRaw)
+}
+
 func (s *Session) PreferProjectTabIfPresent() error {
 	if s == nil {
 		return nil

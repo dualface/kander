@@ -21,8 +21,8 @@ type agentState struct {
 	reviewer  *agentState
 }
 
-func versionFailedText() string {
-	return config.Text("menu.version_check_failed")
+type AgentSnapshot struct {
+	states map[string]agentState
 }
 
 func agentLabels() map[string]string {
@@ -61,25 +61,25 @@ func commandMissingMessage(name string) string {
 	)
 }
 
-func agentVersion(program *process.AgentProgram) string {
-	if program == nil {
-		return versionFailedText()
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func agentVersion(parent context.Context, program *process.AgentProgram) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	version, err := probe.AgentVersion(ctx, *program)
 	if err != nil {
-		return versionFailedText()
+		return ""
 	}
 	return version
 }
 
 func agentUsable(state agentState) bool {
-	failed := versionFailedText()
-	return state.Path != "" && state.Version != "" && state.Version != failed
+	return state.Path != "" && state.Version != ""
 }
 
 func findAgents(configs ...*config.Config) map[string]agentState {
+	return ProbeAgents(context.Background()).states
+}
+
+func ProbeAgents(ctx context.Context) AgentSnapshot {
 	reviewSet := map[string]struct{}{}
 	for _, name := range config.ReviewAgentNames() {
 		reviewSet[name] = struct{}{}
@@ -90,7 +90,7 @@ func findAgents(configs ...*config.Config) map[string]agentState {
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Go(func() {
-			states[i] = probeAgent(name, reviewSet)
+			states[i] = probeAgent(ctx, name, reviewSet)
 		})
 	}
 	wg.Wait()
@@ -98,10 +98,13 @@ func findAgents(configs ...*config.Config) map[string]agentState {
 	for i, name := range names {
 		agents[name] = states[i]
 	}
-	return agents
+	return AgentSnapshot{states: agents}
 }
 
-func probeAgent(name string, reviewSet map[string]struct{}) agentState {
+func probeAgent(ctx context.Context, name string, reviewSet map[string]struct{}) agentState {
+	if ctx.Err() != nil {
+		return agentState{}
+	}
 	def := config.AgentFor(name)
 	program, _ := config.ResolveAgentProgram(def)
 	state := agentState{
@@ -113,16 +116,16 @@ func probeAgent(name string, reviewSet map[string]struct{}) agentState {
 	}
 	if program != nil {
 		state.Path = program.Path
-		state.Version = agentVersion(program)
+		state.Version = agentVersion(ctx, program)
 		state.Batch = program.Batch
 	}
-	if state.Review {
+	if state.Review && ctx.Err() == nil {
 		reviewPath := config.ReviewExecutable(name)
 		if reviewPath != def.Path {
 			reviewer := agentState{Review: true}
 			if program, err := config.ResolveReviewProgram(def); err == nil && program != nil {
 				reviewer.Path = program.Path
-				reviewer.Version = agentVersion(program)
+				reviewer.Version = agentVersion(ctx, program)
 				reviewer.Batch = program.Batch
 			}
 			state.reviewer = &reviewer

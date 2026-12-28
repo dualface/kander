@@ -61,6 +61,12 @@ A failed event endpoint backs off for two seconds, even when list reads still su
 
 Quit cancels the UI's event, board, detail and observation requests. It does not cancel the independent worker. HTTP tests verify that the same generation continues renewing after UI shutdown without changing the card revision.
 
+## Opening Options
+
+After initial setup, Options opens as soon as it loads the configuration. Agent version checks run in the background. Execution agents are listed immediately. Reviewer fields show the current selection until the checks identify usable reviewers. Results update the choices in place, preserving the active tab, focus and pending edits. Closing Options or quitting cancels the checks. A reopened panel ignores late results from the previous session.
+
+Initial setup still checks for a usable execution agent and reviewer before choosing defaults.
+
 ## Project policy refresh
 
 The TUI keeps the [project policy](project-policy.md#propagation) of its process current with one more scheduler beside the event poll, the board and detail reads, and pending terminal work: one policy request at a time, with a 15-second budget, a write before a read, and none blocks `Update`.

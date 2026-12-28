@@ -319,13 +319,17 @@ func pumpPanel(panel *optionsPanel, cmd teaCmd) {
 		if !ok || msg == nil {
 			return
 		}
-		if batch, ok := msg.(teaBatchMsg); ok {
-			for _, item := range batch {
+		switch event := msg.(type) {
+		case teaBatchMsg:
+			for _, item := range event {
 				pumpPanel(panel, item)
 			}
 			return
+		case workMsg:
+			cmd = panel.app.handleWorkMsg(event)
+		default:
+			cmd = panel.Update(msg)
 		}
-		cmd = panel.Update(msg)
 	}
 }
 

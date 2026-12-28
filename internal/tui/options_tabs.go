@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/version"
@@ -88,7 +89,25 @@ func (p *optionsPanel) currentFocus() (string, int) {
 	return "", 0
 }
 
-func (p *optionsPanel) viewTabFrame(pal palette, screenW, screenH, inner int) (popupBox, string) {
+func projectOptionsPalette(pal palette) palette {
+	tint := termenv.ConvertToRGB(termenv.RGBColor(pal.Headings["backlog"]))
+	blend := func(c lipgloss.Color, amount float64) lipgloss.Color {
+		base := termenv.ConvertToRGB(termenv.RGBColor(c))
+		return lipgloss.Color(base.BlendRgb(tint, amount).Hex())
+	}
+	pal.Bg = blend(pal.Bg, 0.07)
+	pal.ChromeBg = blend(pal.ChromeBg, 0.22)
+	pal.Accent = blend(pal.Accent, 0.45)
+	pal.PopupEdge = pal.Accent
+	return pal
+}
+
+func (p *optionsPanel) viewTabFrame(global palette, screenW, screenH, inner int) (popupBox, string) {
+	project := projectOptionsPalette(global)
+	pal := global
+	if p.session.EditingOverlay() {
+		pal = project
+	}
 	maxBody := max(3, screenH-(tabFrameHeaderRows+1))
 	title, body := p.content(pal, inner, maxBody)
 	lines := trimTrailingBlank(strings.Split(body, "\n"))
@@ -99,7 +118,7 @@ func (p *optionsPanel) viewTabFrame(pal palette, screenW, screenH, inner int) (p
 		lines = []string{""}
 	}
 	buildFrame := func(w int) []string {
-		top, mid, join := p.renderTabFrameHeader(pal, w, title)
+		top, mid, join := p.renderTabFrameHeader(pal, global, project, w, title)
 		edge := styleFor("popup-edge", pal)
 		rows := make([]string, 0, tabFrameHeaderRows+len(lines)+1)
 		rows = append(rows, top, mid, join)
@@ -194,7 +213,7 @@ func padTabLabelRight(label string, width int) string {
 	return strings.Repeat(" ", max(0, width-displayWidth(text))) + text
 }
 
-func (p *optionsPanel) renderTabFrameHeader(pal palette, inner int, pageName string) (top, mid, join string) {
+func (p *optionsPanel) renderTabFrameHeader(pal, global, project palette, inner int, pageName string) (top, mid, join string) {
 	targets, active := p.session.AvailableTargets(), p.session.Target
 	if active == "" {
 		active = config.TargetScope
@@ -248,7 +267,10 @@ func (p *optionsPanel) renderTabFrameHeader(pal palette, inner int, pageName str
 		x++
 		text := clipText(" "+label+" ", widths[i])
 		cell := text + strings.Repeat(" ", max(0, widths[i]-displayWidth(text)))
-		style := lipgloss.NewStyle().Foreground(pal.Dim).Background(pal.Bg)
+		style := lipgloss.NewStyle().Foreground(global.Dim).Background(global.Bg)
+		if targets[i] == config.TargetOverlay {
+			style = style.Foreground(project.Accent).Background(project.Bg)
+		}
 		if targets[i] == active {
 			style = lipgloss.NewStyle().Foreground(pal.ChromeFg).Background(pal.ChromeBg).Bold(true)
 		}
