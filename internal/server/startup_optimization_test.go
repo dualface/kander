@@ -2,13 +2,16 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +19,8 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/hooks"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -313,4 +318,167 @@ func TestMaintainRunsStoreIntegrityCheck(t *testing.T) {
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, "demo", false)
 	testassert.ErrIs(t, err, board.ErrStoreCorrupt)
+}
+
+func TestServerUpgradeWithPreIndexDispatchDBReadyBeforeLegacyModeIndexBackfill(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := FastTempDir(t)
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+
+	seed, err := Open(Options{
+		DataDir: dir,
+		Now:     func() time.Time { return now },
+		Version: "2.0.4-test",
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, seed.Close())
+
+	dispatchPath := filepath.Join(dir, hooks.DispatchDBName)
+	fileURI := func(path, query string) string {
+		u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: query}
+		return u.String()
+	}
+	rawDB, err := sql.Open("sqlite", fileURI(dispatchPath, "mode=rwc&_pragma=journal_mode(WAL)"))
+	testassert.NoErr(t, err)
+	preIndexDDL := `
+CREATE TABLE dispatch_meta (
+	id             INTEGER PRIMARY KEY CHECK (id = 1),
+	schema_version INTEGER NOT NULL,
+	created_at     TEXT    NOT NULL
+);
+CREATE TABLE hook_cursors (
+	server_key    TEXT    NOT NULL,
+	hook_name     TEXT    NOT NULL,
+	epoch         TEXT    NOT NULL,
+	last_seq      INTEGER NOT NULL,
+	initial_seq   INTEGER NOT NULL DEFAULT 0,
+	reset_count   INTEGER NOT NULL DEFAULT 0,
+	last_reset_at TEXT    NOT NULL DEFAULT '',
+	updated_at    TEXT    NOT NULL,
+	updated_at_ns INTEGER NOT NULL,
+	PRIMARY KEY (server_key, hook_name)
+);
+CREATE TABLE project_recovery_cursors (
+	server_key    TEXT    NOT NULL,
+	project_id    TEXT    NOT NULL,
+	epoch         TEXT    NOT NULL,
+	last_seq      INTEGER NOT NULL,
+	updated_at    TEXT    NOT NULL,
+	updated_at_ns INTEGER NOT NULL,
+	PRIMARY KEY (server_key, project_id)
+);
+CREATE TABLE deliveries (
+	id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	server_key         TEXT    NOT NULL,
+	hook_name          TEXT    NOT NULL,
+	mode               TEXT    NOT NULL DEFAULT '',
+	dedupe_key         TEXT    NOT NULL,
+	event_id           TEXT    NOT NULL,
+	seq                INTEGER NOT NULL,
+	event_type         TEXT    NOT NULL,
+	project_id         TEXT    NOT NULL DEFAULT '',
+	payload            TEXT    NOT NULL,
+	status             TEXT    NOT NULL,
+	attempts           INTEGER NOT NULL DEFAULT 0,
+	max_attempts       INTEGER NOT NULL,
+	next_attempt_at_ns INTEGER NOT NULL DEFAULT 0,
+	last_status_code   INTEGER NOT NULL DEFAULT 0,
+	last_error         TEXT    NOT NULL DEFAULT '',
+	created_at_ns      INTEGER NOT NULL,
+	updated_at_ns      INTEGER NOT NULL,
+	UNIQUE (server_key, hook_name, dedupe_key)
+);
+CREATE INDEX idx_deliveries_due   ON deliveries (status, next_attempt_at_ns, id);
+CREATE INDEX idx_deliveries_hook  ON deliveries (server_key, hook_name, status, seq, id);
+CREATE INDEX idx_deliveries_prune ON deliveries (status, updated_at_ns, id);
+`
+	_, err = rawDB.ExecContext(ctx, preIndexDDL)
+	testassert.NoErr(t, err)
+	_, err = rawDB.ExecContext(ctx, `INSERT INTO dispatch_meta (id, schema_version, created_at) VALUES (1, 1, ?)`, now.Format(time.RFC3339Nano))
+	testassert.NoErr(t, err)
+	tx, err := rawDB.BeginTx(ctx, nil)
+	testassert.NoErr(t, err)
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO deliveries (server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, next_attempt_at_ns, created_at_ns, updated_at_ns)
+		 VALUES ('local', 'upgrade-hook', ?, ?, ?, ?, 'task.moved', '{}', ?, 1, 5, 0, ?, ?)`)
+	testassert.NoErr(t, err)
+	for i := range 10000 {
+		id := fmt.Sprintf("ep-1:%d", i+1)
+		_, err = stmt.ExecContext(ctx, hooks.ModeWebhook, id, id, i+1, hooks.DeliveryStatusSucceeded, now.UnixNano(), now.UnixNano())
+		testassert.NoErr(t, err)
+	}
+	testassert.NoErr(t, stmt.Close())
+	testassert.NoErr(t, tx.Commit())
+	_, err = rawDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, rawDB.Close())
+	testassert.NoErr(t, os.Chmod(dispatchPath, 0o600))
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_, statErr := os.Stat(dispatchPath + suffix)
+		testassert.True(t, errors.Is(statErr, os.ErrNotExist), "expected no %s before startup", suffix)
+	}
+	beforeMain, err := os.ReadFile(dispatchPath)
+	testassert.NoErr(t, err)
+
+	var checkedAtReady atomic.Bool
+	var readyIdxPresent atomic.Int32
+	var readyMainChanged atomic.Bool
+	var readyWALNonEmpty atomic.Bool
+
+	s, err := Open(Options{
+		DataDir:     dir,
+		Now:         func() time.Time { return now },
+		Version:     "2.0.4-test",
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		HooksPolicy: ServerHooksPolicy{Enabled: true},
+		startupProgressWrite: func(root, path, text string) error {
+			var progress servicectl.StartupProgress
+			if json.Unmarshal([]byte(text), &progress) == nil && progress.Step == servicectl.StartupStepReady {
+				checkedAtReady.Store(true)
+				if curMain, readErr := os.ReadFile(dispatchPath); readErr != nil || !bytes.Equal(curMain, beforeMain) {
+					readyMainChanged.Store(true)
+				}
+				if st, statErr := os.Stat(dispatchPath + "-wal"); statErr == nil && st.Size() > 0 {
+					readyWALNonEmpty.Store(true)
+				}
+				roDB, openErr := sql.Open("sqlite", fileURI(dispatchPath, "mode=ro&immutable=1&_pragma=query_only(1)"))
+				if openErr == nil {
+					var exists int
+					if roDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&exists) == nil {
+						readyIdxPresent.Store(int32(exists))
+					}
+					_ = roDB.Close()
+				}
+			}
+			return nil
+		},
+	})
+	testassert.NoErr(t, err)
+	defer s.Close()
+
+	testassert.True(t, checkedAtReady.Load(), "expected StartupStepReady hook to execute")
+	testassert.Eq(t, readyIdxPresent.Load(), int32(0), "idx_deliveries_legacy_mode must not be built before server ready")
+	testassert.False(t, readyMainChanged.Load(), "dispatch.sqlite must not be modified before server ready")
+	testassert.False(t, readyWALNonEmpty.Load(), "dispatch.sqlite-wal must remain empty before server ready")
+
+	deadline := time.Now().Add(5 * time.Second)
+	for s.eventHooks.Store().NeedsLegacyModeIndex() {
+		if time.Now().After(deadline) {
+			t.Fatal("background dispatcher did not backfill idx_deliveries_legacy_mode after server ready")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	testassert.NoErr(t, s.Close())
+
+	roDB, err := sql.Open("sqlite", fileURI(dispatchPath, "mode=ro&immutable=1&_pragma=query_only(1)"))
+	testassert.NoErr(t, err)
+	defer roDB.Close()
+	var exists int
+	testassert.NoErr(t, roDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&exists))
+	testassert.Eq(t, exists, 1, "expected idx_deliveries_legacy_mode after background backfill")
+	var rowCount int
+	testassert.NoErr(t, roDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM deliveries WHERE status = ? AND mode = ?`, hooks.DeliveryStatusSucceeded, hooks.ModeWebhook).Scan(&rowCount))
+	testassert.Eq(t, rowCount, 10000)
 }

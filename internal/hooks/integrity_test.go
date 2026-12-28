@@ -2,6 +2,8 @@ package hooks
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +14,37 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"modernc.org/sqlite"
 )
+
+func writerCacheStats(t *testing.T, ctx context.Context, db *sql.DB) (hit, miss, write int) {
+	t.Helper()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.Raw(func(dc any) error {
+		st, ok := dc.(sqlite.DBStatus)
+		if !ok {
+			return fmt.Errorf("driver conn %T does not implement sqlite.DBStatus", dc)
+		}
+		var err error
+		if hit, _, err = st.Status(sqlite.DBStatusCacheHit, false); err != nil {
+			return err
+		}
+		if miss, _, err = st.Status(sqlite.DBStatusCacheMiss, false); err != nil {
+			return err
+		}
+		if write, _, err = st.Status(sqlite.DBStatusCacheWrite, false); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return hit, miss, write
+}
 
 func TestStoreIntegrityCheckDetectsInteriorPageCorruption(t *testing.T) {
 	t.Parallel()
@@ -266,6 +298,18 @@ func TestOpenStoreLegacyModeProbeUsesPartialIndexWithLargeBacklog(t *testing.T) 
 	if err != nil {
 		t.Fatalf("OpenStore(upgrade pre-index 10k backlog): %v", err)
 	}
+	if !upgraded.NeedsLegacyModeIndex() {
+		upgraded.Close()
+		t.Fatalf("expected NeedsLegacyModeIndex=true before background backfill")
+	}
+	if err := upgraded.EnsureLegacyModeIndex(ctx); err != nil {
+		upgraded.Close()
+		t.Fatalf("EnsureLegacyModeIndex: %v", err)
+	}
+	if upgraded.NeedsLegacyModeIndex() {
+		upgraded.Close()
+		t.Fatalf("expected NeedsLegacyModeIndex=false after EnsureLegacyModeIndex")
+	}
 	if err := upgraded.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +320,16 @@ func TestOpenStoreLegacyModeProbeUsesPartialIndexWithLargeBacklog(t *testing.T) 
 	}
 	defer reopened.Close()
 
+	if reopened.NeedsLegacyModeIndex() {
+		t.Fatalf("expected NeedsLegacyModeIndex=false on steady-state reopen")
+	}
+	hit, miss, write := writerCacheStats(t, ctx, reopened.writer)
+	if write != 0 {
+		t.Fatalf("expected zero cache writes on steady-state reopen, got write=%d", write)
+	}
+	if miss >= 50 || hit >= 150 {
+		t.Fatalf("expected O(1) page reads on steady-state reopen with 10k pending rows, got hit=%d miss=%d", hit, miss)
+	}
 	var totalChanges int
 	if err := reopened.writer.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&totalChanges); err != nil {
 		t.Fatal(err)
@@ -314,5 +368,183 @@ func TestOpenStoreLegacyModeProbeUsesPartialIndexWithLargeBacklog(t *testing.T) 
 	}
 	if rawCount != 10000 {
 		t.Fatalf("pending webhook rows = %d; want 10000", rawCount)
+	}
+}
+
+func TestOpenStoreUpgradedPreIndexDefersIndexBackfillAndAvoidsFullScan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	dbPath := filepath.Join(t.TempDir(), DispatchDBName)
+
+	rawDB, err := sql.Open("sqlite", dispatchSQLiteURI(dbPath, "mode=rwc&_pragma=journal_mode(WAL)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preIndexDDL := `
+CREATE TABLE dispatch_meta (
+	id             INTEGER PRIMARY KEY CHECK (id = 1),
+	schema_version INTEGER NOT NULL,
+	created_at     TEXT    NOT NULL
+);
+CREATE TABLE hook_cursors (
+	server_key    TEXT    NOT NULL,
+	hook_name     TEXT    NOT NULL,
+	epoch         TEXT    NOT NULL,
+	last_seq      INTEGER NOT NULL,
+	initial_seq   INTEGER NOT NULL DEFAULT 0,
+	reset_count   INTEGER NOT NULL DEFAULT 0,
+	last_reset_at TEXT    NOT NULL DEFAULT '',
+	updated_at    TEXT    NOT NULL,
+	updated_at_ns INTEGER NOT NULL,
+	PRIMARY KEY (server_key, hook_name)
+);
+CREATE TABLE project_recovery_cursors (
+	server_key    TEXT    NOT NULL,
+	project_id    TEXT    NOT NULL,
+	epoch         TEXT    NOT NULL,
+	last_seq      INTEGER NOT NULL,
+	updated_at    TEXT    NOT NULL,
+	updated_at_ns INTEGER NOT NULL,
+	PRIMARY KEY (server_key, project_id)
+);
+CREATE TABLE deliveries (
+	id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	server_key         TEXT    NOT NULL,
+	hook_name          TEXT    NOT NULL,
+	mode               TEXT    NOT NULL DEFAULT '',
+	dedupe_key         TEXT    NOT NULL,
+	event_id           TEXT    NOT NULL,
+	seq                INTEGER NOT NULL,
+	event_type         TEXT    NOT NULL,
+	project_id         TEXT    NOT NULL DEFAULT '',
+	payload            TEXT    NOT NULL,
+	status             TEXT    NOT NULL,
+	attempts           INTEGER NOT NULL DEFAULT 0,
+	max_attempts       INTEGER NOT NULL,
+	next_attempt_at_ns INTEGER NOT NULL DEFAULT 0,
+	last_status_code   INTEGER NOT NULL DEFAULT 0,
+	last_error         TEXT    NOT NULL DEFAULT '',
+	created_at_ns      INTEGER NOT NULL,
+	updated_at_ns      INTEGER NOT NULL,
+	UNIQUE (server_key, hook_name, dedupe_key)
+);
+CREATE INDEX idx_deliveries_due   ON deliveries (status, next_attempt_at_ns, id);
+CREATE INDEX idx_deliveries_hook  ON deliveries (server_key, hook_name, status, seq, id);
+CREATE INDEX idx_deliveries_prune ON deliveries (status, updated_at_ns, id);
+`
+	if _, err := rawDB.ExecContext(ctx, preIndexDDL); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO dispatch_meta (id, schema_version, created_at) VALUES (1, 1, ?)`, now.Format(time.RFC3339Nano)); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	tx, err := rawDB.BeginTx(ctx, nil)
+	if err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO deliveries (server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, next_attempt_at_ns, created_at_ns, updated_at_ns)
+		 VALUES ('local', 'history-hook', ?, ?, ?, ?, 'task.moved', '{}', ?, 1, 5, 0, ?, ?)`)
+	if err != nil {
+		tx.Rollback()
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	for i := range 10000 {
+		id := fmt.Sprintf("ep-1:%d", i+1)
+		if _, err := stmt.ExecContext(ctx, ModeWebhook, id, id, i+1, DeliveryStatusSucceeded, now.UnixNano(), now.UnixNano()); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+	stmt.Close()
+	if err := tx.Commit(); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dbPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(dbPath + suffix); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no %s after checkpoint close, stat err=%v", suffix, err)
+		}
+	}
+
+	store, err := OpenStore(dbPath, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("OpenStore(pre-index 10k succeeded): %v", err)
+	}
+	defer store.Close()
+
+	if !store.NeedsLegacyModeIndex() {
+		t.Fatalf("expected NeedsLegacyModeIndex=true on first open of pre-index DB")
+	}
+	hit, miss, write := writerCacheStats(t, ctx, store.writer)
+	if write != 0 {
+		t.Fatalf("expected zero page writes during OpenStore of pre-index DB, got write=%d", write)
+	}
+	if miss >= 50 || hit >= 150 {
+		t.Fatalf("expected O(1) page reads without full-table index build during OpenStore, got hit=%d miss=%d", hit, miss)
+	}
+	var hasIdx int
+	if err := store.writer.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&hasIdx); err != nil {
+		t.Fatal(err)
+	}
+	if hasIdx != 0 {
+		t.Fatalf("idx_deliveries_legacy_mode must not be built synchronously during OpenStore")
+	}
+	var totalChanges int
+	if err := store.writer.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&totalChanges); err != nil {
+		t.Fatal(err)
+	}
+	if totalChanges != 0 {
+		t.Fatalf("expected zero row changes during OpenStore, got %d", totalChanges)
+	}
+
+	if _, err := store.writer.ExecContext(ctx,
+		`INSERT INTO deliveries (server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, next_attempt_at_ns, created_at_ns, updated_at_ns)
+		 VALUES ('local', 'history-hook', '', 'ep-1:legacy-1', 'ep-1:legacy-1', 10001, 'task.moved', '{}', ?, 0, 5, ?, ?, ?)`,
+		DeliveryStatusPending, now.UnixNano(), now.UnixNano(), now.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopenedWithLegacy, err := OpenStore(dbPath, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("OpenStore(pre-index with legacy unfinished row): %v", err)
+	}
+	defer reopenedWithLegacy.Close()
+
+	if !reopenedWithLegacy.NeedsLegacyModeIndex() {
+		t.Fatalf("expected NeedsLegacyModeIndex=true even after quarantining legacy row")
+	}
+	var legacyStatus, legacyErr string
+	if err := reopenedWithLegacy.writer.QueryRowContext(ctx, `SELECT status, last_error FROM deliveries WHERE event_id = 'ep-1:legacy-1'`).Scan(&legacyStatus, &legacyErr); err != nil {
+		t.Fatal(err)
+	}
+	if legacyStatus != DeliveryStatusDead || legacyErr != legacyUnknownModeError {
+		t.Fatalf("pre-index unknown-mode row = (%q, %q), want (%q, %q)", legacyStatus, legacyErr, DeliveryStatusDead, legacyUnknownModeError)
+	}
+	if err := reopenedWithLegacy.writer.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&hasIdx); err != nil {
+		t.Fatal(err)
+	}
+	if hasIdx != 0 {
+		t.Fatalf("idx_deliveries_legacy_mode must still be deferred after quarantining legacy row")
 	}
 }

@@ -183,9 +183,10 @@ func compareClaimPair(a, b claimPairKey) int {
 }
 
 type Store struct {
-	mu             sync.Mutex
-	closed         atomic.Bool
-	writer         *sql.DB
+	mu                   sync.Mutex
+	closed               atomic.Bool
+	needsLegacyModeIndex atomic.Bool
+	writer               *sql.DB
 	reader         *sql.DB
 	path           string
 	now            func() time.Time
@@ -238,6 +239,7 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	needsLegacyModeIndex := false
 	if needsInit {
 		if err := initDispatchSchema(context.Background(), writer, now().UTC()); err != nil {
 			return nil, errors.Join(err, writer.Close())
@@ -253,7 +255,8 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 			}
 			return nil, errors.Join(err, writer.Close())
 		}
-		if err := ensureDeliveriesModeColumn(context.Background(), writer, now().UTC()); err != nil {
+		needsLegacyModeIndex, err = ensureDeliveriesModeColumn(context.Background(), writer, now().UTC())
+		if err != nil {
 			if isSQLiteCorrupt(err) {
 				err = corruptDBError(absPath, err.Error())
 			}
@@ -273,12 +276,43 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 	}
 	reader.SetMaxOpenConns(storeReaderConns)
 
-	return &Store{
+	store := &Store{
 		writer: writer,
 		reader: reader,
 		path:   absPath,
 		now:    now,
-	}, nil
+	}
+	store.needsLegacyModeIndex.Store(needsLegacyModeIndex)
+	return store, nil
+}
+
+func (s *Store) NeedsLegacyModeIndex() bool {
+	return s.needsLegacyModeIndex.Load()
+}
+
+func (s *Store) EnsureLegacyModeIndex(ctx context.Context) error {
+	if !s.needsLegacyModeIndex.Load() {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return ErrStoreClosed
+	}
+	if !s.needsLegacyModeIndex.Load() {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := s.writer.ExecContext(ctx, legacyModeIndexDDL); err != nil {
+		if isSQLiteCorrupt(err) {
+			return corruptDBError(s.path, err.Error())
+		}
+		return err
+	}
+	s.needsLegacyModeIndex.Store(false)
+	return nil
 }
 
 func (s *Store) Path() string {
@@ -804,17 +838,18 @@ func inspectDeliveriesColumns(ctx context.Context, q sqlQueryRunner) (map[string
 
 const legacyUnknownModeError = "legacy delivery predates driver mode tracking; inspect and replay manually if still needed"
 
-func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) error {
+func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) (bool, error) {
 	cols, err := inspectDeliveriesColumns(ctx, db)
 	if err != nil {
-		return err
+		return false, err
 	}
 	hasMode := cols["mode"]
 	var hasLegacyModeIdx int
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_deliveries_legacy_mode')`).Scan(&hasLegacyModeIdx); err != nil {
-		return err
+		return false, err
 	}
-	if hasMode && hasLegacyModeIdx != 0 {
+	needsIndex := hasLegacyModeIdx == 0
+	if hasMode {
 		var hasLegacyUnfinished int
 		err := db.QueryRowContext(ctx,
 			`SELECT 1 FROM deliveries
@@ -823,27 +858,22 @@ func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) 
 			DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
 		).Scan(&hasLegacyUnfinished)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return needsIndex, nil
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 
 	if !hasMode {
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE deliveries ADD COLUMN mode TEXT NOT NULL DEFAULT ''"); err != nil {
-			return err
-		}
-	}
-	if hasLegacyModeIdx == 0 {
-		if _, err := tx.ExecContext(ctx, legacyModeIndexDDL); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -853,9 +883,12 @@ func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) 
 		DeliveryStatusDead, legacyUnknownModeError, now.UTC().UnixNano(),
 		DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
 	); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return needsIndex, nil
 }
 
 func initDispatchSchema(ctx context.Context, db *sql.DB, now time.Time) error {

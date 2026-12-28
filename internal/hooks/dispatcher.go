@@ -541,7 +541,15 @@ func ComputeBackoff(attempt int, initial, maxBackoff, retryAfter time.Duration, 
 	return scaled
 }
 
+func (d *Dispatcher) ensureLegacyModeIndex(ctx context.Context) {
+	if err := d.store.EnsureLegacyModeIndex(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
+		d.logger.Warn("backfill hook legacy mode index failed", "error", err)
+	}
+}
+
 func (d *Dispatcher) loop(claimCtx, deliveryCtx context.Context) {
+	d.ensureLegacyModeIndex(claimCtx)
+
 	rescanTicker := time.NewTicker(d.rescanInterval)
 	defer rescanTicker.Stop()
 
@@ -593,6 +601,7 @@ func (d *Dispatcher) loop(claimCtx, deliveryCtx context.Context) {
 				resetPoll()
 			}
 		case <-pruneTicker.C:
+			d.ensureLegacyModeIndex(claimCtx)
 			pruneOpts := d.pruneOpts
 			pruneOpts.Now = d.now().UTC()
 			if _, err := d.store.Prune(claimCtx, pruneOpts); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
