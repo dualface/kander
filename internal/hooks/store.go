@@ -187,13 +187,13 @@ type Store struct {
 	closed               atomic.Bool
 	needsLegacyModeIndex atomic.Bool
 	writer               *sql.DB
-	reader         *sql.DB
-	path           string
-	now            func() time.Time
-	lastReplayNS   int64
-	lastClaimPair  claimPairKey
-	hasClaimPair   bool
-	beforeMarkHook func(op string, id int64) error
+	reader               *sql.DB
+	path                 string
+	now                  func() time.Time
+	lastReplayNS         int64
+	lastClaimPair        claimPairKey
+	hasClaimPair         bool
+	beforeMarkHook       func(op string, id int64) error
 }
 
 func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
