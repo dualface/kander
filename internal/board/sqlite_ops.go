@@ -160,12 +160,35 @@ func scanClaim(s rowScanner) (StoredClaim, error) {
 	return out, err
 }
 
+type StoredClaimWithState struct {
+	Claim     StoredClaim
+	TaskState string
+}
+
+func scanClaimWithState(s rowScanner) (StoredClaimWithState, error) {
+	var out StoredClaimWithState
+	var genText string
+	err := s.Scan(&out.Claim.TaskID, &out.Claim.ClientID, &out.Claim.ExecutionID, &out.Claim.Owner, &genText, &out.Claim.Status, &out.Claim.ExpiresAt, &out.Claim.RenewedAt, &out.Claim.StartOrderID, &out.Claim.Payload, &out.Claim.UpdatedAt, &out.TaskState)
+	if err == nil {
+		out.Claim.Generation, err = parseUint64(genText)
+	}
+	return out, err
+}
+
 func (r *ReadTx) GetClaim(taskID string) (StoredClaim, bool, error) {
 	return queryOne(r, scanClaim, `SELECT task_id, client_id, execution_id, owner, generation, status, expires_at, renewed_at, start_order_id, payload, updated_at FROM claims WHERE task_id = ?`, taskID)
 }
 
 func (r *ReadTx) ListClaims() ([]StoredClaim, error) {
 	return queryRows(r, scanClaim, `SELECT task_id, client_id, execution_id, owner, generation, status, expires_at, renewed_at, start_order_id, payload, updated_at FROM claims ORDER BY task_id`)
+}
+
+func (r *ReadTx) ListActiveClaims() ([]StoredClaim, error) {
+	return queryRows(r, scanClaim, `SELECT task_id, client_id, execution_id, owner, generation, status, expires_at, renewed_at, start_order_id, payload, updated_at FROM claims WHERE status = 'active' ORDER BY task_id`)
+}
+
+func (r *ReadTx) ListClaimsWithStateForReconcile() ([]StoredClaimWithState, error) {
+	return queryRows(r, scanClaimWithState, `SELECT c.task_id, c.client_id, c.execution_id, c.owner, c.generation, c.status, c.expires_at, c.renewed_at, c.start_order_id, c.payload, c.updated_at, t.state FROM claims c INNER JOIN tasks t ON t.task_id = c.task_id WHERE c.status NOT IN ('released', 'lost') ORDER BY c.task_id`)
 }
 
 func (tx *Tx) PutClaim(c StoredClaim) error {

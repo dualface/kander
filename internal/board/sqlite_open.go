@@ -63,6 +63,7 @@ func OpenStore(dbPath string) (*Store, error) {
 		return nil, storeCorruptError(absPath, "database file is missing while SQLite sidecar files exist")
 	}
 	needsInit := !files.main
+	var hasRenameAudit bool
 	if files.main {
 		size, err := storeRegularFileSize(absDir, absPath)
 		if err != nil {
@@ -70,8 +71,11 @@ func OpenStore(dbPath string) (*Store, error) {
 		}
 		if size == 0 && !files.wal && !files.journal {
 			needsInit = true
-		} else if err := probeExistingProjectStore(context.Background(), absDir, absPath, files); err != nil {
-			return nil, err
+		} else {
+			hasRenameAudit, err = probeExistingProjectStore(context.Background(), absDir, absPath, files)
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else if err := fs.WriteTextAtomicPrivate(absDir, absPath, "", false); err != nil {
 		return nil, err
@@ -81,7 +85,7 @@ func OpenStore(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := initAndVerifyStoreDB(context.Background(), writer, absPath, needsInit); err != nil {
+	if err := initAndVerifyStoreDB(context.Background(), writer, absPath, needsInit, files.wal || files.journal, hasRenameAudit); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader, err := openStoreReaderDB(absPath, false)
@@ -93,24 +97,25 @@ func OpenStore(dbPath string) (*Store, error) {
 	return &Store{writer: writer, reader: reader, path: absPath, now: time.Now}, nil
 }
 
-func initAndVerifyStoreDB(ctx context.Context, db *sql.DB, name string, needsInit bool) error {
+func initAndVerifyStoreDB(ctx context.Context, db *sql.DB, name string, needsInit, hadSidecar, hasRenameAudit bool) error {
 	if needsInit {
-		if err := initProjectStoreSchema(ctx, db); err != nil {
+		return initProjectStoreSchema(ctx, db)
+	}
+	if hadSidecar {
+		var err error
+		hasRenameAudit, err = inspectProjectStoreSchema(ctx, db, name)
+		if err != nil {
 			return err
 		}
+	} else if err := db.PingContext(ctx); err != nil {
+		return wrapCorruptErr(name, err)
 	}
-	if err := checkStoreQuickCheck(ctx, db, name); err != nil {
-		return err
-	}
-	if !needsInit {
-		if err := verifyProjectStoreSchema(ctx, db, name); err != nil {
-			return err
-		}
+	if !hasRenameAudit {
 		if _, err := db.ExecContext(ctx, renameAuditTableDDL); err != nil {
 			return wrapCorruptErr(name, err)
 		}
 	}
-	return checkStoreFTSIntegrity(ctx, db, name)
+	return nil
 }
 
 func OpenMemory() (*Store, error) {
@@ -121,7 +126,7 @@ func OpenMemory() (*Store, error) {
 	}
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
-	if err := initAndVerifyStoreDB(context.Background(), writer, name, true); err != nil {
+	if err := initAndVerifyStoreDB(context.Background(), writer, name, true, false, true); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader, err := sql.Open("sqlite", "file:"+name+"?mode=memory&cache=shared&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
@@ -141,12 +146,15 @@ func ctxOrBg(ctx context.Context) context.Context {
 }
 
 func (s *Store) IntegrityCheck(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed.Load() {
 		return ErrStoreClosed
 	}
-	lines, err := queryRows(&ReadTx{ctx: ctxOrBg(ctx), q: s.writer}, scanString, `PRAGMA integrity_check`)
+	ctx = ctxOrBg(ctx)
+	lines, err := queryRows(&ReadTx{ctx: ctx, q: s.writer}, scanString, `PRAGMA integrity_check`)
 	if err != nil {
-		return err
+		return wrapCorruptErr(s.path, err)
 	}
 	var problems []string
 	for _, line := range lines {
@@ -155,9 +163,9 @@ func (s *Store) IntegrityCheck(ctx context.Context) error {
 		}
 	}
 	if len(problems) > 0 {
-		return fmt.Errorf("sqlite integrity_check failed: %s", strings.Join(problems, "; "))
+		return storeCorruptError(s.path, fmt.Sprintf("sqlite integrity_check failed: %s", strings.Join(problems, "; ")))
 	}
-	return nil
+	return checkStoreFTSIntegrity(ctx, s.writer, s.path)
 }
 
 func (s *Store) Path() string { return s.path }
@@ -352,33 +360,36 @@ func openStoreReaderDB(path string, immutable bool) (*sql.DB, error) {
 	return sql.Open("sqlite", sqliteStoreFileURI(path, query))
 }
 
-func probeExistingProjectStore(ctx context.Context, absDir, path string, files storeFilePresence) error {
+func probeExistingProjectStore(ctx context.Context, absDir, path string, files storeFilePresence) (bool, error) {
 	var lastErr error
+	var hasRenameAudit bool
 	for attempt := range snapshotMaxAttempts {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		if attempt > 0 {
 			var err error
 			files, err = inspectStoreFiles(absDir, path)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if !files.main {
 				if files.anySidecar() {
-					return storeCorruptError(path, "database file is missing while SQLite sidecar files exist")
+					return false, storeCorruptError(path, "database file is missing while SQLite sidecar files exist")
 				}
-				return os.ErrNotExist
+				return false, os.ErrNotExist
 			}
 		}
 		err := withBoardReadOnlySnapshotOnce(ctx, absDir, path, files, func(q storeQueryRunner) error {
-			if err := checkStoreQuickCheck(ctx, q, path); err != nil {
-				return err
-			}
-			return verifyProjectStoreSchema(ctx, q, path)
+			var checkErr error
+			hasRenameAudit, checkErr = inspectProjectStoreSchema(ctx, q, path)
+			return checkErr
 		})
-		if err == nil || !errors.Is(err, ErrSnapshotChanged) {
-			return err
+		if err == nil {
+			return hasRenameAudit, nil
+		}
+		if !errors.Is(err, ErrSnapshotChanged) {
+			return false, err
 		}
 		lastErr = err
 		if attempt+1 < snapshotMaxAttempts {
@@ -387,22 +398,11 @@ func probeExistingProjectStore(ctx context.Context, absDir, path string, files s
 			case <-timer.C:
 			case <-ctx.Done():
 				timer.Stop()
-				return ctx.Err()
+				return false, ctx.Err()
 			}
 		}
 	}
-	return lastErr
-}
-
-func checkStoreQuickCheck(ctx context.Context, q storeQueryRunner, path string) error {
-	results, err := queryRows(&ReadTx{ctx: ctx, q: q}, scanString, "PRAGMA quick_check")
-	if err != nil {
-		return wrapCorruptErr(path, err)
-	}
-	if len(results) != 1 || results[0] != "ok" {
-		return storeCorruptError(path, fmt.Sprintf("PRAGMA quick_check returned %q", strings.Join(results, "; ")))
-	}
-	return nil
+	return false, lastErr
 }
 
 func checkStoreFTSIntegrity(ctx context.Context, db *sql.DB, path string) error {

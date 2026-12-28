@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -26,57 +28,107 @@ func (p *project) startupLeases() error {
 	}
 	now := p.server.now()
 	deadline := now.Add(p.server.ttl)
-	var taskCount, integrationCount int
-	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
-		claims, err := tx.ListClaims()
+	var claimIDs []string
+	var integrationDocs []string
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		claims, err := r.ListActiveClaims()
 		if err != nil {
 			return err
 		}
 		for _, sc := range claims {
-			r, err := claimRecordFromStored(sc)
+			rec, err := claimRecordFromStored(sc)
 			if err != nil {
 				return err
 			}
-			k, err := p.projectClaim(r, true, true)
+			k, err := p.projectClaim(rec, true, true)
 			if err != nil {
 				return err
 			}
-			if !k.step(serverclaim.Startup{}) || !r.ExpiresAt.Before(deadline) {
+			if !k.step(serverclaim.Startup{}) || !rec.ExpiresAt.Before(deadline) {
 				continue
 			}
-			r.ExpiresAt = deadline
-			if err := p.writeClaimTx(tx, r); err != nil {
-				return err
-			}
-			taskCount++
+			claimIDs = append(claimIDs, sc.TaskID)
 		}
-		docs, err := tx.ListGroupDocuments(serviceGroup, "integrations/")
+		docs, err := r.ListGroupDocumentContents(serviceGroup, "integrations/", "/current.json")
 		if err != nil {
 			return err
 		}
 		for _, doc := range docs {
-			rest, ok := strings.CutPrefix(doc, "integrations/")
+			rest, ok := strings.CutPrefix(doc.Path, "integrations/")
 			id, ok2 := strings.CutSuffix(rest, "/current.json")
 			if !ok || !ok2 || strings.Contains(id, "/") {
 				continue
 			}
-			var r integrationRecord
-			found, err := p.readServiceJSON(&tx.ReadTx, doc, &r)
+			if !bytes.Contains(doc.Content, []byte(`"active"`)) && !bytes.Contains(doc.Content, []byte(`\u`)) {
+				continue
+			}
+			var rec integrationRecord
+			if err := json.Unmarshal(doc.Content, &rec); err != nil {
+				return errors.Join(errors.New("control record "+doc.Path+" is damaged"), err)
+			}
+			k, err := p.projectIntegration(rec.Value, true, nil)
 			if err != nil {
 				return err
 			}
-			if !found {
+			if !k.step(serverintegration.Startup{}) || !rec.Value.ExpiresAt.Before(deadline) {
 				continue
 			}
-			k, err := p.projectIntegration(r.Value, true, nil)
+			integrationDocs = append(integrationDocs, doc.Path)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(claimIDs) == 0 && len(integrationDocs) == 0 {
+		p.startupLeaseFloor = deadline
+		return nil
+	}
+	var taskCount, integrationCount int
+	err = p.writeTx(context.Background(), func(tx *board.Tx) error {
+		for _, taskID := range claimIDs {
+			sc, found, err := tx.GetClaim(taskID)
+			if err != nil || !found {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			rec, err := claimRecordFromStored(sc)
 			if err != nil {
 				return err
 			}
-			if !k.step(serverintegration.Startup{}) || !r.Value.ExpiresAt.Before(deadline) {
+			k, err := p.projectClaim(rec, true, true)
+			if err != nil {
+				return err
+			}
+			if !k.step(serverclaim.Startup{}) || !rec.ExpiresAt.Before(deadline) {
 				continue
 			}
-			r.Value.ExpiresAt = deadline
-			if err := p.putServiceJSON(tx, doc, r); err != nil {
+			rec.ExpiresAt = deadline
+			if err := p.writeClaimTx(tx, rec); err != nil {
+				return err
+			}
+			taskCount++
+		}
+		for _, doc := range integrationDocs {
+			var rec integrationRecord
+			found, err := p.readServiceJSON(&tx.ReadTx, doc, &rec)
+			if err != nil || !found {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			k, err := p.projectIntegration(rec.Value, true, nil)
+			if err != nil {
+				return err
+			}
+			if !k.step(serverintegration.Startup{}) || !rec.Value.ExpiresAt.Before(deadline) {
+				continue
+			}
+			rec.Value.ExpiresAt = deadline
+			if err := p.putServiceJSON(tx, doc, rec); err != nil {
 				return err
 			}
 			integrationCount++

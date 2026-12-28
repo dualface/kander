@@ -393,6 +393,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			"server.go:openWithRegistry:wg.Go:s.eventWorkers.Go(s.runEventRetention)":                         {count: 1, docLink: "../internal/server/events.go#Server.runEventRetention"},
 			"server.go:openWithRegistry:wg.Go:s.hookWorkers.Go(s.runHookDispatcher)":                          {count: 1, docLink: "../internal/server/event_hooks.go#Server.runHookDispatcher"},
 			"server.go:openWithRegistry:wg.Go:s.openWorkers.Go(s.reopenProject)":                              {count: 1, docLink: "../internal/server/project_reopen.go"},
+			"server.go:openProjectsParallel:wg.Go:wg.Go(func())":                                              {count: 1},
 			"startup_leases.go:enforceStartupLeasePublicationBarrier:wg.Go:s.openWorkers.Go(s.reopenProject)": {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"gc.go:gcRoute:go:func()":                                {count: 1, docLink: "../internal/server/gc.go#Server.gcRoute"},
 			"gc_command.go:askGC:go:func()":                          {count: 1},

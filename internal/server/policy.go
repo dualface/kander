@@ -97,30 +97,42 @@ func (p *project) view() api.Project {
 	return info
 }
 
+func projectPolicyFromStored(sp board.StoredPolicy) api.ProjectPolicy {
+	var updatedAt time.Time
+	if sp.UpdatedAt != "" {
+		updatedAt, _ = time.Parse(time.RFC3339Nano, sp.UpdatedAt)
+	}
+	return api.ProjectPolicy{Epoch: sp.Epoch, Revision: sp.Revision, Values: json.RawMessage(sp.ValuesJSON), UpdatedAt: updatedAt, UpdatedBy: sp.UpdatedBy}
+}
+
 func (p *project) openPolicy() error {
-	var current api.ProjectPolicy
+	var sp board.StoredPolicy
 	var found bool
+	var auditRows []board.StoredPolicyAudit
 	if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
-		sp, ok, err := r.GetPolicy()
-		if err != nil || !ok {
+		var err error
+		if sp, found, err = r.GetPolicy(); err != nil {
 			return err
 		}
-		found = true
-		var updatedAt time.Time
-		if sp.UpdatedAt != "" {
-			updatedAt, _ = time.Parse(time.RFC3339Nano, sp.UpdatedAt)
-		}
-		current = api.ProjectPolicy{Epoch: sp.Epoch, Revision: sp.Revision, Values: json.RawMessage(sp.ValuesJSON), UpdatedAt: updatedAt, UpdatedBy: sp.UpdatedBy}
-		return nil
+		auditRows, err = r.ListPolicyAudit()
+		return err
 	}); err != nil {
 		return err
+	}
+	return p.openPolicyFromSnapshot(sp, found, auditRows)
+}
+
+func (p *project) openPolicyFromSnapshot(sp board.StoredPolicy, found bool, auditRows []board.StoredPolicyAudit) error {
+	var current api.ProjectPolicy
+	if found {
+		current = projectPolicyFromStored(sp)
 	}
 	if err := p.decideOpenPolicy(found, current); err != nil {
 		return err
 	}
 	current = withoutRetiredValues(current)
 	p.policy.Store(&current)
-	return p.voidUnappliedPolicy(current)
+	return p.voidUnappliedPolicyRecords(current, p.decodePolicyAuditRows(auditRows))
 }
 
 func appendPolicyVoidTx(tx *board.Tx, r policyAuditWrite, now time.Time) error {
@@ -134,11 +146,7 @@ func appendPolicyVoidTx(tx *board.Tx, r policyAuditWrite, now time.Time) error {
 	return err
 }
 
-func (p *project) voidUnappliedPolicy(current api.ProjectPolicy) error {
-	records, err := p.readPolicyAudit()
-	if err != nil {
-		return err
-	}
+func (p *project) voidUnappliedPolicyRecords(current api.ProjectPolicy, records []policyAuditRecord) error {
 	voided := voidedPolicyAttempts(records)
 	var toVoid []policyAuditWrite
 	for _, r := range records {
@@ -171,6 +179,19 @@ func voidedPolicyAttempts(records []policyAuditRecord) map[string]bool {
 	return voided
 }
 
+func (p *project) decodePolicyAuditRows(rows []board.StoredPolicyAudit) []policyAuditRecord {
+	records := make([]policyAuditRecord, 0, len(rows))
+	for _, row := range rows {
+		var rec policyAuditRecord
+		if err := json.Unmarshal(row.Payload, &rec); err != nil {
+			p.log().Warn("skipped a damaged project policy audit line", "error", err)
+			continue
+		}
+		records = append(records, rec)
+	}
+	return records
+}
+
 func (p *project) readPolicyAudit() ([]policyAuditRecord, error) {
 	var records []policyAuditRecord
 	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
@@ -178,14 +199,7 @@ func (p *project) readPolicyAudit() ([]policyAuditRecord, error) {
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
-			var rec policyAuditRecord
-			if err := json.Unmarshal(row.Payload, &rec); err != nil {
-				p.log().Warn("skipped a damaged project policy audit line", "error", err)
-				continue
-			}
-			records = append(records, rec)
-		}
+		records = p.decodePolicyAuditRows(rows)
 		return nil
 	})
 	return records, err

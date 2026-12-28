@@ -275,30 +275,27 @@ func compactEventData(raw json.RawMessage) json.RawMessage {
 	return json.RawMessage(compacted.Bytes())
 }
 
-func (p *project) initOutboxAndDrain() {
-	p.seedControlEventSeq()
-	p.drainOutbox()
-	if p.server.maintenance == nil {
+func (p *project) initOutboxAndDrainFromSnapshot(pendingRows []board.StoredPendingControlEvent, outboxRows []board.StoredOutboxEntry) {
+	p.seedControlEventSeqFromRows(pendingRows)
+	if len(outboxRows) > 0 || p.server.publicationFault != nil {
+		p.drainOutbox()
+	} else {
+		p.outboxPending = false
+	}
+	if p.server.maintenance == nil && len(pendingRows) > 0 {
 		p.drainPendingControlEvents(true)
 	}
 }
 
-func (p *project) seedControlEventSeq() {
-	if p.store == nil {
-		return
-	}
+func (p *project) seedControlEventSeqFromRows(rows []board.StoredPendingControlEvent) {
 	var maxSeq uint64
-	_ = p.readTx(context.Background(), func(r *board.ReadTx) error {
-		rows, err := r.ListPendingControlEvents()
-		for _, row := range rows {
-			maxSeq = max(maxSeq, uint64(row.Seq))
-			var ev pendingControlEvent
-			if json.Unmarshal(row.Payload, &ev) == nil {
-				maxSeq = max(maxSeq, ev.Seq)
-			}
+	for _, row := range rows {
+		maxSeq = max(maxSeq, uint64(row.Seq))
+		var ev pendingControlEvent
+		if json.Unmarshal(row.Payload, &ev) == nil {
+			maxSeq = max(maxSeq, ev.Seq)
 		}
-		return err
-	})
+	}
 	if maxSeq > p.controlEventSeq.Load() {
 		p.controlEventSeq.Store(maxSeq)
 	}

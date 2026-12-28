@@ -285,6 +285,24 @@ func (r *ReadTx) ListDocuments(taskID string) ([]string, error) {
 	return r.ListDocumentsWithPrefix(taskID, "")
 }
 
+func prefixUpperBound(prefix string) (string, bool) {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return string(b[:i+1]), true
+		}
+	}
+	return "", false
+}
+
+func prefixClause(col, prefix string) (string, []any) {
+	if upper, ok := prefixUpperBound(prefix); ok {
+		return col + ` >= ? AND ` + col + ` < ?`, []any{prefix, upper}
+	}
+	return col + ` >= ?`, []any{prefix}
+}
+
 func (r *ReadTx) ListDocumentsWithPrefix(taskID, prefix string) ([]string, error) {
 	id, err := NormalizeTaskID(taskID)
 	if err != nil {
@@ -293,7 +311,9 @@ func (r *ReadTx) ListDocumentsWithPrefix(taskID, prefix string) ([]string, error
 	if prefix == "" {
 		return queryRows(r, scanString, `SELECT path FROM task_documents WHERE task_id = ? ORDER BY path`, id)
 	}
-	return queryRows(r, scanString, `SELECT path FROM task_documents WHERE task_id = ? AND path LIKE ? ESCAPE '\' ORDER BY path`, id, escapeLike(prefix)+"%")
+	clause, pArgs := prefixClause("path", prefix)
+	args := append([]any{id}, pArgs...)
+	return queryRows(r, scanString, `SELECT path FROM task_documents WHERE task_id = ? AND `+clause+` ORDER BY path`, args...)
 }
 
 func (tx *Tx) PutTaskRaw(taskID, state string, revision uint64, opID string, contractFrozen bool, specText, claimJSON string) error {
@@ -445,7 +465,9 @@ func (tx *Tx) DeleteDocumentsWithPrefix(taskID, prefix string) (int, int64, erro
 	if prefix == "" || strings.HasPrefix("spec.md", prefix) {
 		return 0, 0, kanbanError("board.transaction_invalid", prefix)
 	}
-	return tx.deleteDocsWhere("task_documents", `task_id = ? AND path LIKE ? ESCAPE '\'`, id, escapeLike(prefix)+"%")
+	clause, pArgs := prefixClause("path", prefix)
+	args := append([]any{id}, pArgs...)
+	return tx.deleteDocsWhere("task_documents", `task_id = ? AND `+clause, args...)
 }
 
 func (tx *Tx) SetTaskClaimJSON(taskID, claimJSON string) error {
@@ -534,6 +556,17 @@ func (tx *Tx) DeleteGroupDocument(groupID, docPath string) (bool, error) {
 	return tx.execDeleted(`DELETE FROM group_documents WHERE group_id = ? AND path = ?`, groupID, docPath)
 }
 
+type StoredGroupDocument struct {
+	Path    string
+	Content []byte
+}
+
+func scanGroupDocument(s rowScanner) (StoredGroupDocument, error) {
+	var out StoredGroupDocument
+	err := s.Scan(&out.Path, &out.Content)
+	return out, err
+}
+
 func (tx *Tx) DeleteGroupPrefix(groupID, prefix string) (int, int64, error) {
 	if err := validStoreGroupID(groupID); err != nil {
 		return 0, 0, err
@@ -541,7 +574,9 @@ func (tx *Tx) DeleteGroupPrefix(groupID, prefix string) (int, int64, error) {
 	if prefix == "" {
 		return tx.deleteDocsWhere("group_documents", `group_id = ?`, groupID)
 	}
-	return tx.deleteDocsWhere("group_documents", `group_id = ? AND path LIKE ? ESCAPE '\'`, groupID, escapeLike(prefix)+"%")
+	clause, pArgs := prefixClause("path", prefix)
+	args := append([]any{groupID}, pArgs...)
+	return tx.deleteDocsWhere("group_documents", `group_id = ? AND `+clause, args...)
 }
 
 func (r *ReadTx) ListGroupDocuments(groupID, prefix string) ([]string, error) {
@@ -551,7 +586,46 @@ func (r *ReadTx) ListGroupDocuments(groupID, prefix string) ([]string, error) {
 	if prefix == "" {
 		return queryRows(r, scanString, `SELECT path FROM group_documents WHERE group_id = ? ORDER BY path`, groupID)
 	}
-	return queryRows(r, scanString, `SELECT path FROM group_documents WHERE group_id = ? AND path LIKE ? ESCAPE '\' ORDER BY path`, groupID, escapeLike(prefix)+"%")
+	clause, pArgs := prefixClause("path", prefix)
+	args := append([]any{groupID}, pArgs...)
+	return queryRows(r, scanString, `SELECT path FROM group_documents WHERE group_id = ? AND `+clause+` ORDER BY path`, args...)
+}
+
+func (r *ReadTx) ListGroupDocumentContents(groupID, prefix, suffix string) ([]StoredGroupDocument, error) {
+	if err := validStoreGroupID(groupID); err != nil {
+		return nil, err
+	}
+	where := `group_id = ?`
+	args := []any{groupID}
+	if prefix != "" {
+		clause, pArgs := prefixClause("path", prefix)
+		where += ` AND ` + clause
+		args = append(args, pArgs...)
+	}
+	if suffix != "" {
+		n := utf8.RuneCountInString(suffix)
+		where += ` AND LENGTH(path) >= ? AND SUBSTR(path, ?) = ?`
+		args = append(args, n, -n, suffix)
+	}
+	return queryRows(r, scanGroupDocument, `SELECT path, content FROM group_documents WHERE `+where+` ORDER BY path`, args...)
+}
+
+func (r *ReadTx) HasGroupDocumentPrefix(groupID, prefix string) (bool, error) {
+	if err := validStoreGroupID(groupID); err != nil {
+		return false, err
+	}
+	where := `group_id = ?`
+	args := []any{groupID}
+	if prefix != "" {
+		clause, pArgs := prefixClause("path", prefix)
+		where += ` AND ` + clause
+		args = append(args, pArgs...)
+	}
+	var exists int
+	if err := r.q.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM group_documents WHERE `+where+`)`, args...).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists != 0, nil
 }
 
 func (r *ReadTx) ListGroupIDs() ([]string, error) {

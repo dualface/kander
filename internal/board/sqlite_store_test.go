@@ -1,6 +1,8 @@
 package board
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -529,4 +531,265 @@ func TestSQLiteOpenStoreWhileAnotherStoreHoldsLiveHandle(t *testing.T) {
 		return nil
 	}), "WithReadOnlySnapshotContext while two stores are active")
 	testassert.Eq(t, snapTitle, "Live Handle Task")
+}
+
+func TestSQLiteOpenStoreFastValidationAndIntegrityCheck(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("garbage_bytes_rejected_without_writes", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, ProjectStoreFilename)
+		payload := []byte("not a valid sqlite database")
+		testassert.NoErr(t, os.WriteFile(dbPath, payload, 0o600))
+
+		_, err := OpenStore(dbPath)
+		testassert.ErrIs(t, err, ErrStoreCorrupt)
+		after, readErr := os.ReadFile(dbPath)
+		testassert.NoErr(t, readErr)
+		testassert.True(t, bytes.Equal(after, payload), "corrupt file bytes were modified")
+		_, walErr := os.Stat(dbPath + "-wal")
+		testassert.ErrIs(t, walErr, os.ErrNotExist)
+	})
+
+	t.Run("unsupported_schema_in_clean_and_wal_rejected_without_writes", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, ProjectStoreFilename)
+		store, err := OpenStore(dbPath)
+		testassert.NoErr(t, err)
+		_, err = store.writer.ExecContext(ctx, `UPDATE project_meta SET value = '99' WHERE key = ?`, metaKeySchemaVersion)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, store.Close())
+
+		before, err := os.ReadFile(dbPath)
+		testassert.NoErr(t, err)
+		_, err = OpenStore(dbPath)
+		testassert.ErrIs(t, err, ErrUnsupportedStoreSchema)
+		after, err := os.ReadFile(dbPath)
+		testassert.NoErr(t, err)
+		testassert.True(t, bytes.Equal(after, before), "unsupported schema file bytes were modified")
+
+		walSrcDir := t.TempDir()
+		walSrcPath := filepath.Join(walSrcDir, ProjectStoreFilename)
+		live, err := OpenStore(walSrcPath)
+		testassert.NoErr(t, err)
+		_, err = live.writer.ExecContext(ctx, `PRAGMA wal_autocheckpoint = 0`)
+		testassert.NoErr(t, err)
+		_, err = live.writer.ExecContext(ctx, `UPDATE project_meta SET value = '99' WHERE key = ?`, metaKeySchemaVersion)
+		testassert.NoErr(t, err)
+
+		crashDir := t.TempDir()
+		crashPath := filepath.Join(crashDir, ProjectStoreFilename)
+		mainBytes, err := os.ReadFile(walSrcPath)
+		testassert.NoErr(t, err)
+		walBytes, err := os.ReadFile(walSrcPath + "-wal")
+		testassert.NoErr(t, err)
+		testassert.NotEq(t, len(walBytes), 0)
+		testassert.NoErr(t, os.WriteFile(crashPath, mainBytes, 0o600))
+		testassert.NoErr(t, os.WriteFile(crashPath+"-wal", walBytes, 0o600))
+		testassert.NoErr(t, live.Close())
+
+		_, err = OpenStore(crashPath)
+		testassert.ErrIs(t, err, ErrUnsupportedStoreSchema)
+		_, shmErr := os.Stat(crashPath + "-shm")
+		testassert.ErrIs(t, shmErr, os.ErrNotExist)
+	})
+
+	t.Run("missing_rename_audit_created_once_and_missing_required_table_rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, ProjectStoreFilename)
+		store, err := OpenStore(dbPath)
+		testassert.NoErr(t, err)
+		_, err = store.writer.ExecContext(ctx, `DROP TABLE rename_audit`)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, store.Close())
+
+		reopened, err := OpenStore(dbPath)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, reopened.IntegrityCheck(ctx))
+		var tableName string
+		testassert.NoErr(t, reopened.writer.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'rename_audit'`).Scan(&tableName))
+		testassert.Eq(t, tableName, "rename_audit")
+		_, err = reopened.writer.ExecContext(ctx, `DROP TABLE tasks_fts`)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, reopened.Close())
+
+		_, err = OpenStore(dbPath)
+		testassert.ErrIs(t, err, ErrStoreCorrupt)
+	})
+
+	t.Run("integrity_check_detects_fts_drift", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, ProjectStoreFilename)
+		store, err := OpenStore(dbPath)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
+			return tx.PutTaskRaw("20261228-fts-check-task", "todo", 1, "op-1", false, testCardSpec("FTS Drift Title", ""), "null")
+		}))
+		testassert.NoErr(t, store.IntegrityCheck(ctx))
+		_, err = store.writer.ExecContext(ctx, `DROP TRIGGER tasks_update`)
+		testassert.NoErr(t, err)
+		_, err = store.writer.ExecContext(ctx, `UPDATE tasks SET title = 'Tampered Without Trigger' WHERE task_id = '20261228-fts-check-task'`)
+		testassert.NoErr(t, err)
+		testassert.ErrIs(t, store.IntegrityCheck(ctx), ErrStoreCorrupt)
+		testassert.NoErr(t, store.Close())
+	})
+}
+
+func TestSQLitePrefixRangeQueriesAndGroupContents(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMemStore(t)
+
+	taskID := "20261228-prefix-range-task"
+	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
+		testassert.NoErr(t, tx.PutTaskRaw(taskID, "working", 1, "op-1", false, testCardSpec("Prefix Range", ""), "null"))
+		for _, p := range []string{
+			"notes/a_1.md",
+			"notes/a%2.md",
+			"notes/ab.md",
+			"notes/B.md",
+			"notes0/outside.md",
+		} {
+			testassert.NoErr(t, tx.PutDocumentNoBump(taskID, p, []byte(p)))
+		}
+		for _, p := range []string{
+			"runs/r1/run.json",
+			"runs/r1/report.md",
+			"runs/r2/run.json",
+			"runs0/other/run.json",
+			"Runs/upper/run.json",
+			"plans/p_1.json",
+			"plans/p%2.json",
+			"plans/中文.json",
+		} {
+			testassert.NoErr(t, tx.PutGroupDocument(ReviewControlGroup, p, []byte("body:"+p)))
+		}
+		return nil
+	}))
+
+	testassert.NoErr(t, store.Read(ctx, func(r *ReadTx) error {
+		taskDocs, err := r.ListDocumentsWithPrefix(taskID, "notes/a_")
+		testassert.NoErr(t, err)
+		testassert.DeepEq(t, taskDocs, []string{"notes/a_1.md"})
+
+		pctDocs, err := r.ListDocumentsWithPrefix(taskID, "notes/a%")
+		testassert.NoErr(t, err)
+		testassert.DeepEq(t, pctDocs, []string{"notes/a%2.md"})
+
+		notesDocs, err := r.ListDocumentsWithPrefix(taskID, "notes/")
+		testassert.NoErr(t, err)
+		testassert.DeepEq(t, notesDocs, []string{"notes/B.md", "notes/a%2.md", "notes/a_1.md", "notes/ab.md"})
+
+		runJSONs, err := r.ListGroupDocumentContents(ReviewControlGroup, "runs/", "/run.json")
+		testassert.NoErr(t, err)
+		testassert.Eq(t, len(runJSONs), 2)
+		testassert.Eq(t, runJSONs[0].Path, "runs/r1/run.json")
+		testassert.Eq(t, string(runJSONs[0].Content), "body:runs/r1/run.json")
+		testassert.Eq(t, runJSONs[1].Path, "runs/r2/run.json")
+
+		utf8Docs, err := r.ListGroupDocumentContents(ReviewControlGroup, "plans/", "中文.json")
+		testassert.NoErr(t, err)
+		testassert.Eq(t, len(utf8Docs), 1)
+		testassert.Eq(t, utf8Docs[0].Path, "plans/中文.json")
+
+		hasRuns, err := r.HasGroupDocumentPrefix(ReviewControlGroup, "runs/")
+		testassert.NoErr(t, err)
+		testassert.True(t, hasRuns)
+
+		hasExcl, err := r.HasGroupDocumentPrefix(ReviewControlGroup, "exclusions/")
+		testassert.NoErr(t, err)
+		testassert.False(t, hasExcl)
+		return nil
+	}))
+
+	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
+		n, _, err := tx.DeleteDocumentsWithPrefix(taskID, "notes/")
+		testassert.NoErr(t, err)
+		testassert.Eq(t, n, 4)
+
+		gn, _, err := tx.DeleteGroupPrefix(ReviewControlGroup, "runs/")
+		testassert.NoErr(t, err)
+		testassert.Eq(t, gn, 3)
+		return nil
+	}))
+
+	testassert.NoErr(t, store.Read(ctx, func(r *ReadTx) error {
+		leftTaskDocs, err := r.ListDocuments(taskID)
+		testassert.NoErr(t, err)
+		testassert.DeepEq(t, leftTaskDocs, []string{"notes0/outside.md", "spec.md"})
+
+		hasRuns, err := r.HasGroupDocumentPrefix(ReviewControlGroup, "runs/")
+		testassert.NoErr(t, err)
+		testassert.False(t, hasRuns)
+
+		leftRuns0, err := r.ListGroupDocuments(ReviewControlGroup, "runs0/")
+		testassert.NoErr(t, err)
+		testassert.DeepEq(t, leftRuns0, []string{"runs0/other/run.json"})
+
+		leftUpper, err := r.ListGroupDocuments(ReviewControlGroup, "Runs/")
+		testassert.NoErr(t, err)
+		testassert.DeepEq(t, leftUpper, []string{"Runs/upper/run.json"})
+		return nil
+	}))
+}
+
+func TestSQLitePruneArchivedFastPathsAndTargetedChecks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMemStore(t)
+
+	doneID := "20261228-done-keep-task"
+	archID := "20261228-arch-prune-task"
+	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
+		testassert.NoErr(t, tx.PutTaskRaw(doneID, "done", 1, "op-1", true, testCardSpec("Done Task", ""), "null"))
+		doneRun, err := json.Marshal(ReviewRun{Schema: 1, ReviewInput: ReviewInput{RunID: "done-run", BatchID: "done-batch", TaskIDs: []string{doneID}}})
+		testassert.NoErr(t, err)
+		return tx.PutGroupDocument(ReviewControlGroup, "runs/done-run/run.json", doneRun)
+	}))
+
+	testassert.NoErr(t, store.Read(ctx, func(r *ReadTx) error {
+		needs, err := r.NeedsArchivePrune()
+		testassert.NoErr(t, err)
+		testassert.False(t, needs, "no archived tasks should report NeedsArchivePrune=false")
+		return nil
+	}))
+
+	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
+		testassert.NoErr(t, tx.PutTaskRaw(archID, "archived", 1, "op-2", true, testCardSpec("Archived Task", ""), "null"))
+		archRun, err := json.Marshal(ReviewRun{Schema: 1, ReviewInput: ReviewInput{RunID: "arch-run", BatchID: "arch-batch", TaskIDs: []string{archID}}})
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, tx.PutGroupDocument(ReviewControlGroup, "runs/arch-run/run.json", archRun))
+		testassert.NoErr(t, tx.PutDocumentNoBump(archID, "reviews/arch-run/report.md", []byte("report")))
+		testassert.NoErr(t, tx.PutGroupDocument(TaskStartControlGroup, archID+"/start.json", []byte(`{}`)))
+		testassert.NoErr(t, tx.PutGroupDocument(PruneControlGroup, "pending/"+archID+".json", []byte(`{"schema":1,"task_id":"`+archID+`","at":"2026-12-28 00:00"}`)))
+		return nil
+	}))
+
+	testassert.NoErr(t, store.Read(ctx, func(r *ReadTx) error {
+		needs, err := r.NeedsArchivePrune()
+		testassert.NoErr(t, err)
+		testassert.True(t, needs, "unpruned archived task should report NeedsArchivePrune=true")
+		return nil
+	}))
+
+	var report PruneReport
+	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
+		var err error
+		report, err = tx.PruneArchived()
+		return err
+	}))
+	testassert.DeepEq(t, report.Runs, []string{"arch-run"})
+	testassert.DeepEq(t, report.Tasks, []string{archID})
+
+	testassert.NoErr(t, store.Read(ctx, func(r *ReadTx) error {
+		needs, err := r.NeedsArchivePrune()
+		testassert.NoErr(t, err)
+		testassert.False(t, needs, "already-pruned archived task should report NeedsArchivePrune=false")
+
+		_, doneRunExists, err := r.ReadGroupDocument(ReviewControlGroup, "runs/done-run/run.json")
+		testassert.NoErr(t, err)
+		testassert.True(t, doneRunExists, "done task run must remain intact")
+		return nil
+	}))
 }

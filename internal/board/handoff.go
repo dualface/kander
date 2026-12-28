@@ -358,20 +358,17 @@ func (tx *Tx) PutHandoffFreeze(f HandoffChainFreeze) error {
 }
 
 func (r *ReadTx) ListHandoffFreezes() ([]HandoffChainFreeze, error) {
-	paths, err := r.ListGroupDocuments(HandoffControlGroup, "freezes/")
+	docs, err := r.ListGroupDocumentContents(HandoffControlGroup, "freezes/", "")
 	if err != nil {
 		return nil, err
 	}
-	out := make([]HandoffChainFreeze, 0, len(paths))
-	for _, p := range paths {
+	out := make([]HandoffChainFreeze, 0, len(docs))
+	for _, doc := range docs {
 		var f HandoffChainFreeze
-		found, err := r.readGroupJSON(HandoffControlGroup, p, &f)
-		if err != nil {
+		if err := json.Unmarshal(doc.Content, &f); err != nil {
 			return nil, err
 		}
-		if found {
-			out = append(out, f)
-		}
+		out = append(out, f)
 	}
 	return out, nil
 }

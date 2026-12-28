@@ -15,31 +15,22 @@ import (
 
 const residualsRoute = "/api/v1/projects/{project}/residuals"
 
-func (p *project) openResidualActivation() error {
+func (p *project) openResidualActivationFromRaw(raw string, found bool) error {
 	var a board.ResidualActivation
-	var found bool
-	if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
-		raw, ok, err := r.GetMeta("residual_activation")
-		if err != nil || !ok {
-			return err
-		}
-		found = true
+	if found {
 		if err := json.Unmarshal([]byte(raw), &a); err != nil {
 			return errors.New(config.Text("server.residual_activation_damaged", "residual_activation", p.info.Name))
 		}
-		return nil
-	}); err != nil {
-		return err
 	}
 	switch decideResidualActivation(found, a) {
 	case residualledger.ActivationActionWriteOnce:
 		a = board.NewResidualActivation()
-		raw, err := json.Marshal(a)
+		encoded, err := json.Marshal(a)
 		if err != nil {
 			return err
 		}
 		if err := p.writeTx(context.Background(), func(tx *board.Tx) error {
-			return tx.SetMeta("residual_activation", string(raw))
+			return tx.SetMeta("residual_activation", string(encoded))
 		}); err != nil {
 			return err
 		}

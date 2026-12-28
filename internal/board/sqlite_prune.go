@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -47,11 +48,27 @@ type pruneIntent struct {
 	At     string `json:"at"`
 }
 
+type pendingPruneEntry struct {
+	path   string
+	taskID string
+}
+
 type prunePlan struct {
 	runs, batches, plans, taskPlans, recoveries, exclusions, starts, dispatches, groups map[string]bool
 	readRuns                                                                            map[string]bool
 	runPrev                                                                             map[string]string
 	receipts                                                                            map[string]*pruneReceipt
+	pending                                                                             []pendingPruneEntry
+	runRecords                                                                          map[string]ReviewRun
+	batchRecords                                                                        map[string]ReviewBatch
+	planRecords                                                                         map[string]ReviewPlan
+}
+
+func (p *prunePlan) empty() bool {
+	return len(p.runs) == 0 && len(p.batches) == 0 && len(p.plans) == 0 &&
+		len(p.taskPlans) == 0 && len(p.recoveries) == 0 && len(p.exclusions) == 0 &&
+		len(p.starts) == 0 && len(p.dispatches) == 0 && len(p.groups) == 0 &&
+		len(p.pending) == 0
 }
 
 func pruneIntentName(id string) string  { return "pending/" + id + ".json" }
@@ -189,43 +206,81 @@ func formatBytes(n int64) string {
 	return strconv.FormatFloat(value, 'f', 1, 64) + " " + suffix[i]
 }
 
-func loadGroupJSONByID[T any](tx *Tx, group, prefix, suffix string, noNestedSlash bool, idOf func(T) string) (map[string]T, error) {
-	paths, err := tx.ListGroupDocuments(group, prefix)
-	if err != nil {
-		return nil, err
+func rawMayContainAnyID(raw []byte, needles [][]byte) bool {
+	if bytes.Contains(raw, []byte(`\u`)) {
+		return true
 	}
-	out := map[string]T{}
-	for _, p := range paths {
-		if !strings.HasSuffix(p, suffix) {
+	for _, needle := range needles {
+		if bytes.Contains(raw, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeGroupJSONByID[T any](docs []StoredGroupDocument, prefix, suffix string, noNestedSlash bool, idOf func(T) string) map[string]T {
+	out := make(map[string]T, len(docs))
+	for _, doc := range docs {
+		if !strings.HasSuffix(doc.Path, suffix) {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(p, prefix), suffix)
+		name := strings.TrimSuffix(strings.TrimPrefix(doc.Path, prefix), suffix)
 		if noNestedSlash && strings.Contains(name, "/") {
 			continue
 		}
 		var v T
-		if ok, err := tx.readGroupJSON(group, p, &v); err == nil && ok && idOf(v) == name {
+		if json.Unmarshal(doc.Content, &v) == nil && idOf(v) == name {
 			out[name] = v
 		}
 	}
-	return out, nil
+	return out
 }
 
-func (tx *Tx) PruneArchived() (PruneReport, error) {
-	var report PruneReport
-	rows, _, err := tx.ListTasks(TaskListQuery{}, nil)
+type pruneTaskRow struct {
+	taskID    string
+	state     string
+	taskGroup string
+}
+
+func scanPruneTaskRow(s rowScanner) (pruneTaskRow, error) {
+	var out pruneTaskRow
+	err := s.Scan(&out.taskID, &out.state, &out.taskGroup)
+	return out, err
+}
+
+func (r *ReadTx) NeedsArchivePrune() (bool, error) {
+	plan, err := r.buildArchivePrunePlan()
+	if err != nil || plan == nil {
+		return false, err
+	}
+	return !plan.empty(), nil
+}
+
+func (r *ReadTx) buildArchivePrunePlan() (*prunePlan, error) {
+	var hasArchived int
+	if err := r.q.QueryRowContext(r.ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE state = 'archived')`).Scan(&hasArchived); err != nil {
+		return nil, err
+	}
+	if hasArchived == 0 {
+		return nil, nil
+	}
+	rows, err := queryRows(r, scanPruneTaskRow, `SELECT task_id, state, task_group FROM tasks`)
 	if err != nil {
-		return report, err
+		return nil, err
 	}
 	taskState := make(map[string]string, len(rows))
 	groupOf := map[string]string{}
 	groupMembers := map[string][]string{}
+	var archivedIDs []string
 	for _, row := range rows {
-		id := row.Summary.TaskID
-		taskState[id] = row.Summary.State
-		if row.Summary.TaskGroup != "" {
-			groupOf[id] = row.Summary.TaskGroup
-			groupMembers[row.Summary.TaskGroup] = append(groupMembers[row.Summary.TaskGroup], id)
+		id := row.taskID
+		taskState[id] = row.state
+		if row.state == "archived" {
+			archivedIDs = append(archivedIDs, id)
+		}
+		if row.taskGroup != "" {
+			groupOf[id] = row.taskGroup
+			groupMembers[row.taskGroup] = append(groupMembers[row.taskGroup], id)
 		}
 	}
 	settledGroups := make(map[string]bool, len(groupMembers))
@@ -236,9 +291,23 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 		})
 		settledGroups[g] = workflow.CompletionAllows(completionevidence.SettledGroup{Readable: true, Nonempty: len(members) != 0, AllEnded: allEnded})
 	}
-	held, err := tx.RetainedHandoffTasks()
+	candidateArchived := false
+	for _, id := range archivedIDs {
+		if !taskIDRe.MatchString(id) {
+			continue
+		}
+		g := groupOf[id]
+		if workflow.CompletionAllows(completionevidence.SettledCard{Archive: true, Readable: true, Grouped: g != "", Settled: settledGroups[g]}) {
+			candidateArchived = true
+			break
+		}
+	}
+	if !candidateArchived {
+		return nil, nil
+	}
+	held, err := r.RetainedHandoffTasks()
 	if err != nil {
-		return report, err
+		return nil, err
 	}
 	settled := func(id string) bool {
 		if held[id] || !taskIDRe.MatchString(id) {
@@ -251,144 +320,209 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 		return workflow.CompletionAllows(completionevidence.AllOwners{Nonempty: len(ids) != 0, Settled: !slices.ContainsFunc(ids, func(id string) bool { return !settled(id) })})
 	}
 
-	plans, err := loadGroupJSONByID(tx, reviewControlGroup, "plans/", ".json", false, func(v ReviewPlan) string { return v.PlanID })
-	if err != nil {
-		return report, err
+	settledIDs := make([]string, 0, len(archivedIDs))
+	needles := make([][]byte, 0, len(archivedIDs))
+	for _, id := range archivedIDs {
+		if settled(id) {
+			settledIDs = append(settledIDs, id)
+			needles = append(needles, []byte(id))
+		}
 	}
-	batches, err := loadGroupJSONByID(tx, reviewControlGroup, "batches/", ".json", false, func(v ReviewBatch) string { return v.BatchID })
-	if err != nil {
-		return report, err
+	if len(settledIDs) == 0 {
+		return nil, nil
 	}
-	runs, err := loadGroupJSONByID(tx, reviewControlGroup, "runs/", "/run.json", true, func(v ReviewRun) string { return v.RunID })
-	if err != nil {
-		return report, err
-	}
+	slices.Sort(settledIDs)
 
 	plan := &prunePlan{
 		runs: map[string]bool{}, batches: map[string]bool{}, plans: map[string]bool{}, taskPlans: map[string]bool{},
 		recoveries: map[string]bool{}, exclusions: map[string]bool{}, starts: map[string]bool{}, dispatches: map[string]bool{},
 		groups: map[string]bool{}, receipts: map[string]*pruneReceipt{},
 	}
-	for id, p := range plans {
-		plan.plans[id] = allSettled(p.TaskIDs)
-	}
-	for id, b := range batches {
-		_, hasPlan := plans[b.PlanID]
-		plan.batches[id] = workflow.CompletionAllows(completionevidence.PruneCandidate{Owners: allSettled(b.TaskIDs), Parent: hasPlan, ParentCandidate: plan.plans[b.PlanID]})
-	}
-	for id, r := range runs {
-		_, hasBatch := batches[r.BatchID]
-		plan.runs[id] = workflow.CompletionAllows(completionevidence.PruneCandidate{Owners: allSettled(r.TaskIDs), Parent: hasBatch, ParentCandidate: plan.batches[r.BatchID]})
-	}
-	retainReviewDependencies(plan, runs, batches, plans)
-	dropFalse(plan.runs)
-	dropFalse(plan.batches)
-	dropFalse(plan.plans)
 
-	pointed := map[string]bool{}
-	if paths, err := tx.ListGroupDocuments(reviewControlGroup, "task-plans/"); err != nil {
-		return report, err
-	} else {
-		for _, p := range paths {
-			if !strings.HasSuffix(p, ".json") {
-				continue
-			}
-			name := strings.TrimSuffix(strings.TrimPrefix(p, "task-plans/"), ".json")
-			pointed[name] = true
-			var ptr struct {
-				PlanID string `json:"plan_id"`
-			}
-			if ok, err := tx.readGroupJSON(reviewControlGroup, p, &ptr); err == nil && ok {
-				_, live := plans[ptr.PlanID]
-				if workflow.CompletionAllows(completionevidence.PruneCandidate{Owners: settled(name), Parent: live, ParentCandidate: plan.plans[ptr.PlanID]}) {
-					plan.taskPlans[name] = true
-				}
+	type settledTaskPlanDoc struct {
+		taskID string
+		raw    []byte
+	}
+	type settledExclusionDoc struct {
+		taskID string
+		ex     ReviewExclusion
+	}
+	pointed := make(map[string]bool, len(settledIDs))
+	var settledTaskPlans []settledTaskPlanDoc
+	var settledExclusions []settledExclusionDoc
+	for _, id := range settledIDs {
+		if raw, ok, err := r.ReadGroupDocument(reviewControlGroup, "task-plans/"+id+".json"); err != nil {
+			return nil, err
+		} else if ok {
+			pointed[id] = true
+			settledTaskPlans = append(settledTaskPlans, settledTaskPlanDoc{taskID: id, raw: raw})
+		}
+		if raw, ok, err := r.ReadGroupDocument(reviewControlGroup, "exclusions/"+id+".json"); err != nil {
+			return nil, err
+		} else if ok {
+			var ex ReviewExclusion
+			if json.Unmarshal(raw, &ex) == nil && ex.TaskID == id {
+				settledExclusions = append(settledExclusions, settledExclusionDoc{taskID: id, ex: ex})
 			}
 		}
 	}
-	if paths, err := tx.ListGroupDocuments(reviewControlGroup, "recovery-reviews/"); err != nil {
-		return report, err
-	} else {
-		for _, p := range paths {
-			if name, ok := strings.CutSuffix(strings.TrimPrefix(p, "recovery-reviews/"), ".json"); ok {
-				if workflow.CompletionAllows(completionevidence.OrphanRecovery{Pointed: pointed[name], Settled: settled(name)}) {
-					plan.recoveries[name] = true
+
+	planDocs, err := r.ListGroupDocumentContents(reviewControlGroup, "plans/", ".json")
+	if err != nil {
+		return nil, err
+	}
+	batchDocs, err := r.ListGroupDocumentContents(reviewControlGroup, "batches/", ".json")
+	if err != nil {
+		return nil, err
+	}
+	runDocs, err := r.ListGroupDocumentContents(reviewControlGroup, "runs/", "/run.json")
+	if err != nil {
+		return nil, err
+	}
+
+	needReviewDecode := len(settledTaskPlans) > 0 || len(settledExclusions) > 0
+	if !needReviewDecode {
+		for _, docs := range [][]StoredGroupDocument{planDocs, batchDocs, runDocs} {
+			for _, doc := range docs {
+				if rawMayContainAnyID(doc.Content, needles) {
+					needReviewDecode = true
+					break
 				}
+			}
+			if needReviewDecode {
+				break
 			}
 		}
 	}
+
+	var plans map[string]ReviewPlan
+	var batches map[string]ReviewBatch
+	var runs map[string]ReviewRun
+	if needReviewDecode {
+		plans = decodeGroupJSONByID(planDocs, "plans/", ".json", false, func(v ReviewPlan) string { return v.PlanID })
+		batches = decodeGroupJSONByID(batchDocs, "batches/", ".json", false, func(v ReviewBatch) string { return v.BatchID })
+		runs = decodeGroupJSONByID(runDocs, "runs/", "/run.json", true, func(v ReviewRun) string { return v.RunID })
+		for id, p := range plans {
+			plan.plans[id] = allSettled(p.TaskIDs)
+		}
+		for id, b := range batches {
+			_, hasPlan := plans[b.PlanID]
+			plan.batches[id] = workflow.CompletionAllows(completionevidence.PruneCandidate{Owners: allSettled(b.TaskIDs), Parent: hasPlan, ParentCandidate: plan.plans[b.PlanID]})
+		}
+		for id, runRec := range runs {
+			_, hasBatch := batches[runRec.BatchID]
+			plan.runs[id] = workflow.CompletionAllows(completionevidence.PruneCandidate{Owners: allSettled(runRec.TaskIDs), Parent: hasBatch, ParentCandidate: plan.batches[runRec.BatchID]})
+		}
+		retainReviewDependencies(plan, runs, batches, plans)
+		dropFalse(plan.runs)
+		dropFalse(plan.batches)
+		dropFalse(plan.plans)
+		plan.planRecords = plans
+		plan.batchRecords = batches
+		plan.runRecords = runs
+	}
+
 	receiptFor := func(id string) *pruneReceipt {
 		if plan.receipts[id] == nil {
 			plan.receipts[id] = &pruneReceipt{Schema: 1, TaskID: id}
 		}
 		return plan.receipts[id]
 	}
-	if paths, err := tx.ListGroupDocuments(reviewControlGroup, "exclusions/"); err != nil {
-		return report, err
-	} else {
-		for _, p := range paths {
-			name, ok := strings.CutSuffix(strings.TrimPrefix(p, "exclusions/"), ".json")
-			if !ok {
-				continue
-			}
-			var ex ReviewExclusion
-			if ok, err := tx.readGroupJSON(reviewControlGroup, p, &ex); err != nil || !ok || ex.TaskID != name {
-				continue
-			}
-			_, live := plans[ex.PlanID]
-			if workflow.CompletionAllows(completionevidence.PruneCandidate{Owners: settled(name), Parent: live, ParentCandidate: plan.plans[ex.PlanID]}) {
-				if workflow.Allows(memberdelivery.RetainWithdrawal{Grouped: ex.TaskGroup != "", Archived: ex.State == "archived"}) {
-					receiptFor(name).Withdrawal = &ex
-				}
-				plan.exclusions[name] = true
+
+	for _, item := range settledTaskPlans {
+		var ptr struct {
+			PlanID string `json:"plan_id"`
+		}
+		if json.Unmarshal(item.raw, &ptr) == nil {
+			_, live := plans[ptr.PlanID]
+			if workflow.CompletionAllows(completionevidence.PruneCandidate{Owners: true, Parent: live, ParentCandidate: plan.plans[ptr.PlanID]}) {
+				plan.taskPlans[item.taskID] = true
 			}
 		}
 	}
-	if paths, err := tx.ListGroupDocuments(dispatchRegistry, ""); err != nil {
-		return report, err
+	for _, id := range settledIDs {
+		if pointed[id] {
+			continue
+		}
+		if _, ok, err := r.ReadGroupDocument(reviewControlGroup, "recovery-reviews/"+id+".json"); err != nil {
+			return nil, err
+		} else if ok && workflow.CompletionAllows(completionevidence.OrphanRecovery{Pointed: false, Settled: true}) {
+			plan.recoveries[id] = true
+		}
+	}
+	for _, item := range settledExclusions {
+		ex := item.ex
+		_, live := plans[ex.PlanID]
+		if workflow.CompletionAllows(completionevidence.PruneCandidate{Owners: true, Parent: live, ParentCandidate: plan.plans[ex.PlanID]}) {
+			if workflow.Allows(memberdelivery.RetainWithdrawal{Grouped: ex.TaskGroup != "", Archived: ex.State == "archived"}) {
+				receiptFor(item.taskID).Withdrawal = &ex
+			}
+			plan.exclusions[item.taskID] = true
+		}
+	}
+
+	if dispDocs, err := r.ListGroupDocumentContents(dispatchRegistry, "", ".json"); err != nil {
+		return nil, err
 	} else {
-		for _, p := range paths {
-			if !strings.HasSuffix(p, ".json") || strings.Contains(p, "/") {
+		for _, doc := range dispDocs {
+			if strings.Contains(doc.Path, "/") || !rawMayContainAnyID(doc.Content, needles) {
 				continue
 			}
 			var v struct {
 				TaskID string `json:"task_id"`
 			}
-			if ok, err := tx.readGroupJSON(dispatchRegistry, p, &v); err == nil && ok && settled(v.TaskID) {
-				plan.dispatches[strings.TrimSuffix(p, ".json")] = true
+			if json.Unmarshal(doc.Content, &v) == nil && settled(v.TaskID) {
+				plan.dispatches[strings.TrimSuffix(doc.Path, ".json")] = true
 			}
 		}
 	}
-	if paths, err := tx.ListGroupDocuments(taskStartGroup, ""); err != nil {
-		return report, err
-	} else {
-		seenTasks := map[string]bool{}
-		for _, p := range paths {
-			if taskID, _, ok := strings.Cut(p, "/"); ok && !seenTasks[taskID] {
-				seenTasks[taskID] = true
-				if settled(taskID) {
-					plan.starts[taskID] = true
-				}
-			}
+	for _, id := range settledIDs {
+		if ok, err := r.HasGroupDocumentPrefix(taskStartGroup, id+"/"); err != nil {
+			return nil, err
+		} else if ok {
+			plan.starts[id] = true
 		}
 	}
-	groupIDs, err := tx.ListGroupIDs()
-	if err != nil {
-		return report, err
-	}
-	for _, g := range groupIDs {
-		if !archivePruneGroupAllowed(g, true) {
+	for g, isSettled := range settledGroups {
+		if !isSettled || !archivePruneGroupAllowed(g, true) {
 			continue
 		}
 		var cp struct {
 			Members map[string]json.RawMessage `json:"members"`
 		}
-		if ok, err := tx.readGroupJSON(g, "checkpoint.json", &cp); err == nil && ok {
-			eligible := workflow.CompletionAllows(completionevidence.CheckpointEligible{Owners: allSettled(slices.Collect(maps.Keys(cp.Members))), Members: settledGroups[g]})
+		if ok, err := r.readGroupJSON(g, "checkpoint.json", &cp); err == nil && ok {
+			eligible := workflow.CompletionAllows(completionevidence.CheckpointEligible{Owners: allSettled(slices.Collect(maps.Keys(cp.Members))), Members: true})
 			if archivePruneGroupAllowed(g, eligible) {
 				plan.groups[g] = true
 			}
 		}
+	}
+	if pendingDocs, err := r.ListGroupDocumentContents(pruneControlGroup, "pending/", ""); err != nil {
+		return nil, err
+	} else {
+		for _, doc := range pendingDocs {
+			var intent pruneIntent
+			if json.Unmarshal(doc.Content, &intent) != nil || intent.TaskID == "" || !settled(intent.TaskID) {
+				continue
+			}
+			plan.pending = append(plan.pending, pendingPruneEntry{path: doc.Path, taskID: intent.TaskID})
+		}
+	}
+	return plan, nil
+}
+
+func (tx *Tx) PruneArchived() (PruneReport, error) {
+	var report PruneReport
+	plan, err := tx.buildArchivePrunePlan()
+	if err != nil || plan == nil || plan.empty() {
+		return report, err
+	}
+	runs, batches, plans := plan.runRecords, plan.batchRecords, plan.planRecords
+	receiptFor := func(id string) *pruneReceipt {
+		if plan.receipts[id] == nil {
+			plan.receipts[id] = &pruneReceipt{Schema: 1, TaskID: id}
+		}
+		return plan.receipts[id]
 	}
 
 	delDoc := func(taskID, doc string) error {
@@ -515,19 +649,11 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 			return report, errOp
 		}
 	}
-	pendingPaths, err := tx.ListGroupDocuments(pruneControlGroup, "pending/")
-	if err != nil {
-		return report, err
-	}
-	for _, p := range pendingPaths {
-		var intent pruneIntent
-		if ok, err := tx.readGroupJSON(pruneControlGroup, p, &intent); err != nil || !ok || intent.TaskID == "" || !settled(intent.TaskID) {
-			continue
-		}
-		if _, err := tx.DeleteGroupDocument(pruneControlGroup, p); err != nil {
+	for _, item := range plan.pending {
+		if _, err := tx.DeleteGroupDocument(pruneControlGroup, item.path); err != nil {
 			return report, err
 		}
-		report.Tasks = append(report.Tasks, intent.TaskID)
+		report.Tasks = append(report.Tasks, item.taskID)
 	}
 	report.Tasks = uniqueSortedIDs(report.Tasks)
 	return report, nil

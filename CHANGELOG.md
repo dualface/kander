@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Performance — Dramatically sped up `kander server` cold startup across large multi-project installations by moving full-database `PRAGMA quick_check` and FTS5 integrity checks out of normal SQLite store opens into explicit `IntegrityCheck` / `kander server maintain` verification (while preserving zero-write header, schema, and WAL version validation on open), replacing full-scan `LIKE ... ESCAPE` prefix queries with primary-key B-tree range scans and bulk document fetches, eliminating redundant startup transactions, `BoardView()` reads, and duplicate lease extensions, and opening migrated SQLite projects concurrently in largest-first order.
+
 ## v2.0.3 — 2026-12-27
 
 - Homebrew and WinGet — Stable releases now update both the stable and Beta channels using the same release files. Prereleases update only Beta. If Beta already has a newer version, it keeps that version.

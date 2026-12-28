@@ -68,6 +68,9 @@ func (service *Server) finishMaintenance(project string) (result MaintenanceResu
 	if err != nil {
 		return result, err
 	}
+	if err := p.store.IntegrityCheck(context.Background()); err != nil {
+		return result, err
+	}
 	var digest string
 	err = p.readTx(context.Background(), func(r *board.ReadTx) error {
 		code, _, problems, checkErr := r.CheckBoardForImport()

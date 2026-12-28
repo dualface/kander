@@ -99,35 +99,52 @@ func wrapCorruptErr(path string, err error) error {
 	return err
 }
 
-func verifyProjectStoreSchema(ctx context.Context, q storeQueryRunner, path string) error {
-	var metaTable string
-	if err := q.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'project_meta'`).Scan(&metaTable); errors.Is(err, sql.ErrNoRows) {
-		return storeCorruptError(path, "project_meta table is missing")
-	} else if err != nil {
-		return wrapCorruptErr(path, err)
+func inspectProjectStoreSchema(ctx context.Context, q storeQueryRunner, path string) (bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
+	if err != nil {
+		return false, wrapCorruptErr(path, err)
+	}
+	tables := make(map[string]bool, len(requiredStoreTables)+8)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return false, wrapCorruptErr(path, err)
+		}
+		tables[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, wrapCorruptErr(path, err)
+	}
+	rows.Close()
+	if !tables["project_meta"] {
+		return false, storeCorruptError(path, "project_meta table is missing")
 	}
 	var rawVersion string
 	if err := q.QueryRowContext(ctx, `SELECT value FROM project_meta WHERE key = ?`, metaKeySchemaVersion).Scan(&rawVersion); errors.Is(err, sql.ErrNoRows) {
-		return storeCorruptError(path, "project_meta schema_version row is missing")
+		return false, storeCorruptError(path, "project_meta schema_version row is missing")
 	} else if err != nil {
-		return wrapCorruptErr(path, err)
+		return false, wrapCorruptErr(path, err)
 	}
 	version, err := strconv.Atoi(strings.TrimSpace(rawVersion))
 	if err != nil {
-		return storeCorruptError(path, fmt.Sprintf("invalid schema_version %q", rawVersion))
+		return false, storeCorruptError(path, fmt.Sprintf("invalid schema_version %q", rawVersion))
 	}
 	if version != projectStoreSchemaVersion {
-		return fmt.Errorf("%w: %s has schema_version %d (supported: %d)", ErrUnsupportedStoreSchema, path, version, projectStoreSchemaVersion)
+		return false, fmt.Errorf("%w: %s has schema_version %d (supported: %d)", ErrUnsupportedStoreSchema, path, version, projectStoreSchemaVersion)
 	}
 	for _, table := range requiredStoreTables {
-		var name string
-		if err := q.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); errors.Is(err, sql.ErrNoRows) {
-			return storeCorruptError(path, fmt.Sprintf("required table %s is missing", table))
-		} else if err != nil {
-			return wrapCorruptErr(path, err)
+		if !tables[table] {
+			return false, storeCorruptError(path, fmt.Sprintf("required table %s is missing", table))
 		}
 	}
-	return nil
+	return tables["rename_audit"], nil
+}
+
+func verifyProjectStoreSchema(ctx context.Context, q storeQueryRunner, path string) error {
+	_, err := inspectProjectStoreSchema(ctx, q, path)
+	return err
 }
 
 func formatUint64(v uint64) string { return strconv.FormatUint(v, 10) }

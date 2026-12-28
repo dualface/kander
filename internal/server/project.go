@@ -128,132 +128,235 @@ func (p *project) open() error {
 	p.storeMu.Lock()
 	p.store = store
 	p.storeMu.Unlock()
+	hasBackup := false
 	if hasDB && !hasLegacyBoard {
-		hasBackup, err := fs.DirectoryExists(p.root, backupDir)
-		if err != nil {
-			return err
+		var backupErr error
+		hasBackup, backupErr = fs.DirectoryExists(p.root, backupDir)
+		if backupErr != nil {
+			return backupErr
 		}
-		if hasBackup {
-			var state string
-			if err := store.Read(context.Background(), func(r *board.ReadTx) error {
-				var found bool
-				var e error
-				if state, found, e = r.GetMeta(v2BetaMigrationMetaKey); !found {
-					state = ""
-				}
-				return e
-			}); err != nil {
+	}
+	snap, err := p.readOpenSnapshot(hasBackup || p.server.initialLoad, p.server.maintenance == nil)
+	if err != nil {
+		return err
+	}
+	migrationState := snap.migrationState
+	if hasBackup && migrationState == v2BetaMigrationPendingBackup {
+		if req := p.server.maintenance; req != nil && req.Project == p.info.Name {
+			if !req.Acknowledged {
+				return legacyV2BetaError(p.info.Name)
+			}
+			if err := p.finalizeV2BetaMeta(store); err != nil {
 				return err
 			}
-			if state == v2BetaMigrationPendingBackup {
-				if req := p.server.maintenance; req != nil && req.Project == p.info.Name {
-					if !req.Acknowledged {
-						return legacyV2BetaError(p.info.Name)
-					}
-					if err := p.finalizeV2BetaMeta(store); err != nil {
-						return err
-					}
-				} else if p.server.initialLoad {
-					if err := p.finalizeV2BetaMeta(store); err != nil {
-						return wrapAutoMigrationError(p.info.Name, err)
-					}
-				} else if p.server.maintenance != nil || p.server.offlineImportProject != "" {
-					return legacyV2BetaError(p.info.Name)
-				} else {
-					return autoMigrationFailedError(p.info.Name)
-				}
+			migrationState = v2BetaMigrationDone
+		} else if p.server.initialLoad {
+			if err := p.finalizeV2BetaMeta(store); err != nil {
+				return wrapAutoMigrationError(p.info.Name, err)
 			}
+			migrationState = v2BetaMigrationDone
+		} else if p.server.maintenance != nil || p.server.offlineImportProject != "" {
+			return legacyV2BetaError(p.info.Name)
+		} else {
+			return autoMigrationFailedError(p.info.Name)
 		}
 	}
 	if p.server.initialLoad {
-		p.cleanupMigratedLegacyFiles(store)
+		p.cleanupMigratedLegacyFilesWithState(migrationState)
 	}
 	if p.server.maintenance == nil {
-		if err := p.writeTx(context.Background(), func(tx *board.Tx) error { return tx.RecoverArchivedWithdrawals() }); err != nil {
+		if snap.hasExclusions {
+			if err := p.writeTx(context.Background(), func(tx *board.Tx) error { return tx.RecoverArchivedWithdrawals() }); err != nil {
+				return err
+			}
+		}
+		if err := p.openBindingAuditRows(snap.bindingAuditRows); err != nil {
 			return err
 		}
-		if err := p.openBindingAudit(); err != nil {
+		if err := p.openRenameAuditRows(snap.renameAuditRows); err != nil {
 			return err
 		}
-		if err := p.openRenameAudit(); err != nil {
+		if err := p.openPolicyFromSnapshot(snap.policy, snap.policyFound, snap.policyAuditRows); err != nil {
 			return err
 		}
-		if err := p.openPolicy(); err != nil {
-			return err
-		}
-		if err := p.openResidualActivation(); err != nil {
+		if err := p.openResidualActivationFromRaw(snap.residualRaw, snap.residualFound); err != nil {
 			return err
 		}
 	}
-	p.initOutboxAndDrain()
+	p.initOutboxAndDrainFromSnapshot(snap.pendingControlRows, snap.outboxRows)
 	p.starts = map[string]startCursor{}
-	if err := p.reconcileClaims(); err != nil {
+	if err := p.reconcileClaimsFromSnapshot(snap.claimsForReconcile, snap.pendingClaimOwners, snap.needsPrune, snap.hasExclusions); err != nil {
 		return err
 	}
 	return boundaryRefreshStartupLeases(p)
 }
 
-func (p *project) reconcileClaims() error {
-	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
-		view, err := tx.BoardView()
+type projectOpenSnapshot struct {
+	migrationState     string
+	hasExclusions      bool
+	bindingAuditRows   []board.StoredBindingAudit
+	renameAuditRows    []board.StoredRenameAudit
+	policy             board.StoredPolicy
+	policyFound        bool
+	policyAuditRows    []board.StoredPolicyAudit
+	residualRaw        string
+	residualFound      bool
+	pendingControlRows []board.StoredPendingControlEvent
+	outboxRows         []board.StoredOutboxEntry
+	claimsForReconcile []board.StoredClaimWithState
+	pendingClaimOwners map[string]string
+	needsPrune         bool
+}
+
+func (p *project) readOpenSnapshot(readMigrationMeta, online bool) (projectOpenSnapshot, error) {
+	var snap projectOpenSnapshot
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var err error
+		if readMigrationMeta {
+			if state, found, e := r.GetMeta(v2BetaMigrationMetaKey); e != nil {
+				return e
+			} else if found {
+				snap.migrationState = state
+			}
+		}
+		if online {
+			if snap.hasExclusions, err = r.HasGroupDocumentPrefix(board.ReviewControlGroup, "exclusions/"); err != nil {
+				return err
+			}
+			if snap.bindingAuditRows, err = r.ListBindingAudit(); err != nil {
+				return err
+			}
+			if snap.renameAuditRows, err = r.ListRenameAudit(); err != nil {
+				return err
+			}
+			if snap.policy, snap.policyFound, err = r.GetPolicy(); err != nil {
+				return err
+			}
+			if snap.policyAuditRows, err = r.ListPolicyAudit(); err != nil {
+				return err
+			}
+			if snap.residualRaw, snap.residualFound, err = r.GetMeta("residual_activation"); err != nil {
+				return err
+			}
+		}
+		if snap.pendingControlRows, err = r.ListPendingControlEvents(); err != nil {
+			return err
+		}
+		if snap.outboxRows, err = r.ListOutbox(0); err != nil {
+			return err
+		}
+		if snap.claimsForReconcile, err = r.ListClaimsWithStateForReconcile(); err != nil {
+			return err
+		}
+		for _, item := range snap.claimsForReconcile {
+			if item.Claim.Status == claimPending && claimedState(item.TaskState) {
+				if cardSnap, snapErr := r.Snapshot(item.Claim.TaskID); snapErr == nil {
+					if snap.pendingClaimOwners == nil {
+						snap.pendingClaimOwners = map[string]string{}
+					}
+					snap.pendingClaimOwners[item.Claim.TaskID] = board.MetadataFrom(cardSnap.Text, board.FieldOwner)
+				}
+			}
+		}
+		if online && !snap.hasExclusions {
+			if snap.needsPrune, err = r.NeedsArchivePrune(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return snap, err
+}
+
+func (p *project) evalClaimReconcile(item board.StoredClaimWithState, ownerFor func(taskID string) (string, bool)) (claimRecord, bool, error) {
+	r, err := claimRecordFromStored(item.Claim)
+	if err != nil {
+		return claimRecord{}, false, err
+	}
+	k, err := p.projectClaim(r, true, claimedState(item.TaskState))
+	if err != nil {
+		return claimRecord{}, false, err
+	}
+	before := k.state.Status
+	owner := false
+	if r.Status == claimPending && claimedState(item.TaskState) {
+		if cardOwner, ok := ownerFor(item.Claim.TaskID); ok {
+			owner = cardOwner == r.Owner
+		}
+	}
+	if !k.step(serverclaim.Reconcile{Owner: owner}) {
+		return claimRecord{}, false, apiError(api.CodeLeaseInvalid, "claim reconciliation refused for task "+item.Claim.TaskID)
+	}
+	changed := k.state.Status != before
+	switch k.state.Status {
+	case serverclaim.StatusActive:
+		if changed {
+			r.Status, r.RenewedAt, r.ExpiresAt = api.ClaimActive, p.server.now(), p.server.now().Add(p.server.ttl)
+		}
+	case serverclaim.StatusReleased:
+		r.Status = api.ClaimReleased
+	}
+	return r, changed, nil
+}
+
+func (p *project) reconcileClaimsFromSnapshot(claims []board.StoredClaimWithState, pendingOwners map[string]string, needsPrune, recheckPrune bool) error {
+	anyClaimChanged := false
+	for _, item := range claims {
+		_, changed, err := p.evalClaimReconcile(item, func(taskID string) (string, bool) {
+			owner, ok := pendingOwners[taskID]
+			return owner, ok
+		})
 		if err != nil {
 			return err
 		}
-		claims, err := tx.ListClaims()
-		if err != nil {
+		if changed {
+			anyClaimChanged = true
+		}
+	}
+	if recheckPrune && p.server.maintenance == nil {
+		if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+			var e error
+			needsPrune, e = r.NeedsArchivePrune()
+			return e
+		}); err != nil {
 			return err
 		}
-		for _, sc := range claims {
-			entry, ok := view.Entries[sc.TaskID]
-			if !ok {
-				continue
-			}
-			r, err := claimRecordFromStored(sc)
+	}
+	if !anyClaimChanged && !needsPrune {
+		return nil
+	}
+	return p.writeTx(context.Background(), func(tx *board.Tx) error {
+		if anyClaimChanged {
+			freshClaims, err := tx.ListClaimsWithStateForReconcile()
 			if err != nil {
 				return err
 			}
-			state := entry.State
-			k, err := p.projectClaim(r, true, claimedState(state))
-			if err != nil {
-				return err
-			}
-			before := k.state.Status
-			owner := false
-			if r.Status == claimPending && claimedState(state) {
-				if text, docErr := view.Document(sc.TaskID); docErr == nil {
-					owner = board.MetadataFrom(text, board.FieldOwner) == r.Owner
-				}
-			}
-			if !k.step(serverclaim.Reconcile{Owner: owner}) {
-				return apiError(api.CodeLeaseInvalid, "claim reconciliation refused for task "+sc.TaskID)
-			}
-			changed := k.state.Status != before
-			switch k.state.Status {
-			case serverclaim.StatusActive:
-				if changed {
-					r.Status, r.RenewedAt, r.ExpiresAt = api.ClaimActive, p.server.now(), p.server.now().Add(p.server.ttl)
-				}
-			case serverclaim.StatusReleased:
-				r.Status = api.ClaimReleased
-			}
-			if changed {
-				p.log().Info("claim reconciled", "task", sc.TaskID, "generation", r.Generation, "status", r.Status)
-				if err := p.writeClaimTx(tx, r); err != nil {
+			for _, item := range freshClaims {
+				r, changed, err := p.evalClaimReconcile(item, func(taskID string) (string, bool) {
+					cardSnap, snapErr := tx.Snapshot(taskID)
+					if snapErr != nil {
+						return "", false
+					}
+					return board.MetadataFrom(cardSnap.Text, board.FieldOwner), true
+				})
+				if err != nil {
 					return err
 				}
+				if changed {
+					p.log().Info("claim reconciled", "task", item.Claim.TaskID, "generation", r.Generation, "status", r.Status)
+					if err := p.writeClaimTx(tx, r); err != nil {
+						return err
+					}
+				}
 			}
 		}
-		if p.server.maintenance == nil {
+		if p.server.maintenance == nil && needsPrune {
 			if _, err := tx.PruneArchived(); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	return p.startupLeases()
 }
 
 func (p *project) document(id, path string) (api.Document, error) {

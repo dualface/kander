@@ -209,6 +209,7 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 	}
 
 	needsInit := !files.main
+	probed := false
 	if files.main {
 		info, err := regularDBFileInfo(absDir, absPath)
 		if err != nil {
@@ -221,6 +222,7 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 			if err := probeExistingDispatchDB(context.Background(), absPath); err != nil {
 				return nil, err
 			}
+			probed = true
 		} else if size > 0 {
 			if err := verifySQLiteHeader(absDir, absPath); err != nil {
 				return nil, err
@@ -239,22 +241,32 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkDispatchQuickCheck(context.Background(), writer, absPath); err != nil {
-		return nil, errors.Join(err, writer.Close())
-	}
 	if needsInit {
 		if err := initDispatchSchema(context.Background(), writer, now().UTC()); err != nil {
 			return nil, errors.Join(err, writer.Close())
 		}
 	} else {
-		if err := verifyDispatchSchema(context.Background(), writer, absPath); err != nil {
+		if !probed {
+			if err := verifyDispatchSchema(context.Background(), writer, absPath); err != nil {
+				return nil, errors.Join(err, writer.Close())
+			}
+		} else if err := writer.PingContext(context.Background()); err != nil {
+			if isSQLiteCorrupt(err) {
+				return nil, errors.Join(corruptDBError(absPath, err.Error()), writer.Close())
+			}
 			return nil, errors.Join(err, writer.Close())
 		}
 		if err := ensureDeliveriesModeColumn(context.Background(), writer, now().UTC()); err != nil {
+			if isSQLiteCorrupt(err) {
+				err = corruptDBError(absPath, err.Error())
+			}
 			return nil, errors.Join(err, writer.Close())
 		}
 	}
 	if err := ensureHookRecoveryExtensions(context.Background(), writer); err != nil {
+		if isSQLiteCorrupt(err) {
+			err = corruptDBError(absPath, err.Error())
+		}
 		return nil, errors.Join(err, writer.Close())
 	}
 
@@ -622,9 +634,6 @@ func probeExistingDispatchDB(ctx context.Context, path string) error {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 
-	if err := checkDispatchQuickCheck(ctx, db, path); err != nil {
-		return err
-	}
 	return verifyDispatchSchema(ctx, db, path)
 }
 
@@ -649,6 +658,18 @@ func verifySQLiteHeader(absDir, absPath string) error {
 type sqlQueryRunner interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func (s *Store) IntegrityCheck(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return ErrStoreClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return checkDispatchQuickCheck(ctx, s.writer, s.path)
 }
 
 func checkDispatchQuickCheck(ctx context.Context, q sqlQueryRunner, path string) error {

@@ -1,6 +1,3 @@
-// Package eventstore implements the server-level authoritative SQLite event
-// store at <data-dir>/events.sqlite. It is intentionally separate from the
-// disposable per-project task index (index.sqlite).
 package eventstore
 
 import (
@@ -32,26 +29,15 @@ const (
 
 var sidecars = [...]string{"", "-wal", "-shm", "-journal"}
 
-// renameFile is overridden only in tests to fault-inject partial sidecar renames.
 var renameFile = os.Rename
 
 var (
-	// ErrCorrupt reports that events.sqlite failed integrity or metadata checks.
-	// Open never deletes or repairs a corrupt database automatically.
-	ErrCorrupt = errors.New("event store database is corrupt")
-	// ErrUnsupportedSchema reports that events.sqlite uses a schema version this
-	// binary does not support.
+	ErrCorrupt           = errors.New("event store database is corrupt")
 	ErrUnsupportedSchema = errors.New("unsupported event store schema version")
-	// ErrInvalidRecord reports that a record passed to AppendBatch or
-	// RecordProjectReset failed validation.
-	ErrInvalidRecord = errors.New("invalid event record")
-	// ErrInvalidQuery reports that a query or prune request failed validation.
-	ErrInvalidQuery = errors.New("invalid event query")
-	// ErrClosed reports that an operation was attempted on a closed Store.
-	ErrClosed = errors.New("event store is closed")
-	// ErrSnapshotChanged reports that the database or its sidecars changed while a
-	// read-only inspection was in progress; callers may retry.
-	ErrSnapshotChanged = errors.New("event store snapshot changed concurrently")
+	ErrInvalidRecord     = errors.New("invalid event record")
+	ErrInvalidQuery      = errors.New("invalid event query")
+	ErrClosed            = errors.New("event store is closed")
+	ErrSnapshotChanged   = errors.New("event store snapshot changed concurrently")
 )
 
 const schemaDDL = `
@@ -100,9 +86,6 @@ CREATE INDEX idx_events_project_group_seq ON events (project_id, group_id, seq) 
 CREATE INDEX idx_events_at_ns             ON events (at_ns);
 `
 
-// Store manages the authoritative server event database. All write operations
-// serialize under mu on a single writer connection; read operations execute on
-// a separate read-only connection pool without blocking writers.
 type Store struct {
 	mu     sync.Mutex
 	closed atomic.Bool
@@ -113,9 +96,6 @@ type Store struct {
 	now    func() time.Time
 }
 
-// Open validates and opens (or initializes) <data-dir>/events.sqlite.
-// Symlinks, reparse points, corrupt databases, and unsupported schema versions
-// fail fast without modifying or deleting existing files.
 func Open(dataDir string, now func() time.Time) (*Store, error) {
 	if now == nil {
 		now = time.Now
@@ -160,20 +140,22 @@ func Open(dataDir string, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkQuickCheck(context.Background(), writer, path); err != nil {
-		return nil, errors.Join(err, writer.Close())
-	}
 	if needsInit {
 		epoch, err = initFreshSchema(context.Background(), writer, now().UTC())
 		if err != nil {
 			return nil, errors.Join(err, writer.Close())
 		}
-	} else {
+	} else if files.wal || files.journal {
 		verifiedEpoch, _, err := verifySchemaMeta(context.Background(), writer, path)
 		if err != nil {
 			return nil, errors.Join(err, writer.Close())
 		}
 		epoch = verifiedEpoch
+	} else if err := writer.PingContext(context.Background()); err != nil {
+		if isSQLiteCorruptError(err) {
+			err = corruptError(path, err.Error())
+		}
+		return nil, errors.Join(err, writer.Close())
 	}
 
 	reader, err := openReaderDB(path, false)
@@ -191,8 +173,6 @@ func Open(dataDir string, now func() time.Time) (*Store, error) {
 	}, nil
 }
 
-// Close closes the reader pool, checkpoints and truncates the WAL on the
-// writer, and closes the writer connection. Close is idempotent.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -205,8 +185,6 @@ func (s *Store) Close() error {
 	return errors.Join(readerErr, checkpointErr, writerErr)
 }
 
-// Checkpoint flushes WAL frames back into the main database file and truncates
-// the WAL when no concurrent reader holds an older snapshot.
 func (s *Store) Checkpoint(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -217,12 +195,22 @@ func (s *Store) Checkpoint(ctx context.Context) error {
 	return err
 }
 
-// Epoch returns the immutable random epoch identifier of this event database.
+func (s *Store) IntegrityCheck(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return ErrClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return checkQuickCheck(ctx, s.writer, s.path)
+}
+
 func (s *Store) Epoch() string {
 	return s.epoch
 }
 
-// HeadCursor returns the current <epoch>:<head_seq> cursor and head sequence.
 func (s *Store) HeadCursor(ctx context.Context) (string, uint64, error) {
 	if s.closed.Load() {
 		return "", 0, ErrClosed
@@ -243,12 +231,10 @@ func (s *Store) HeadCursor(ctx context.Context) (string, uint64, error) {
 	return FormatCursor(epoch, headSeq), headSeq, nil
 }
 
-// FormatCursor formats an event stream cursor as <epoch>:<seq>.
 func FormatCursor(epoch string, seq uint64) string {
 	return epoch + ":" + strconv.FormatUint(seq, 10)
 }
 
-// ParseCursor parses a canonical <epoch>:<seq> cursor.
 func ParseCursor(cursor string) (epoch string, seq uint64, ok bool) {
 	epoch, raw, found := strings.Cut(cursor, ":")
 	if !found || epoch == "" || raw == "" {
@@ -261,10 +247,6 @@ func ParseCursor(cursor string) (epoch string, seq uint64, ok bool) {
 	return epoch, parsed, true
 }
 
-// ResetCorrupt moves an existing events.sqlite and its sidecars to
-// events.sqlite.corrupt-<YYYYMMDDTHHMMSSZ> (with collision suffix if needed)
-// and initializes a fresh Schema v1 database with a new epoch. When no
-// database file exists, backupPath is empty and a fresh database is initialized.
 func ResetCorrupt(dataDir string, now time.Time) (backupPath string, freshEpoch string, err error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -436,7 +418,7 @@ func regularFileSize(absDir, path string) (int64, error) {
 func sqliteFileURI(path, rawQuery string) string {
 	name := filepath.ToSlash(path)
 	if name == "" || name[0] != '/' {
-		name = "/" + name // Windows drive path in a SQLite file URI.
+		name = "/" + name
 	}
 	uri := url.URL{Scheme: "file", Path: name, RawQuery: rawQuery}
 	return uri.String()
@@ -464,17 +446,15 @@ func openReaderDB(path string, immutable bool) (*sql.DB, error) {
 	return db, nil
 }
 
-// probeExistingDB validates integrity and schema version without creating
-// temporary files or writing to the source database or any sidecar, even when
-// an uncheckpointed WAL exists.
 func probeExistingDB(ctx context.Context, absDir, path string, files dbFilePresence) (string, error) {
 	var epoch string
 	err := withReadOnlySnapshot(ctx, absDir, path, files, func(q queryRunner) error {
-		if err := checkQuickCheck(ctx, q, path); err != nil {
-			return err
-		}
 		var err error
 		epoch, _, err = verifySchemaMeta(ctx, q, path)
+		if err != nil {
+			return err
+		}
+		_, _, _, err = readHeadSnapshot(ctx, q, path)
 		return err
 	})
 	if err != nil {
@@ -515,17 +495,36 @@ func checkQuickCheck(ctx context.Context, q queryRunner, path string) error {
 	return nil
 }
 
-func verifySchemaMeta(ctx context.Context, q queryRower, path string) (epoch string, prunedThrough uint64, err error) {
-	var metaTable string
-	err = q.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'event_meta'").Scan(&metaTable)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", 0, corruptError(path, "event_meta table is missing")
-	}
+func verifySchemaMeta(ctx context.Context, q queryRunner, path string) (epoch string, prunedThrough uint64, err error) {
+	rows, err := q.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table'")
 	if err != nil {
 		if isSQLiteCorruptError(err) {
 			return "", 0, corruptError(path, err.Error())
 		}
 		return "", 0, err
+	}
+	tables := make(map[string]bool, 4)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			if isSQLiteCorruptError(err) {
+				return "", 0, corruptError(path, err.Error())
+			}
+			return "", 0, err
+		}
+		tables[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		if isSQLiteCorruptError(err) {
+			return "", 0, corruptError(path, err.Error())
+		}
+		return "", 0, err
+	}
+	rows.Close()
+	if !tables["event_meta"] {
+		return "", 0, corruptError(path, "event_meta table is missing")
 	}
 
 	var version int
@@ -551,15 +550,8 @@ func verifySchemaMeta(ctx context.Context, q queryRower, path string) (epoch str
 	}
 
 	for _, table := range []string{"project_resets", "events"} {
-		var name string
-		if err := q.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&name); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return "", 0, corruptError(path, fmt.Sprintf("required table %s is missing", table))
-			}
-			if isSQLiteCorruptError(err) {
-				return "", 0, corruptError(path, err.Error())
-			}
-			return "", 0, err
+		if !tables[table] {
+			return "", 0, corruptError(path, fmt.Sprintf("required table %s is missing", table))
 		}
 	}
 	return epoch, uint64(pruned), nil
@@ -614,7 +606,7 @@ func isSQLiteCorruptError(err error) bool {
 	var coded sqliteCoder
 	if errors.As(err, &coded) {
 		switch coded.Code() & 0xff {
-		case 11, 24, 26: // SQLITE_CORRUPT, SQLITE_FORMAT, SQLITE_NOTADB
+		case 11, 24, 26:
 			return true
 		}
 	}

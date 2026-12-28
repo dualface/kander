@@ -303,6 +303,30 @@ func (p *project) openRenameAudit() error {
 	if err != nil {
 		return err
 	}
+	return p.applyRenameAudit(records)
+}
+
+func (p *project) openRenameAuditRows(rows []board.StoredRenameAudit) error {
+	records, err := decodeRenameAuditRows(rows)
+	if err != nil {
+		return err
+	}
+	return p.applyRenameAudit(records)
+}
+
+func decodeRenameAuditRows(rows []board.StoredRenameAudit) ([]renameAudit, error) {
+	records := make([]renameAudit, 0, len(rows))
+	for _, row := range rows {
+		var record renameAudit
+		if err := json.Unmarshal(row.Payload, &record); err != nil {
+			return nil, fmt.Errorf("corrupt project rename audit row %d: %w", row.Seq, err)
+		}
+		records = append(records, record)
+	}
+	return records, nil
+}
+
+func (p *project) applyRenameAudit(records []renameAudit) error {
 	if err := validateRenameRecords(p.renameRevision, records); err != nil {
 		return err
 	}
@@ -324,14 +348,8 @@ func (p *project) readRenameAudit() ([]renameAudit, error) {
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
-			var record renameAudit
-			if err := json.Unmarshal(row.Payload, &record); err != nil {
-				return fmt.Errorf("corrupt project rename audit row %d: %w", row.Seq, err)
-			}
-			records = append(records, record)
-		}
-		return nil
+		records, err = decodeRenameAuditRows(rows)
+		return err
 	})
 	return records, err
 }

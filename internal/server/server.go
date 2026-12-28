@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -318,7 +319,7 @@ func openWithRegistry(o Options, readProjects func(*Server) (registry, error)) (
 			info := p.info
 			s.log.Info("project", "name", info.Name, "id", info.ID, "board", info.BoardPath)
 		}
-		s.log.Info("server ready", "data", s.data, "projects", len(s.projects)+len(s.unopened), "unavailable", len(s.unopened))
+		s.log.Info("server ready", "data", s.data, "projects", len(s.projects)+len(s.unopened), "unavailable", len(s.unopened), "duration_ms", time.Since(s.startedAt).Milliseconds())
 		if s.offlineImportProject == "" {
 			s.eventWorkers.Go(s.runEventRetention)
 			if s.eventHooks != nil {
@@ -469,6 +470,8 @@ func (s *Server) load(reg registry) error {
 	if s.startupProgress != nil {
 		s.startupProgress.setStep(servicectl.StartupStepProjects)
 	}
+	items := make([]projectLoadItem, len(entries))
+	hasLegacy := false
 	for i, rp := range entries {
 		info := rp.apiProject()
 		projects = append(projects, info)
@@ -476,28 +479,38 @@ func (s *Server) load(reg registry) error {
 		if st, statErr := os.Stat(projectBoardPathForDir(s.data, rp.Dir)); statErr == nil && st.Mode().IsRegular() {
 			storeBytes = st.Size()
 		}
-		if s.startupProgress != nil {
-			s.startupProgress.beginProject(i+1, len(entries), info.Name, storeBytes)
+		if online && !hasLegacy {
+			root := projectRootForDir(s.data, rp.Dir)
+			if ok, statErr := fs.DirectoryExists(root, filepath.Join(root, "board")); statErr == nil && ok {
+				hasLegacy = true
+			}
 		}
-		if online {
-			s.log.Info("opening project", "index", i+1, "total", len(entries), "project", info.ID, "name", info.Name, "store_bytes", storeBytes)
-		}
-		openState := boardrecovery.Initial(boardrecovery.Params{})
-		if err := s.attach(info, rp.Dir, true); err != nil {
-			offlineTarget := (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name
-			next, ok := boardrecovery.Step(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
-			if !ok || next.Phase != boardrecovery.ProjectPhaseUnopened {
+		items[i] = projectLoadItem{regIndex: i, rp: rp, info: info, storeBytes: storeBytes}
+	}
+	workers := min(len(items), max(1, min(runtime.GOMAXPROCS(0), 8)))
+	if online && !hasLegacy && workers > 1 {
+		results := s.openProjectsParallel(items, workers)
+		for i, item := range items {
+			if err := s.recordOpenedProject(item.info, item.rp.Dir, results[i].project, results[i].err); err != nil {
+				for j := i + 1; j < len(results); j++ {
+					if results[j].project != nil {
+						_ = results[j].project.discardOpen()
+					}
+				}
 				return err
 			}
-			u := &unopenedProject{info: info, dir: rp.Dir, err: err, since: s.now(), attempts: 1}
-			s.unopened[info.ID] = u
-			s.unopenedByName[info.Name] = info.ID
-			s.logOpenFailure(u)
-		} else {
-			params := boardrecovery.Params{}
-			next, ok := boardrecovery.Step(openState, boardrecovery.OpenSucceed{}, params)
-			if !ok || !boardrecovery.ServesRequests(next, params) {
-				return fmt.Errorf("board recovery kernel refused opening project %s", info.Name)
+		}
+	} else {
+		for i, item := range items {
+			if s.startupProgress != nil {
+				s.startupProgress.beginProject(i+1, len(items), item.info.Name, item.storeBytes)
+			}
+			if online {
+				s.log.Info("opening project", "index", i+1, "total", len(items), "project", item.info.ID, "name", item.info.Name, "store_bytes", item.storeBytes)
+			}
+			p, err := s.openProject(item.info, item.rp.Dir, s.bindingRevisions[item.info.ID], s.renameRevisions[item.info.ID], true)
+			if err := s.recordOpenedProject(item.info, item.rp.Dir, p, err); err != nil {
+				return err
 			}
 		}
 	}
@@ -507,6 +520,109 @@ func (s *Server) load(reg registry) error {
 	if online {
 		enforceStartupLeaseBarrier(s, projects)
 	}
+	return nil
+}
+
+type projectLoadItem struct {
+	regIndex   int
+	rp         registryProject
+	info       api.Project
+	storeBytes int64
+}
+
+type projectOpenResult struct {
+	project *project
+	err     error
+}
+
+func (s *Server) openProjectsParallel(items []projectLoadItem, workers int) []projectOpenResult {
+	order := make([]int, len(items))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		if c := cmp.Compare(items[b].storeBytes, items[a].storeBytes); c != 0 {
+			return c
+		}
+		return cmp.Compare(items[a].regIndex, items[b].regIndex)
+	})
+	results := make([]projectOpenResult, len(items))
+	var next atomic.Int64
+	var started atomic.Int64
+	var progMu sync.Mutex
+	active := make(map[int]projectLoadItem, workers)
+	doneCount := 0
+	reportProgressLocked := func() {
+		if s.startupProgress == nil || len(active) == 0 {
+			return
+		}
+		var best projectLoadItem
+		first := true
+		for _, item := range active {
+			if first || item.storeBytes > best.storeBytes || (item.storeBytes == best.storeBytes && item.regIndex < best.regIndex) {
+				best = item
+				first = false
+			}
+		}
+		s.startupProgress.beginProject(min(doneCount+1, len(items)), len(items), best.info.Name, best.storeBytes)
+	}
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for {
+				pos := int(next.Add(1) - 1)
+				if pos >= len(order) {
+					return
+				}
+				idx := order[pos]
+				item := items[idx]
+				seq := int(started.Add(1))
+				progMu.Lock()
+				active[idx] = item
+				reportProgressLocked()
+				progMu.Unlock()
+				s.log.Info("opening project", "index", seq, "total", len(items), "project", item.info.ID, "name", item.info.Name, "store_bytes", item.storeBytes)
+				p, err := s.openProject(item.info, item.rp.Dir, s.bindingRevisions[item.info.ID], s.renameRevisions[item.info.ID], true)
+				results[idx] = projectOpenResult{project: p, err: err}
+				progMu.Lock()
+				delete(active, idx)
+				doneCount++
+				reportProgressLocked()
+				progMu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return results
+}
+
+func (s *Server) recordOpenedProject(info api.Project, dir string, p *project, openErr error) error {
+	openState := boardrecovery.Initial(boardrecovery.Params{})
+	if openErr != nil {
+		if p != nil {
+			_ = p.discardOpen()
+		}
+		offlineTarget := (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name
+		next, ok := boardrecovery.Step(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
+		if !ok || next.Phase != boardrecovery.ProjectPhaseUnopened {
+			return openErr
+		}
+		u := &unopenedProject{info: info, dir: dir, err: openErr, since: s.now(), attempts: 1}
+		s.unopened[info.ID] = u
+		s.unopenedByName[info.Name] = info.ID
+		s.logOpenFailure(u)
+		return nil
+	}
+	params := boardrecovery.Params{}
+	next, ok := boardrecovery.Step(openState, boardrecovery.OpenSucceed{}, params)
+	if !ok || !boardrecovery.ServesRequests(next, params) {
+		if p != nil {
+			_ = p.discardOpen()
+		}
+		return fmt.Errorf("board recovery kernel refused opening project %s", info.Name)
+	}
+	s.projects[info.ID] = p
+	s.byName[info.Name] = info.ID
 	return nil
 }
 

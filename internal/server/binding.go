@@ -288,6 +288,30 @@ func (p *project) openBindingAudit() error {
 	if err != nil {
 		return err
 	}
+	return p.applyBindingAudit(records)
+}
+
+func (p *project) openBindingAuditRows(rows []board.StoredBindingAudit) error {
+	records, err := decodeBindingAuditRows(rows)
+	if err != nil {
+		return err
+	}
+	return p.applyBindingAudit(records)
+}
+
+func decodeBindingAuditRows(rows []board.StoredBindingAudit) ([]bindingAudit, error) {
+	records := make([]bindingAudit, 0, len(rows))
+	for _, row := range rows {
+		var record bindingAudit
+		if err := json.Unmarshal(row.Payload, &record); err != nil {
+			return nil, fmt.Errorf("corrupt repository binding audit row %d: %w", row.Seq, err)
+		}
+		records = append(records, record)
+	}
+	return records, nil
+}
+
+func (p *project) applyBindingAudit(records []bindingAudit) error {
 	if err := validateBindingRecords(p.bindingIsBound(), p.bindingRevision, records); err != nil {
 		return err
 	}
@@ -309,14 +333,8 @@ func (p *project) readBindingAudit() ([]bindingAudit, error) {
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
-			var record bindingAudit
-			if err := json.Unmarshal(row.Payload, &record); err != nil {
-				return fmt.Errorf("corrupt repository binding audit row %d: %w", row.Seq, err)
-			}
-			records = append(records, record)
-		}
-		return nil
+		records, err = decodeBindingAuditRows(rows)
+		return err
 	})
 	return records, err
 }

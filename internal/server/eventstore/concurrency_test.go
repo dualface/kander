@@ -46,7 +46,6 @@ func TestConcurrentAppendReadHistoryAndPrune(t *testing.T) {
 		errMu.Unlock()
 	}
 
-	// Concurrent writers.
 	for w := range writerCount {
 		wg.Go(func() {
 			projectID := fmt.Sprintf("p-%d", w%2)
@@ -83,7 +82,6 @@ func TestConcurrentAppendReadHistoryAndPrune(t *testing.T) {
 		})
 	}
 
-	// Concurrent ReadPage readers checking snapshot consistency.
 	var readerWG sync.WaitGroup
 	for r := range 3 {
 		readerWG.Go(func() {
@@ -98,7 +96,6 @@ func TestConcurrentAppendReadHistoryAndPrune(t *testing.T) {
 					recordErr(fmt.Errorf("reader %d ReadPage: %w", r, err))
 					return
 				}
-				// Verify strict monotonicity within every returned page.
 				for i := 1; i < len(page.Events); i++ {
 					if page.Events[i].Seq <= page.Events[i-1].Seq {
 						recordErr(fmt.Errorf("reader %d non-monotonic page seqs %d <= %d", r, page.Events[i].Seq, page.Events[i-1].Seq))
@@ -119,7 +116,6 @@ func TestConcurrentAppendReadHistoryAndPrune(t *testing.T) {
 		})
 	}
 
-	// Concurrent QueryHistory reader verifying snapshot consistency.
 	readerWG.Go(func() {
 		for !writersDone.Load() {
 			hist, err := store.QueryHistory(ctx, HistoryRequest{Order: "desc", Limit: 20})
@@ -140,7 +136,6 @@ func TestConcurrentAppendReadHistoryAndPrune(t *testing.T) {
 		}
 	})
 
-	// Concurrent pruner trimming old rows while writers and readers run.
 	readerWG.Go(func() {
 		var lastThrough uint64
 		for !writersDone.Load() {
@@ -180,10 +175,12 @@ func TestConcurrentAppendReadHistoryAndPrune(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	// Reopen runs PRAGMA quick_check to confirm DB integrity after concurrent load.
 	verified, err := Open(dir, nil)
 	if err != nil {
 		t.Fatalf("reopen after concurrent load: %v", err)
+	}
+	if err := verified.IntegrityCheck(ctx); err != nil {
+		t.Fatalf("integrity check after concurrent load: %v", err)
 	}
 	if err := verified.Close(); err != nil {
 		t.Fatal(err)

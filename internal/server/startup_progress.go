@@ -2,7 +2,6 @@ package server
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/servicectl"
 )
@@ -139,8 +137,10 @@ func (t *startupProgressTracker) beginProject(index, total int, name string, sto
 	t.state.Step = servicectl.StartupStepProjects
 	t.state.ProjectIndex = index
 	t.state.ProjectTotal = total
+	if t.state.Project != name || t.state.ProjectStartedAt == "" {
+		t.state.ProjectStartedAt = t.now().UTC().Format(time.RFC3339Nano)
+	}
 	t.state.Project = name
-	t.state.ProjectStartedAt = t.now().UTC().Format(time.RFC3339Nano)
 	t.state.StoreBytes = storeBytes
 	t.state.Migration = nil
 	t.mu.Unlock()
@@ -370,19 +370,7 @@ func (mp *migrationProgress) filesDoneCount() int {
 	return int(mp.filesDone)
 }
 
-func (p *project) cleanupMigratedLegacyFiles(store *board.Store) {
-	var state string
-	if err := store.Read(context.Background(), func(r *board.ReadTx) error {
-		var found bool
-		var e error
-		if state, found, e = r.GetMeta(v2BetaMigrationMetaKey); !found {
-			state = ""
-		}
-		return e
-	}); err != nil {
-		p.log().Warn("read migration state for legacy cleanup failed", "error", err)
-		return
-	}
+func (p *project) cleanupMigratedLegacyFilesWithState(state string) {
 	if state != v2BetaMigrationDone {
 		return
 	}
