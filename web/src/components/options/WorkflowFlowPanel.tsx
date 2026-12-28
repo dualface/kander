@@ -1,13 +1,14 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { errorMessage, isAbort, type ApiClient } from "../../api";
 import { useI18n } from "../../i18n";
-import type { FlowChart, FlowLoop, FlowScale, FlowStep } from "../../typesSettings";
+import type { FlowChart, FlowLoop, FlowScale, FlowStep, OptionScope } from "../../typesSettings";
 import { Banner, SegmentedControl } from "../../ui";
 import { formatRoleName, formatTierName, type Translate } from "./fieldLabels";
 
 interface WorkflowFlowPanelProps {
   api: ApiClient;
   refreshKey: number;
+  scope: OptionScope;
 }
 
 const KNOWN_STEP_KINDS = new Set(["plan", "execute", "integrate", "done"]);
@@ -131,7 +132,7 @@ function FlowDiagram({ chart, scaleLabel }: { chart: FlowChart; scaleLabel: stri
   );
 }
 
-export function WorkflowFlowPanel({ api, refreshKey }: WorkflowFlowPanelProps) {
+export function WorkflowFlowPanel({ api, refreshKey, scope }: WorkflowFlowPanelProps) {
   const { t } = useI18n();
   const [scale, setScale] = useState<FlowScale>("large");
   const [chart, setChart] = useState<FlowChart | null>(null);
@@ -143,7 +144,7 @@ export function WorkflowFlowPanel({ api, refreshKey }: WorkflowFlowPanelProps) {
     setLoading(true);
     setError("");
     api
-      .workflowFlow(scale, controller.signal)
+      .workflowFlow(scope, scale, controller.signal)
       .then((response) => {
         setChart(response.charts[0] ?? null);
         setLoading(false);
@@ -155,7 +156,7 @@ export function WorkflowFlowPanel({ api, refreshKey }: WorkflowFlowPanelProps) {
         }
       });
     return () => controller.abort();
-  }, [api, scale, refreshKey]);
+  }, [api, scope, scale, refreshKey]);
 
   const scaleOptions = useMemo(
     () => [

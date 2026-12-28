@@ -78,7 +78,8 @@ export function OptionsView({
 }: OptionsViewProps) {
   const { t } = useI18n();
   const [scope, setScope] = useState<OptionScope>(readOnly ? "global" : "project");
-  const [catalog, setCatalog] = useState<OptionsCatalog | null>(null);
+  const [loadedCatalog, setCatalog] = useState<OptionsCatalog | null>(null);
+  const catalog = loadedCatalog?.scope === scope ? loadedCatalog : null;
   const [drafts, setDrafts] = useState<Record<string, string | boolean | number>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -387,7 +388,7 @@ export function OptionsView({
         ))
       )}
 
-      {showFlowPanel && <WorkflowFlowPanel api={api} refreshKey={flowTick} />}
+      {showFlowPanel && <WorkflowFlowPanel key={scope} scope={scope} api={api} refreshKey={flowTick} />}
 
       {catalog && catalog.ignored.length > 0 && (
         <div className="settings-ignored-box">

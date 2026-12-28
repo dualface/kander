@@ -235,11 +235,8 @@ func TestOptionsGetGlobalAndProjectCatalog(t *testing.T) {
 	if globalCatalog.Scope != "global" || globalCatalog.Project != "demo" {
 		t.Fatalf("scope/project = %q/%q", globalCatalog.Scope, globalCatalog.Project)
 	}
-	if !globalCatalog.PolicyBacked || globalCatalog.PolicyRevision != 3 {
-		t.Fatalf("policy = backed:%v rev:%d", globalCatalog.PolicyBacked, globalCatalog.PolicyRevision)
-	}
-	if !globalCatalog.Policy.Bound || !globalCatalog.Policy.Backed || globalCatalog.Policy.Epoch != "ep-1" || globalCatalog.Policy.UpdatedBy != "alice" || globalCatalog.Policy.UpdatedAt == nil {
-		t.Fatalf("policy info = %+v", globalCatalog.Policy)
+	if globalCatalog.PolicyBacked || globalCatalog.PolicyRevision != 0 || globalCatalog.Policy != (optionPolicyInfo{}) {
+		t.Fatalf("global scope advertises project policy: %+v", globalCatalog.Policy)
 	}
 	if globalCatalog.Files.Global != env.configPath || globalCatalog.Files.Project != env.overlayPath || !globalCatalog.Files.ProjectExists {
 		t.Fatalf("files = %+v", globalCatalog.Files)
@@ -257,20 +254,22 @@ func TestOptionsGetGlobalAndProjectCatalog(t *testing.T) {
 	if _, ok := findField(t, globalCatalog, "executor_code_mode"); !ok {
 		t.Fatal("executor_code_mode missing in global scope")
 	}
-	if field, ok := findField(t, globalCatalog, "agent_language"); !ok || !field.PolicyBacked || field.Source != "policy" || field.Value != "ja" {
-		t.Fatalf("agent_language = %+v, ok=%v", field, ok)
-	}
-	if field, ok := findField(t, globalCatalog, "git.branch_mode"); !ok || !field.PolicyBacked || field.Source != "policy" || field.Value != "main-only" {
-		t.Fatalf("git.branch_mode = %+v, ok=%v", field, ok)
-	}
-	if field, ok := findField(t, globalCatalog, "language"); !ok || field.PolicyBacked || field.Source != "global" || field.Value != "en" {
-		t.Fatalf("language = %+v, ok=%v", field, ok)
+	for id, want := range map[string]string{"agent_language": "en", "git.branch_mode": "main-develop", "issue.result_on_done": "ask", "review_stages.large.Security": "auto", "language": "en"} {
+		if field, ok := findField(t, globalCatalog, id); !ok || field.PolicyBacked || field.Source != "global" || field.Value != want {
+			t.Fatalf("global %s = %+v, want %s", id, field, want)
+		}
 	}
 
 	var projectCatalog optionsCatalog
 	resp = getJSON(t, env.harness, "/api/options?scope=project&project=demo", &projectCatalog)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET project status = %d", resp.StatusCode)
+	}
+	if !projectCatalog.PolicyBacked || projectCatalog.PolicyRevision != 3 {
+		t.Fatalf("policy = backed:%v rev:%d", projectCatalog.PolicyBacked, projectCatalog.PolicyRevision)
+	}
+	if !projectCatalog.Policy.Bound || !projectCatalog.Policy.Backed || projectCatalog.Policy.Epoch != "ep-1" || projectCatalog.Policy.UpdatedBy != "alice" || projectCatalog.Policy.UpdatedAt == nil {
+		t.Fatalf("policy info = %+v", projectCatalog.Policy)
 	}
 	if projectCatalog.Scope != "project" {
 		t.Fatalf("project scope = %q", projectCatalog.Scope)
@@ -374,10 +373,10 @@ func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 }
 
 func TestOptionsPutPolicyWriteAndConflict(t *testing.T) {
-	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), "", samplePolicySnapshot())
+	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), `{"launcher":"foreground"}`, samplePolicySnapshot())
 
 	missingRev := env.put(`{
-		"scope": "global",
+		"scope": "project", "project":"demo",
 		"changes": [{"id": "git.branch_mode", "value": "main-develop"}]
 	}`)
 	if missingRev.StatusCode != http.StatusBadRequest || errorCode(t, missingRev) != "invalid_request" {
@@ -385,7 +384,7 @@ func TestOptionsPutPolicyWriteAndConflict(t *testing.T) {
 	}
 
 	staleRev := env.put(`{
-		"scope": "global",
+		"scope": "project", "project":"demo",
 		"expected_policy_revision": 2,
 		"changes": [{"id": "git.branch_mode", "value": "main-develop"}]
 	}`)
@@ -397,7 +396,7 @@ func TestOptionsPutPolicyWriteAndConflict(t *testing.T) {
 	}
 
 	okResp := env.put(`{
-		"scope": "global",
+		"scope": "project", "project":"demo",
 		"expected_policy_revision": 3,
 		"changes": [
 			{"id": "git.branch_mode", "value": "main-develop"},
@@ -429,7 +428,7 @@ func TestOptionsPutPolicyWriteAndConflict(t *testing.T) {
 
 	env.opts.writeErr = &api.Error{Status: http.StatusConflict, Code: api.CodePolicyRevisionConflict, Message: "concurrent update"}
 	raceResp := env.put(`{
-		"scope": "global",
+		"scope": "project", "project":"demo",
 		"expected_policy_revision": 4,
 		"changes": [{"id": "git.branch_mode", "value": "main-only"}]
 	}`)
@@ -439,15 +438,15 @@ func TestOptionsPutPolicyWriteAndConflict(t *testing.T) {
 }
 
 func TestOptionsPutMixedPolicyConflictLeavesLocalDiskUntouched(t *testing.T) {
-	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), "", samplePolicySnapshot())
-	beforeGlobal, err := os.ReadFile(env.configPath)
+	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), `{"launcher":"foreground"}`, samplePolicySnapshot())
+	beforeOverlay, err := os.ReadFile(env.overlayPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	env.opts.writeErr = &api.Error{Status: http.StatusConflict, Code: api.CodePolicyRevisionConflict, Message: "concurrent update"}
 	resp := env.put(`{
-		"scope": "global",
+		"scope": "project", "project":"demo",
 		"expected_policy_revision": 3,
 		"changes": [
 			{"id": "language", "value": "cn"},
@@ -460,19 +459,19 @@ func TestOptionsPutMixedPolicyConflictLeavesLocalDiskUntouched(t *testing.T) {
 	if env.opts.writeCalls != 1 {
 		t.Fatalf("writeCalls = %d, want 1", env.opts.writeCalls)
 	}
-	afterGlobal, err := os.ReadFile(env.configPath)
+	afterOverlay, err := os.ReadFile(env.overlayPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(beforeGlobal, afterGlobal) {
+	if !bytes.Equal(beforeOverlay, afterOverlay) {
 		t.Fatalf("local config file was modified on policy conflict")
 	}
 }
 
 func TestOptionsPutMixedPartialFailureReportsPolicyWritten(t *testing.T) {
-	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), "", samplePolicySnapshot())
+	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), `{"launcher":"foreground"}`, samplePolicySnapshot())
 	env.opts.onWrite = func() {
-		raw, err := os.ReadFile(env.configPath)
+		raw, err := os.ReadFile(env.overlayPath)
 		if err != nil {
 			t.Errorf("read config during onWrite: %v", err)
 			return
@@ -488,13 +487,13 @@ func TestOptionsPutMixedPartialFailureReportsPolicyWritten(t *testing.T) {
 			t.Errorf("marshal config during onWrite: %v", err)
 			return
 		}
-		if err := os.WriteFile(env.configPath, updated, 0o600); err != nil {
+		if err := os.WriteFile(env.overlayPath, updated, 0o600); err != nil {
 			t.Errorf("write config during onWrite: %v", err)
 		}
 	}
 
 	resp := env.put(`{
-		"scope": "global",
+		"scope": "project", "project":"demo",
 		"expected_policy_revision": 3,
 		"changes": [
 			{"id": "language", "value": "cn"},
@@ -674,7 +673,7 @@ func TestOptionsConcurrentPutSerialized(t *testing.T) {
 	var statuses [4]int
 	for i := range 4 {
 		wg.Go(func() {
-			body := `{"scope":"global","expected_policy_revision":3,"changes":[{"id":"git.branch_mode","value":"main-develop"}]}`
+			body := `{"scope":"project","project":"demo","expected_policy_revision":3,"changes":[{"id":"git.branch_mode","value":"main-develop"}]}`
 			resp := env.put(body)
 			statuses[i] = resp.StatusCode
 			resp.Body.Close()
@@ -762,5 +761,31 @@ func TestOptionsSecurityGuardEnforcement(t *testing.T) {
 	})
 	if badCT.StatusCode != http.StatusUnsupportedMediaType || errorCode(t, badCT) != "unsupported_media_type" {
 		t.Fatalf("PUT bad content-type status = %d", badCT.StatusCode)
+	}
+}
+
+func TestGlobalOptionsIndependentOfPolicyService(t *testing.T) {
+	env := setupOptionsEnv(t, baseGlobalConfigJSON(t), `{"agent_language":"ko"}`, samplePolicySnapshot())
+	env.opts.policyErr = context.DeadlineExceeded
+	resp := env.put(`{"scope":"global","changes":[
+        {"id":"agent_language","value":"zh-CN"},
+        {"id":"review_stages.large.Security","value":"self"},
+        {"id":"git.branch_mode","value":"main-only"},
+        {"id":"issue.result_on_done","value":"off"}]}`)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || env.opts.writeCalls != 0 {
+		t.Fatalf("global save status %d, policy writes %d", resp.StatusCode, env.opts.writeCalls)
+	}
+	var catalog optionsCatalog
+	if got := getJSON(t, env.harness, "/api/options?scope=global", &catalog); got.StatusCode != http.StatusOK {
+		t.Fatalf("global reload status %d", got.StatusCode)
+	}
+	for id, want := range map[string]string{"agent_language": "zh-CN", "review_stages.large.Security": "self", "git.branch_mode": "main-only", "issue.result_on_done": "off"} {
+		if field, ok := findField(t, catalog, id); !ok || field.Value != want || field.Source != "global" {
+			t.Fatalf("reloaded %s = %+v, want %s", id, field, want)
+		}
+	}
+	if data, err := os.ReadFile(env.overlayPath); err != nil || string(data) != `{"agent_language":"ko"}` {
+		t.Fatalf("overlay %s, error %v", data, err)
 	}
 }

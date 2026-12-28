@@ -100,13 +100,18 @@ func optionTitle(name string) string {
 
 func (p *optionsPanel) inheritTitle(title, display string, path ...string) string {
 	title = optionTitle(title)
-	if label := p.session.PolicyLabel(path...); label != "" {
-		return title + "  " + label
+	label := p.session.PolicyLabel(path...)
+	if p.session.EditingOverlay() && (label == "" || !p.session.PolicyBacked()) {
+		if !p.session.FieldOverridden(path...) {
+			title += "  " + p.session.FormatInherited(display)
+		} else if label != "" {
+			title += "  (" + t("config.overlay_file") + ")"
+		}
 	}
-	if p.session == nil || !p.session.EditingOverlay() || p.session.FieldOverridden(path...) {
-		return title
+	if label != "" {
+		title += "  " + label
 	}
-	return title + "  " + p.session.FormatInherited(display)
+	return title
 }
 
 func (p *optionsPanel) overridePresence(path ...string) bool {

@@ -10,7 +10,7 @@ import (
 )
 
 type flowBackend interface {
-	FlowConfig(ctx context.Context) (*config.Config, error)
+	FlowConfig(ctx context.Context, scope string) (*config.Config, error)
 }
 
 func init() { registerRoutes(registerFlow) }
@@ -61,7 +61,16 @@ type flowResponse struct {
 }
 
 func (s *server) handleFlow(w http.ResponseWriter, r *http.Request) {
-	scale := r.URL.Query().Get("scale")
+	query := r.URL.Query()
+	scope := query.Get("scope")
+	if scope == "" {
+		scope = optionScopeProject
+	}
+	if scope != optionScopeGlobal && scope != optionScopeProject {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "scope must be global or project")
+		return
+	}
+	scale := query.Get("scale")
 	if scale != "" && !slices.Contains(config.TaskScales, scale) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "scale must be large or small")
 		return
@@ -73,7 +82,7 @@ func (s *server) handleFlow(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
-	cfg, err := backend.FlowConfig(ctx)
+	cfg, err := backend.FlowConfig(ctx, scope)
 	if err != nil {
 		writeError(w, err)
 		return

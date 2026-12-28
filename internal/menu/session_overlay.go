@@ -630,11 +630,6 @@ func (s *Session) saveScope() (string, error) {
 			config.SetExecutorCodeMode(cfg, codeMode)
 		}
 	}
-	if s.PolicyBacked() {
-
-		s.scopeFileValues().ApplyTo(cfg)
-		defer s.showPolicy()
-	}
 	path, err := config.SaveIfUnchanged(cfg, baseline)
 	if err == nil {
 		s.existing = config.Clone(cfg)

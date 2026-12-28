@@ -596,6 +596,7 @@ func policyPanel(t *testing.T, page string) (*App, *optionsPanel, *[]sentPolicy)
 	t.Helper()
 	app, panel := openPanel(t)
 	app.policy.known = config.PolicySnapshot{Epoch: "e1", Revision: 2, Values: tuiPolicyValues(t, "main-only", "ask")}
+	attachProjectTab(t, panel.session)
 	panel.session.AttachPolicy(app.policy.known)
 	writes := &[]sentPolicy{}
 	readsPolicy(app, app.policy.known)
@@ -652,21 +653,31 @@ func TestOptionsPolicyConflictShowsTheServerValues(t *testing.T) {
 	driveKeys(panel, "enter")
 	runPolicyRequest(t, app)
 	testassert.Eq(t, panel.policyNotice, uiText("tui.policy_conflict"), "conflict notice")
+	pumpPanel(panel, panel.switchTab(config.TargetScope))
+	testassert.NoErr(t, panel.session.SetIssueResultOnDone("ask"))
 	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 4, Values: tuiPolicyValues(t, "main-only", "off")})
 	runPolicyRequest(t, app)
+	testassert.True(t, panel.session.ScopeDirty)
+	testassert.Eq(t, panel.session.Config.Issue.ResultOnDone, "ask")
+	pumpPanel(panel, panel.switchTab(config.TargetOverlay))
 	testassert.False(t, panel.session.PolicyDirty() || panel.session.PolicyRevision() != 4 || panel.session.Config.Git.BranchMode != "main-only" || panel.session.Config.Issue.ResultOnDone != "off", "after the conflict the panel shows %+v at revision %d", config.PolicyValuesOf(panel.session.Config), panel.session.PolicyRevision())
 }
 
 func TestOptionsWithoutAPolicyPointAtPolicyInit(t *testing.T) {
 	app, panel := openPanel(t)
 	readsPolicy(app, config.PolicySnapshot{})
+	_, overlay := attachProjectTab(t, panel.session)
 	panel.session.AttachPolicy(config.PolicySnapshot{})
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
+	testassert.True(t, hasInheritedMarker(appView(app)))
 	testassert.Contains(t, appView(app), "kander project policy init", "the workflow page of a project without a policy does not point at kander project policy init")
 	setFieldValue(t, panel, gitBranchModeFocusKey, "main-only")
 	driveKeys(panel, "enter")
 	testassert.Nil(t, app.policy.writeFor, "an edit without a policy was sent to the server")
-	testassert.Eq(t, mustLoadScope(t, true).Git.BranchMode, "main-only", "config.json branch mode")
+	testassert.Eq(t, mustLoadScope(t, true).Git.BranchMode, config.DefaultGit().BranchMode)
+	testassert.Contains(t, testkit.ReadFile(t, overlay), "main-only")
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
+	testassert.Contains(t, appView(app), "("+uiText("config.overlay_file")+")")
 }
 
 func TestOptionsLoadTakesThePolicyKnownWhenItIsInstalled(t *testing.T) {
@@ -681,6 +692,7 @@ func TestOptionsLoadTakesThePolicyKnownWhenItIsInstalled(t *testing.T) {
 	runPolicyRequest(t, app)
 	finishOptionsLoad(t, app)
 	session := app.Options.session
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	testassert.False(t, session.PolicyRevision() != 3 || session.Config.Git.BranchMode != "main-develop" || session.Config.Issue.ResultOnDone != "off", "the loaded panel shows %+v at revision %d, not the policy refreshed during the load", config.PolicyValuesOf(session.Config), session.PolicyRevision())
 }
 
@@ -711,6 +723,7 @@ func TestOptionsWriteOfAClosedPanelDoesNotResetANewOne(t *testing.T) {
 	cmd := app.takePolicy()
 
 	reopened := newTestSession(t)
+	attachProjectTab(t, reopened)
 	reopened.AttachPolicy(config.PolicySnapshot{Epoch: "e1", Revision: 2, Values: tuiPolicyValues(t, "main-only", "ask")})
 	testassert.NoErr(t, reopened.SetIssueResultOnDone("off"))
 	panel.session = reopened
@@ -754,4 +767,40 @@ func TestPolicyRefreshRedrawsTheWorkflowChart(t *testing.T) {
 	runPolicyRequest(t, app)
 	after := flowReportText(panel)
 	testassert.False(t, after == before || panel.session.Config.ReviewStages["large"]["PMQA"] != "skip", "the workflow chart did not follow the policy that skips both roles:\n%s", after)
+}
+
+func TestGlobalStageSaveLeavesProjectDraftPending(t *testing.T) {
+	app, panel, writes := policyPanel(t, sectionReviewStages)
+	key := stageFocusKey("PMQA", "large")
+	setFieldValue(t, panel, key, "required")
+	pumpPanel(panel, panel.switchTab(config.TargetScope))
+	testassert.Eq(t, rowByKey(panel, key).selected, "auto")
+	testassert.NotContains(t, appView(app), uiText("tui.policy_source", "2"))
+	setFieldValue(t, panel, key, "self")
+	driveKeys(panel, "enter")
+	testassert.Nil(t, app.takePolicy())
+	testassert.True(t, panel.session.PolicyDirty())
+	testassert.Eq(t, mustLoadScope(t, true).ReviewStages["large"]["PMQA"], "self")
+	pumpPanel(panel, panel.switchTab(config.TargetOverlay))
+	pumpPanel(panel, panel.dispatch(sectionReviewStages))
+	testassert.Eq(t, rowByKey(panel, key).selected, "required")
+	driveKeys(panel, "enter")
+	runPolicyRequest(t, app)
+	testassert.Eq(t, len(*writes), 1)
+	testassert.Eq(t, mustLoadScope(t, true).ReviewStages["large"]["PMQA"], "self")
+}
+
+func TestPolicyOnlySaveDoesNotRewriteOverlay(t *testing.T) {
+	app, panel, writes := policyPanel(t, sectionReviewStages)
+	path := panel.session.OverlayLocation.Path
+	const overlay = `{"language":"en"}`
+	testassert.NoErr(t, os.WriteFile(path, []byte(overlay), 0600))
+	testassert.NoErr(t, panel.session.AttachOverlay(panel.session.OverlayLocation, mustReadOverlay(t, path)))
+	setFieldValue(t, panel, stageFocusKey("PMQA", "large"), "skip")
+	driveKeys(panel, "esc", "esc", "enter")
+	testassert.False(t, panel.confirming)
+	runPolicyRequest(t, app)
+	testassert.Eq(t, len(*writes), 1)
+	testassert.False(t, panel.dirty)
+	testassert.Eq(t, testkit.ReadFile(t, path), overlay)
 }

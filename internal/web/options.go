@@ -61,12 +61,13 @@ func (s *server) openOptions(ctx context.Context, backend optionsBackend, scope 
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := backend.OptionsPolicy(ctx)
-	if err != nil {
-		return nil, err
-	}
-	session.AttachPolicy(snapshot)
+	var snapshot config.PolicySnapshot
 	if scope == optionScopeProject {
+		snapshot, err = backend.OptionsPolicy(ctx)
+		if err != nil {
+			return nil, err
+		}
+		session.AttachPolicy(snapshot)
 		if err := session.SetTarget(config.TargetOverlay); err != nil {
 			return nil, err
 		}

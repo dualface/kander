@@ -15,7 +15,10 @@ type fakeFlowBackend struct {
 	err error
 }
 
-func (f *fakeFlowBackend) FlowConfig(context.Context) (*config.Config, error) {
+func (f *fakeFlowBackend) FlowConfig(ctx context.Context, scope string) (*config.Config, error) {
+	if scope == optionScopeGlobal {
+		return (&sessionBackend{}).FlowConfig(ctx, scope)
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -178,5 +181,23 @@ func TestFlowInvalidScaleNotAvailableAndAuth(t *testing.T) {
 	}
 	if unauthResp.StatusCode != http.StatusUnauthorized || errorCode(t, unauthResp) != "unauthorized" {
 		t.Fatalf("unauth GET /api/workflow/flow status = %d", unauthResp.StatusCode)
+	}
+}
+
+func TestFlowGlobalUsesScopeFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(config.EnvConfig, t.TempDir()+"/config.json")
+	global := sampleFlowConfig()
+	global.ReviewStages["large"]["PMQA"] = "self"
+	if _, err := config.Save(global); err != nil {
+		t.Fatal(err)
+	}
+	h := newFlowHarness(t, sampleFlowConfig())
+	for scope, want := range map[string]string{"global": "self", "project": "required"} {
+		var body flowResponse
+		resp := getJSON(t, h, "/api/workflow/flow?scale=large&scope="+scope, &body)
+		if resp.StatusCode != http.StatusOK || len(body.Charts) != 1 || len(body.Charts[0].Stages) == 0 || len(body.Charts[0].Stages[0].Nodes) == 0 || body.Charts[0].Stages[0].Nodes[0].Mode != want {
+			t.Fatalf("scope %s: status %d, charts %+v", scope, resp.StatusCode, body.Charts)
+		}
 	}
 }

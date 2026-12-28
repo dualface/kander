@@ -168,6 +168,11 @@ describe("options and workflow flow view", () => {
       changes: [{ id: "review_stages.large.PMQA", value: "auto" }],
     });
     expect(server.callsTo("GET", "/api/workflow/flow").length).toBeGreaterThanOrEqual(2);
+    expect(server.callsTo("GET", "/api/workflow/flow").at(-1)?.search.get("scope")).toBe("project");
+    await user.click(screen.getByRole("tab", { name: "Global default" }));
+    await waitFor(() => expect(server.callsTo("GET", "/api/workflow/flow").at(-1)?.search.get("scope")).toBe("global"));
+    await screen.findByRole("combobox", { name: "PMQA stage policy (Large tasks (large))" });
+    expect(screen.queryByText("Project policy (rev 3)")).not.toBeInTheDocument();
   });
 
   it("hides ignored disclosure when there are no ignored keys and supports custom model input and switch controls", async () => {

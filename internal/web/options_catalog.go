@@ -473,7 +473,7 @@ func (b optionBuilder) catalog(scope, project string, snapshot config.PolicySnap
 	catalog := optionsCatalog{
 		Scope: scope, Project: project, PolicyBacked: session.PolicyBacked(), PolicyRevision: session.PolicyRevision(),
 		Policy: optionPolicyInfo{
-			Bound: true, Backed: session.PolicyBacked(), Revision: session.PolicyRevision(),
+			Bound: b.project, Backed: session.PolicyBacked(), Revision: session.PolicyRevision(),
 			Epoch: snapshot.Epoch, UpdatedBy: snapshot.UpdatedBy,
 		},
 		Files:    optionFiles{Global: session.BasePath, Project: session.OverlayLocation.Path, ProjectExists: session.OverlayLocation.Exists},

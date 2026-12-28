@@ -556,11 +556,16 @@ func (p *optionsPanel) finishSection() tea.Cmd {
 }
 
 func (p *optionsPanel) persistNow() error {
-	p.queuePolicySave()
 	if p.session == nil {
 		return nil
 	}
-	if !p.session.EditingOverlay() {
+	if p.session.EditingOverlay() {
+		p.queuePolicySave()
+		if !p.session.OverlayDirty {
+			p.dirty = p.session.HasUnsaved()
+			return nil
+		}
+	} else {
 		p.persistUI()
 		p.session.Config.WelcomeComplete = true
 	}
@@ -612,6 +617,11 @@ func (p *optionsPanel) dispatch(section string) tea.Cmd {
 }
 
 func (p *optionsPanel) save() {
+	if p.session != nil && p.session.PolicyDirty() && !p.session.ScopeDirty && !p.session.OverlayDirty {
+		p.queuePolicySave()
+		p.openRoot()
+		return
+	}
 	p.persistUI()
 	if p.session == nil {
 		p.status = t("tui.environment_not_ready_interface_preferences_saved")

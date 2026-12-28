@@ -47,7 +47,10 @@ func (b *sessionBackend) WriteOptionsPolicy(ctx context.Context, expected uint64
 	return remote.PolicySnapshot(written), nil
 }
 
-func (b *sessionBackend) FlowConfig(context.Context) (*config.Config, error) {
+func (b *sessionBackend) FlowConfig(_ context.Context, scope string) (*config.Config, error) {
+	if scope == optionScopeGlobal {
+		return config.LoadScope(true)
+	}
 	cfg, err := config.Load(true)
 	if err != nil {
 		return nil, err

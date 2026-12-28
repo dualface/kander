@@ -240,8 +240,8 @@ export class ApiClient {
     return this.request("POST", "/api/options/reset-project", body);
   }
 
-  workflowFlow(scale?: FlowScale, signal?: AbortSignal): Promise<FlowResponse> {
-    return this.request("GET", `/api/workflow/flow${query({ scale })}`, undefined, signal);
+  workflowFlow(scope: OptionScope, scale?: FlowScale, signal?: AbortSignal): Promise<FlowResponse> {
+    return this.request("GET", `/api/workflow/flow${query({ scope, scale })}`, undefined, signal);
   }
 
   doctorRun(): Promise<DoctorRunResponse> {
