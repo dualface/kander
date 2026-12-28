@@ -83,6 +83,9 @@ func playProbeTarget(mode string) int {
 
 		_ = os.WriteFile(os.Getenv(probePIDFileEnv), []byte(os.Getenv(process.EnvManaged)), 0o600)
 		return 0
+	case "env-owner":
+		_ = os.WriteFile(os.Getenv(probePIDFileEnv), []byte(os.Getenv(process.EnvManaged)+"|"+os.Getenv(process.EnvMSIXOwner)), 0o600)
+		return 0
 	}
 	return 2
 }

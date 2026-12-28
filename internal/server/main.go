@@ -44,7 +44,11 @@ func RunForeground(ctx context.Context, options Options, listen string) error {
 		return err
 	}
 	s.listen = listener.Addr().String()
-	if err := writeJSON(s.data, servicectl.ListenRecordName, servicectl.ListenRecord{Listen: s.listen, PID: os.Getpid(), Managed: process.Managed()}); err != nil {
+	msixOwner := ""
+	if process.Managed() {
+		msixOwner = process.MSIXOwner()
+	}
+	if err := writeJSON(s.data, servicectl.ListenRecordName, servicectl.ListenRecord{Listen: s.listen, PID: os.Getpid(), Managed: process.Managed(), MSIXOwner: msixOwner}); err != nil {
 		s.log.Warn("record listen address", "error", err)
 	}
 	defer func() {

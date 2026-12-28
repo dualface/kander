@@ -167,12 +167,15 @@ func TestMSIXSupervisorResetsFailuresAfterStableUptime(t *testing.T) {
 
 func TestMSIXSupervisorNormalExitAndHandoverDoNotRestart(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		probe      MSIXProcessStatus
-		wantReason string
+		name         string
+		probe        MSIXProcessStatus
+		wantPhase    MSIXSupervisorPhase
+		wantReason   string
+		wantConflict bool
 	}{
-		{"normal exit", MSIXProcessStatus{}, "normal_exit"},
-		{"managed handover", MSIXProcessStatus{Running: true, Managed: true, PID: 9999}, "handover"},
+		{"normal exit", MSIXProcessStatus{}, MSIXSupervisorStopped, "normal_exit", false},
+		{"managed handover", MSIXProcessStatus{Running: true, Managed: true, MSIXOwner: "Kander.LocalTest_abc123", PID: 9999}, MSIXSupervisorStopped, "handover", false},
+		{"foreign managed instance", MSIXProcessStatus{Running: true, Managed: true, PID: 9999}, MSIXSupervisorConflictUnmanaged, "conflict_unmanaged", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := &fakeStartupAPI{state: MSIXStartupDisabled}
@@ -198,14 +201,20 @@ func TestMSIXSupervisorNormalExitAndHandoverDoNotRestart(t *testing.T) {
 				starts++
 				return newFakeChild(2000, 0, nil, true), nil
 			}
-			if err := mgr.SuperviseRole(t.Context(), KindWorker, 0); err != nil {
+			err := mgr.SuperviseRole(t.Context(), KindWorker, 0)
+			if tc.wantConflict {
+				var conflict *MSIXUnmanagedConflictError
+				if !errors.As(err, &conflict) || conflict.PID != 9999 {
+					t.Fatalf("expected MSIXUnmanagedConflictError(9999), got %v", err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			if starts != 1 {
 				t.Fatalf("starts=%d want 1", starts)
 			}
 			st, err := mgr.InspectRole(t.Context(), KindWorker)
-			if err != nil || st.Supervisor == nil || st.Supervisor.Phase != MSIXSupervisorStopped || st.Supervisor.StopReason != tc.wantReason {
+			if err != nil || st.Supervisor == nil || st.Supervisor.Phase != tc.wantPhase || st.Supervisor.StopReason != tc.wantReason {
 				t.Fatalf("state=%+v err=%v", st.Supervisor, err)
 			}
 		})
@@ -444,4 +453,96 @@ func TestMSIXSupervisorSingleInstanceAndUnmanagedConflict(t *testing.T) {
 			t.Fatalf("StopRole must not stop unmanaged instance: stopped=%v calls=%d err=%v", stopped, stopCalls, stopErr)
 		}
 	})
+}
+
+func TestMSIXForeignManagedInstanceConflictAndNoStop(t *testing.T) {
+	cases := []struct {
+		name      string
+		msixOwner string
+		pid       int
+	}{
+		{"non-msix service run", "", 4242},
+		{"other msix package", "Other.Package_zzz", 4343},
+	}
+	for _, kind := range Kinds {
+		for _, tc := range cases {
+			t.Run(string(kind)+"/"+tc.name, func(t *testing.T) {
+				api := &fakeStartupAPI{state: MSIXStartupDisabled}
+				exe := filepath.Join(t.TempDir(), "kander.exe")
+				mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_abc123", exe, api)
+				srvCfg, wrkCfg := sampleMSIXConfigs(t)
+
+				var spawns, childStarts, stopCalls int
+				mgr.SupervisorSpawner = func(context.Context, string, Kind, uint64) error {
+					spawns++
+					return nil
+				}
+				mgr.ChildStarter = func(context.Context, Spec) (MSIXChildProcess, error) {
+					childStarts++
+					return newFakeChild(8888, 0, nil, true), nil
+				}
+				mgr.Runtime = map[Kind]MSIXRoleRuntime{
+					kind: {
+						Probe: func(context.Context, Spec) (MSIXProcessStatus, error) {
+							return MSIXProcessStatus{
+								Running:   true,
+								Managed:   true,
+								MSIXOwner: tc.msixOwner,
+								PID:       tc.pid,
+							}, nil
+						},
+						Stop: func(context.Context, Spec) error {
+							stopCalls++
+							return nil
+						},
+					},
+				}
+
+				var (
+					installRes MSIXInstallResult
+					installErr error
+				)
+				if kind == KindServer {
+					installRes, installErr = mgr.InstallServer(t.Context(), srvCfg, true)
+				} else {
+					installRes, installErr = mgr.InstallWorker(t.Context(), wrkCfg, true)
+				}
+				var conflict *MSIXUnmanagedConflictError
+				if !errors.As(installErr, &conflict) || conflict.PID != tc.pid || installRes.Started || spawns != 0 {
+					t.Fatalf("Install(startNow=true) expected MSIXUnmanagedConflictError(%d) without spawn: res=%+v spawns=%d err=%v", tc.pid, installRes, spawns, installErr)
+				}
+
+				started, startErr := mgr.StartRole(t.Context(), kind)
+				if !errors.As(startErr, &conflict) || conflict.PID != tc.pid || started || spawns != 0 {
+					t.Fatalf("StartRole expected MSIXUnmanagedConflictError(%d) without spawn: started=%v spawns=%d err=%v", tc.pid, started, spawns, startErr)
+				}
+
+				supErr := mgr.SuperviseRole(t.Context(), kind, 0)
+				if !errors.As(supErr, &conflict) || conflict.PID != tc.pid || childStarts != 0 {
+					t.Fatalf("SuperviseRole expected MSIXUnmanagedConflictError(%d) with 0 child starts: starts=%d err=%v", tc.pid, childStarts, supErr)
+				}
+
+				st, inspectErr := mgr.InspectRole(t.Context(), kind)
+				if inspectErr != nil {
+					t.Fatal(inspectErr)
+				}
+				if !st.Running || st.Managed || st.PID != tc.pid || st.SupervisorRunning {
+					t.Fatalf("InspectRole misclassified foreign managed %s: %+v", kind, st)
+				}
+				if st.Supervisor == nil || st.Supervisor.Phase != MSIXSupervisorConflictUnmanaged {
+					t.Fatalf("expected supervisor phase conflict_unmanaged: %+v", st.Supervisor)
+				}
+
+				stopped, stopErr := mgr.StopRole(t.Context(), kind)
+				if stopErr != nil || stopped || stopCalls != 0 {
+					t.Fatalf("StopRole must not stop foreign managed %s: stopped=%v calls=%d err=%v", kind, stopped, stopCalls, stopErr)
+				}
+
+				rmRes, rmErr := mgr.RemoveRole(t.Context(), kind)
+				if rmErr != nil || !rmRes.Removed || rmRes.Stopped || stopCalls != 0 {
+					t.Fatalf("RemoveRole must not stop foreign managed %s: res=%+v calls=%d err=%v", kind, rmRes, stopCalls, rmErr)
+				}
+			})
+		}
+	}
 }

@@ -253,10 +253,15 @@ type MSIXSupervisorState struct {
 }
 
 type MSIXProcessStatus struct {
-	Running bool   `json:"running"`
-	Managed bool   `json:"managed"`
-	PID     int    `json:"pid,omitzero"`
-	Error   string `json:"error,omitempty"`
+	Running   bool   `json:"running"`
+	Managed   bool   `json:"managed"`
+	MSIXOwner string `json:"msix_owner,omitempty"`
+	PID       int    `json:"pid,omitzero"`
+	Error     string `json:"error,omitempty"`
+}
+
+func isOwnedByMSIX(pfn string, ps MSIXProcessStatus) bool {
+	return ps.Running && ps.Managed && pfn != "" && ps.MSIXOwner == pfn
 }
 
 type MSIXRoleRuntime struct {

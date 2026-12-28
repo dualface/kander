@@ -6,10 +6,14 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
@@ -35,14 +39,69 @@ func NewMSIXManager() *svcinstall.MSIXManager {
 }
 
 func probeMSIXRole(ctx context.Context, s svcinstall.Spec) (svcinstall.MSIXProcessStatus, error) {
-	p, running, err := findProcess(ctx, s)
+	if s.Kind == svcinstall.KindWorker {
+		home := s.ClientHome
+		if home == "" {
+			var err error
+			home, err = remote.Home()
+			if err != nil {
+				return svcinstall.MSIXProcessStatus{}, err
+			}
+		}
+		status, err := remote.InspectWorker(home)
+		if err != nil || status.Run != remote.WorkerRunning {
+			return svcinstall.MSIXProcessStatus{}, err
+		}
+		if status.RecordState != remote.WorkerRecordRecorded {
+			return svcinstall.MSIXProcessStatus{Running: true, PID: status.Record.PID}, nil
+		}
+		return svcinstall.MSIXProcessStatus{
+			Running:   true,
+			Managed:   status.Record.Managed,
+			MSIXOwner: status.Record.MSIXOwner,
+			PID:       status.Record.PID,
+		}, nil
+	}
+
+	target, err := servicectl.ProbeURL(servicectl.ServiceListen(s))
 	if err != nil {
 		return svcinstall.MSIXProcessStatus{}, err
 	}
+	wantDataDir := servicectl.ServiceDataDir(s)
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	info, err := servicectl.Info(probeCtx, target)
+	if client.IsUnreachable(err) {
+		if wantDataDir != "" {
+			if recorded, recErr := servicectl.RecordedURL(wantDataDir); recErr == nil && recorded != "" && recorded != target {
+				recCtx, recCancel := context.WithTimeout(ctx, 3*time.Second)
+				recInfo, recInfoErr := servicectl.Info(recCtx, recorded)
+				recCancel()
+				if recInfoErr == nil && servicectl.SameDirectory(recInfo.DataDir, wantDataDir) {
+					return svcinstall.MSIXProcessStatus{Running: true, PID: recInfo.PID}, nil
+				}
+			}
+		}
+		return svcinstall.MSIXProcessStatus{}, nil
+	}
+	if err != nil {
+		return svcinstall.MSIXProcessStatus{}, err
+	}
+	sameData := wantDataDir == "" || servicectl.SameDirectory(info.DataDir, wantDataDir)
+	record, found, err := servicectl.ReadListenRecord(info.DataDir)
+	if err != nil {
+		return svcinstall.MSIXProcessStatus{Running: true, PID: info.PID}, err
+	}
+	managed := sameData && found && record.Managed && record.PID == info.PID
+	owner := ""
+	if managed {
+		owner = record.MSIXOwner
+	}
 	return svcinstall.MSIXProcessStatus{
-		Running: running,
-		Managed: running && p.managed,
-		PID:     p.pid,
+		Running:   true,
+		Managed:   managed,
+		MSIXOwner: owner,
+		PID:       info.PID,
 	}, nil
 }
 

@@ -38,6 +38,7 @@ type WorkerRecord struct {
 	Handover bool `json:"handover"`
 
 	Managed   bool      `json:"managed"`
+	MSIXOwner string    `json:"msix_owner,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 
 	EnvSource string `json:"env_source,omitempty"`

@@ -290,7 +290,7 @@ func (m *MSIXManager) Inspect(ctx context.Context, kinds []Kind) ([]MSIXRoleStat
 					st.ProcessError = probeErr.Error()
 				} else {
 					st.Running = ps.Running
-					st.Managed = ps.Managed
+					st.Managed = isOwnedByMSIX(pfn, ps)
 					st.PID = ps.PID
 					if ps.Error != "" {
 						st.ProcessError = ps.Error
@@ -444,8 +444,14 @@ func (m *MSIXManager) installRole(ctx context.Context, kind Kind, apply func(*MS
 
 		if rt, ok := m.roleRuntime(kind); ok && rt.Probe != nil {
 			ps, probeErr := rt.Probe(ctx, spec)
-			if probeErr == nil && ps.Running && !ps.Managed {
-				return &MSIXUnmanagedConflictError{Kind: kind, PID: ps.PID}
+			if probeErr == nil && ps.Running {
+				if !isOwnedByMSIX(pfn, ps) {
+					return &MSIXUnmanagedConflictError{Kind: kind, PID: ps.PID}
+				}
+				if res.Changed {
+					needRestart = true
+				}
+				return nil
 			}
 		}
 
@@ -557,7 +563,7 @@ func (m *MSIXManager) RemoveRole(ctx context.Context, kind Kind) (MSIXRemoveResu
 		return res, err
 	}
 
-	stopped, stopErr := m.waitAndStopRunningRole(ctx, dir, kind, stopSpec)
+	stopped, stopErr := m.waitAndStopRunningRole(ctx, dir, pfn, kind, stopSpec)
 	res.Stopped = stopped
 	if stopErr != nil {
 		return res, stopErr
@@ -664,7 +670,7 @@ func (m *MSIXManager) StartRole(ctx context.Context, kind Kind) (bool, error) {
 			if rt, ok := m.roleRuntime(kind); ok && rt.Probe != nil {
 				ps, probeErr := rt.Probe(ctx, spec)
 				if probeErr == nil && ps.Running {
-					if !ps.Managed {
+					if !isOwnedByMSIX(pfn, ps) {
 						return &MSIXUnmanagedConflictError{Kind: kind, PID: ps.PID}
 					}
 					return nil
@@ -681,7 +687,7 @@ func (m *MSIXManager) StartRole(ctx context.Context, kind Kind) (bool, error) {
 		if err != nil || !waitStopping {
 			break
 		}
-		if _, waitErr := m.waitAndStopRunningRole(ctx, dir, kind, nil); waitErr != nil {
+		if _, waitErr := m.waitAndStopRunningRole(ctx, dir, pfn, kind, nil); waitErr != nil {
 			return false, waitErr
 		}
 	}
@@ -732,10 +738,10 @@ func (m *MSIXManager) stopRoleInternal(ctx context.Context, dir, pfn string, kin
 	if err != nil {
 		return false, err
 	}
-	return m.waitAndStopRunningRole(ctx, dir, kind, spec)
+	return m.waitAndStopRunningRole(ctx, dir, pfn, kind, spec)
 }
 
-func (m *MSIXManager) waitAndStopRunningRole(ctx context.Context, dir string, kind Kind, spec *Spec) (bool, error) {
+func (m *MSIXManager) waitAndStopRunningRole(ctx context.Context, dir, pfn string, kind Kind, spec *Spec) (bool, error) {
 	held, err := probeMSIXLockHeld(dir, msixSupervisorLockName(kind))
 	if err != nil {
 		return false, err
@@ -770,7 +776,7 @@ func (m *MSIXManager) waitAndStopRunningRole(ctx context.Context, dir string, ki
 		return false, nil
 	}
 	ps, err := rt.Probe(ctx, *spec)
-	if err != nil || !ps.Running || !ps.Managed {
+	if err != nil || !isOwnedByMSIX(pfn, ps) {
 		return false, err
 	}
 	if err := rt.Stop(ctx, *spec); err != nil {
@@ -864,7 +870,7 @@ func (m *MSIXManager) StartupLogin(ctx context.Context) (MSIXStartupReport, erro
 		}
 		var waitErrs error
 		for _, kind := range waitStopping {
-			if _, waitErr := m.waitAndStopRunningRole(ctx, dir, kind, nil); waitErr != nil {
+			if _, waitErr := m.waitAndStopRunningRole(ctx, dir, pfn, kind, nil); waitErr != nil {
 				waitErrs = errors.Join(waitErrs, waitErr)
 			}
 		}

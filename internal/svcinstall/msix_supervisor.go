@@ -118,7 +118,7 @@ func (c *execMSIXChild) Terminate() error {
 	return err
 }
 
-func msixChildEnvironment(base []string, foldCase bool, clientHome string) []string {
+func msixChildEnvironment(base []string, foldCase bool, clientHome, pfn string) []string {
 	filtered := base
 	if clientHome != "" {
 		filtered = make([]string, 0, len(base))
@@ -135,13 +135,16 @@ func msixChildEnvironment(base []string, foldCase bool, clientHome string) []str
 		}
 	}
 	extra := []string{process.EnvManaged + "=1"}
+	if pfn != "" {
+		extra = append(extra, process.EnvMSIXOwner+"="+pfn)
+	}
 	if clientHome != "" {
 		extra = append(extra, config.EnvClientHome+"="+clientHome)
 	}
 	return process.DaemonEnvironmentOf(filtered, extra...)
 }
 
-func defaultMSIXChildStarter(_ context.Context, spec Spec) (MSIXChildProcess, error) {
+func startMSIXChildProcess(_ context.Context, spec Spec, pfn string) (MSIXChildProcess, error) {
 	if err := os.MkdirAll(filepath.Dir(spec.WorkDir), 0o700); err != nil {
 		return nil, err
 	}
@@ -163,7 +166,7 @@ func defaultMSIXChildStarter(_ context.Context, spec Spec) (MSIXChildProcess, er
 	cmd.Dir = spec.WorkDir
 	cmd.Stdout = logFile.File
 	cmd.Stderr = logFile.File
-	cmd.Env = msixChildEnvironment(os.Environ(), runtime.GOOS == "windows", spec.ClientHome)
+	cmd.Env = msixChildEnvironment(os.Environ(), runtime.GOOS == "windows", spec.ClientHome, pfn)
 	process.Detach(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
@@ -251,7 +254,7 @@ func (m *MSIXManager) SuperviseRole(ctx context.Context, kind Kind, expectedSeq 
 			ps, probeErr := rt.Probe(probeCtx, spec)
 			probeCancel()
 			if probeErr == nil && ps.Running {
-				if !ps.Managed {
+				if !isOwnedByMSIX(pfn, ps) {
 					conflict := &MSIXUnmanagedConflictError{Kind: kind, PID: ps.PID}
 					state.Phase = MSIXSupervisorConflictUnmanaged
 					state.ChildPID = 0
@@ -279,7 +282,9 @@ func (m *MSIXManager) SuperviseRole(ctx context.Context, kind Kind, expectedSeq 
 
 		starter := m.ChildStarter
 		if starter == nil {
-			starter = defaultMSIXChildStarter
+			starter = func(ctx context.Context, s Spec) (MSIXChildProcess, error) {
+				return startMSIXChildProcess(ctx, s, pfn)
+			}
 		}
 		child, startErr := starter(ctx, spec)
 		if startErr != nil {
@@ -366,24 +371,26 @@ func (m *MSIXManager) SuperviseRole(ctx context.Context, kind Kind, expectedSeq 
 		if waitErr == nil && exitCode == 0 {
 			state.Phase = MSIXSupervisorStopped
 			state.StopReason = "normal_exit"
+			conflictPID := 0
 			if rt, ok := m.roleRuntime(kind); ok && rt.Probe != nil {
 				probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
 				ps, probeErr := rt.Probe(probeCtx, spec)
 				probeCancel()
 				if probeErr == nil && ps.Running {
-					if ps.Managed && ps.PID != childPID {
+					if isOwnedByMSIX(pfn, ps) && ps.PID != childPID {
 						state.StopReason = "handover"
-					} else if !ps.Managed {
+					} else if !isOwnedByMSIX(pfn, ps) {
 						state.Phase = MSIXSupervisorConflictUnmanaged
 						state.StopReason = "conflict_unmanaged"
 						state.LastError = (&MSIXUnmanagedConflictError{Kind: kind, PID: ps.PID}).Error()
+						conflictPID = ps.PID
 					}
 				}
 			}
 			saveState()
 			appendMSIXStartupLog(dir, m.now(), "supervisor_child_exited_cleanly", map[string]any{"role": kind, "pid": childPID, "reason": state.StopReason})
 			if state.Phase == MSIXSupervisorConflictUnmanaged {
-				return &MSIXUnmanagedConflictError{Kind: kind}
+				return &MSIXUnmanagedConflictError{Kind: kind, PID: conflictPID}
 			}
 			return nil
 		}
@@ -392,7 +399,7 @@ func (m *MSIXManager) SuperviseRole(ctx context.Context, kind Kind, expectedSeq 
 			probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
 			ps, probeErr := rt.Probe(probeCtx, spec)
 			probeCancel()
-			if probeErr == nil && ps.Running && !ps.Managed {
+			if probeErr == nil && ps.Running && !isOwnedByMSIX(pfn, ps) {
 				conflict := &MSIXUnmanagedConflictError{Kind: kind, PID: ps.PID}
 				state.Phase = MSIXSupervisorConflictUnmanaged
 				state.StopReason = "conflict_unmanaged"
@@ -588,29 +595,40 @@ func (m *MSIXManager) watchRunningChild(
 		stopObserved.Store(true)
 		stopReasonAtomic.Store(reason)
 		if rt, ok := m.roleRuntime(kind); ok && rt.Stop != nil {
-			deadline := time.Now().Add(policy.GracefulStopTimeout)
-			stopCtx, cancel := context.WithDeadline(context.Background(), deadline)
-			stopDone := make(chan struct{})
-			var stopWG sync.WaitGroup
-			stopWG.Go(func() {
-				select {
-				case <-childDone:
-					cancel()
-				case <-stopDone:
+			canProtocolStop := true
+			if rt.Probe != nil {
+				probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				ps, probeErr := rt.Probe(probeCtx, spec)
+				probeCancel()
+				if probeErr == nil && ps.Running && !isOwnedByMSIX(pfn, ps) {
+					canProtocolStop = false
 				}
-			})
-			stopErr := rt.Stop(stopCtx, spec)
-			close(stopDone)
-			stopWG.Wait()
-			cancel()
-			if stopErr == nil {
-				if remaining := time.Until(deadline); remaining > 0 {
-					timer := time.NewTimer(remaining)
-					defer timer.Stop()
+			}
+			if canProtocolStop {
+				deadline := time.Now().Add(policy.GracefulStopTimeout)
+				stopCtx, cancel := context.WithDeadline(context.Background(), deadline)
+				stopDone := make(chan struct{})
+				var stopWG sync.WaitGroup
+				stopWG.Go(func() {
 					select {
 					case <-childDone:
-						return
-					case <-timer.C:
+						cancel()
+					case <-stopDone:
+					}
+				})
+				stopErr := rt.Stop(stopCtx, spec)
+				close(stopDone)
+				stopWG.Wait()
+				cancel()
+				if stopErr == nil {
+					if remaining := time.Until(deadline); remaining > 0 {
+						timer := time.NewTimer(remaining)
+						defer timer.Stop()
+						select {
+						case <-childDone:
+							return
+						case <-timer.C:
+						}
 					}
 				}
 			}

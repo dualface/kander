@@ -776,6 +776,52 @@ func TestSuccessorOfAManagedWorkerStaysManaged(t *testing.T) {
 	}
 }
 
+func TestSuccessorOfAnMSIXWorkerPreservesOwner(t *testing.T) {
+	self, err := os.Executable()
+	testassert.NoErr(t, err)
+	t.Setenv(process.EnvManaged, "1")
+	t.Setenv(process.EnvMSIXOwner, "Leaked.Owner_zzz")
+	cases := []struct {
+		managed bool
+		owner   string
+		want    string
+	}{
+		{true, "Kander.LocalTest_abc", "1|Kander.LocalTest_abc"},
+		{true, "", "1|"},
+		{false, "Kander.LocalTest_abc", "|"},
+	}
+	for _, tc := range cases {
+		home := t.TempDir()
+		out := filepath.Join(t.TempDir(), "env")
+		t.Setenv(probeModeEnv, "env-owner")
+		t.Setenv(probePIDFileEnv, out)
+		p, err := startSuccessorWithOwner(home, self, tc.managed, tc.owner)
+		testassert.NoErr(t, err)
+		waitFor(t, "the successor", func() bool { return p.Exited() })
+		testassert.Eq(t, strings.TrimSpace(testkit.ReadFile(t, out)), tc.want, "managed=%v owner=%q", tc.managed, tc.owner)
+	}
+
+	home := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, Options{
+			Home:      home,
+			Tick:      10 * time.Millisecond,
+			IdleExit:  time.Hour,
+			Managed:   true,
+			MSIXOwner: "Kander.LocalTest_abc",
+			Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+	}()
+	waitFor(t, "msix worker record", func() bool {
+		rec, state, err := remote.ReadWorkerRecord(home)
+		return err == nil && state == remote.WorkerRecordRecorded && rec.Managed && rec.MSIXOwner == "Kander.LocalTest_abc"
+	})
+	cancel()
+	testassert.NoErr(t, <-done)
+}
+
 func serveUntilHeld(t *testing.T, ctx context.Context, home string) <-chan error {
 	t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))

@@ -82,7 +82,10 @@ func (o *Options) defaultHandover() {
 	}
 	if o.Spawn == nil {
 		managed := o.Managed
-		o.Spawn = func(home, executable string) (Successor, error) { return startSuccessor(home, executable, managed) }
+		msixOwner := o.MSIXOwner
+		o.Spawn = func(home, executable string) (Successor, error) {
+			return startSuccessorWithOwner(home, executable, managed, msixOwner)
+		}
 	}
 	if o.Held == nil {
 		o.Held = remote.WorkerHeld
@@ -133,9 +136,16 @@ func probeExecutable(ctx context.Context, executable string, timeout time.Durati
 }
 
 func startSuccessor(home, executable string, managed bool) (Successor, error) {
+	return startSuccessorWithOwner(home, executable, managed, "")
+}
+
+func startSuccessorWithOwner(home, executable string, managed bool, msixOwner string) (Successor, error) {
 	var env []string
 	if managed {
 		env = append(env, process.EnvManaged+"=1")
+		if msixOwner != "" {
+			env = append(env, process.EnvMSIXOwner+"="+msixOwner)
+		}
 	}
 	p, err := remote.StartWorker(home, executable, env...)
 	if err != nil {

@@ -46,6 +46,7 @@ type Options struct {
 	LogLimit           int64
 	LogInterval        time.Duration
 	Managed            bool
+	MSIXOwner          string
 	AcceptOrders       bool
 	ReclaimWorktrees   bool
 	ReclaimInterval    time.Duration
@@ -152,7 +153,11 @@ func runWorker(ctx context.Context, home string, logOut io.Writer) int {
 	logIgnoredConfig(logger)
 	opts := Options{Home: home, Logger: logger, ResolveEnvironment: platformResolver(), WatchEnvironment: platformWatcher()}
 	opts.LogWriter, _ = logOut.(*servicectl.LogWriter)
-	err := Serve(ctx, managedOptions(opts, process.Managed(), runtime.GOOS))
+	opts = managedOptions(opts, process.Managed(), runtime.GOOS)
+	if opts.Managed {
+		opts.MSIXOwner = process.MSIXOwner()
+	}
+	err := Serve(ctx, opts)
 	if errors.Is(err, ErrRunning) {
 		return 0
 	}
@@ -248,7 +253,7 @@ func Serve(ctx context.Context, o Options) error {
 	writeRecord := func() {
 		record := remote.WorkerRecord{
 			Version: o.Version(), PID: o.PID(), Executable: self.path(),
-			Handover: self.enabled(), Managed: o.Managed, StartedAt: recordedStart,
+			Handover: self.enabled(), Managed: o.Managed, MSIXOwner: o.MSIXOwner, StartedAt: recordedStart,
 		}
 		if env != nil {
 			env.describe(&record)
