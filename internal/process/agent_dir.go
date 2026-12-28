@@ -11,6 +11,10 @@ import (
 
 func Packaged() bool { return detectPackaged() }
 
+func PackageFamilyName() (string, bool) { return detectPackageFamilyName() }
+
+func PackageFullName() (string, bool) { return detectPackageFullName() }
+
 func PackagedAgentDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
