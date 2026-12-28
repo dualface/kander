@@ -551,7 +551,6 @@
   "menu.tmux_is_not_installed_using_foreground_the_launcher_menu": "tmux はインストールされていません; foreground を使用します. 起動方式メニューからインストールできます.",
   "menu.tmux_is_ready_which_tmux_mode_should_be_used": "tmux の準備ができました; どの tmux モードを使いますか?",
   "menu.tmux_unavailable_welcome_can_select_foreground_mode": "tmux: 利用不可; オプションパネルで foreground モードを選べます",
-  "menu.version_check_failed": "バージョン確認に失敗しました",
   "menu.version_failed_unavailable_as_a_new_choice": "{{.V0}} --version に失敗しました。この agent を選択して実行ファイルのパスを編集できます: {{.V1}}",
   "menu.welcome_is_complete": "初期化が完了しています: {{.V0}}",
   "menu.which_agent_should_execute_large_tasks_directory_cards_with": "大規模タスク (SIZE: large) を実行する Agent は?",

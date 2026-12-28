@@ -551,7 +551,6 @@
   "menu.tmux_is_not_installed_using_foreground_the_launcher_menu": "未安裝 tmux，目前使用 foreground；可從啟動方式選單選擇安裝。",
   "menu.tmux_is_ready_which_tmux_mode_should_be_used": "tmux 已就緒，要使用哪種 tmux 啟動方式?",
   "menu.tmux_unavailable_welcome_can_select_foreground_mode": "tmux: 不可用；可在選項面板選擇前景啟動模式",
-  "menu.version_check_failed": "版本檢查失敗",
   "menu.version_failed_unavailable_as_a_new_choice": "{{.V0}} 的 --version 失敗；可選取該 agent 修改執行檔路徑：{{.V1}}",
   "menu.welcome_is_complete": "初始化已完成: {{.V0}}",
   "menu.which_agent_should_execute_large_tasks_directory_cards_with": "大任務 (SIZE: large) 使用哪個 Agent 執行?",

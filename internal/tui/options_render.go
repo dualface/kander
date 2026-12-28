@@ -69,6 +69,9 @@ func (p *optionsPanel) view() (popupBox, string) {
 	if p.canCycleTabs() {
 		return p.viewTabFrame(pal, w, h, inner)
 	}
+	if p.session.EditingOverlay() {
+		pal = projectOptionsPalette(pal)
+	}
 	frame := p.frame("title")
 	maxBody := max(3, h-frame.chrome())
 	title, body := p.content(pal, inner, maxBody)
@@ -121,7 +124,7 @@ func (p *optionsPanel) content(pal palette, width, height int) (string, string) 
 	}
 	notice, noticeLines := p.renderScopeChrome(pal, width)
 	p.chromeLines = noticeLines
-	actions, actionHeight := p.renderActions(width), 0
+	actions, actionHeight := p.renderActions(pal, width), 0
 	if actions != "" {
 		actionHeight = 1
 	}
@@ -402,7 +405,7 @@ func (p *optionsPanel) renderRow(row *optionRow, focused, isMenu bool, pal palet
 	return nil
 }
 
-func (p *optionsPanel) renderActions(width int) string {
+func (p *optionsPanel) renderActions(pal palette, width int) string {
 	p.actionHits = nil
 	if !p.confirming {
 		return ""
@@ -410,7 +413,7 @@ func (p *optionsPanel) renderActions(width int) string {
 	label := "[" + t("tui.keep_editing") + "]"
 	if w := displayWidth(label); w <= width {
 		p.actionHits = []optionsActionHit{{x: 0, width: w, key: tea.KeyEsc}}
-		return styleFor("popup-title", themePalette(p.app.themeName())).Render(label)
+		return styleFor("popup-title", pal).Render(label)
 	}
 	return ""
 }

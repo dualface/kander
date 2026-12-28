@@ -166,3 +166,26 @@ func TestOptionsProjectTheme(t *testing.T) {
 		driveKeys(p, "tab")
 	}
 }
+
+func TestOptionsProjectThemeWithoutTabs(t *testing.T) {
+	useTrueColor(t)
+	_, p := openPanel(t)
+	attachProjectTab(t, p.session)
+	p.dispatch(sectionReview)
+	pal := projectOptionsPalette(themePalette(p.app.themeName()))
+	check := func(state string) {
+		t.Helper()
+		_, view := p.view()
+		testassert.Eq(t, len(p.tabHits), 0, state)
+		testassert.Contains(t, view, trueColorSeq(string(pal.Bg), false), state)
+		testassert.Contains(t, view, trueColorSeq(string(pal.PopupEdge), true), state)
+	}
+	p.openRestoreConfirm()
+	check("restore")
+	p.finishOptionsConfirm(false)
+	p.showReport(uiText("tui.save_failed"), nil, "conflict")
+	check("report")
+	p.report = nil
+	p.openCloseConfirm()
+	check("close")
+}

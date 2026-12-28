@@ -551,7 +551,6 @@
   "menu.tmux_is_not_installed_using_foreground_the_launcher_menu": "tmux가 설치되어 있지 않아 foreground를 사용합니다. 런처 메뉴에서 설치할 수 있습니다.",
   "menu.tmux_is_ready_which_tmux_mode_should_be_used": "tmux가 준비되었습니다. 어떤 tmux 모드를 사용할까요?",
   "menu.tmux_unavailable_welcome_can_select_foreground_mode": "tmux: 사용 불가. 옵션 패널에서 foreground 모드를 선택할 수 있습니다",
-  "menu.version_check_failed": "버전 확인 실패",
   "menu.version_failed_unavailable_as_a_new_choice": "{{.V0}} --version 실패. 이 에이전트를 선택해 실행 파일 경로를 수정하세요: {{.V1}}",
   "menu.welcome_is_complete": "초기화가 완료되었습니다: {{.V0}}",
   "menu.which_agent_should_execute_large_tasks_directory_cards_with": "대규모 작업(SIZE: large)을 실행할 에이전트를 선택하세요",
