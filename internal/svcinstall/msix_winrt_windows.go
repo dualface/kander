@@ -20,6 +20,7 @@ const (
 	hrSOk               = 0x00000000
 	hrSFalse            = 0x00000001
 	hrRPCChangedMode    = 0x80010106
+	hrCOEServerStopping = 0x80080008
 	asyncStatusStarted  = 0
 	asyncStatusComplete = 1
 	asyncStatusCanceled = 2
@@ -297,6 +298,28 @@ func awaitAsyncOperation(ctx context.Context, op *iAsyncOperation) (func(), erro
 	}
 }
 
+func getActivationFactory(ctx context.Context, className uintptr, iid *windows.GUID, factory unsafe.Pointer) (uintptr, error) {
+	const maxAttempts = 6
+	var hr uintptr
+	for attempt := range maxAttempts {
+		hr, _, _ = procRoGetActivationFactory.Call(className, uintptr(unsafe.Pointer(iid)), uintptr(factory))
+		if !hrFailed(hr) {
+			return hr, nil
+		}
+		if uint32(hr) != hrCOEServerStopping || attempt+1 == maxAttempts {
+			return hr, nil
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return hr, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return hr, nil
+}
+
 func getStartupTask(ctx context.Context, taskID string) (*iStartupTask, error) {
 	className, err := newHString("Windows.ApplicationModel.StartupTask")
 	if err != nil {
@@ -305,7 +328,10 @@ func getStartupTask(ctx context.Context, taskID string) (*iStartupTask, error) {
 	defer deleteHString(className)
 
 	var statics *iStartupTaskStatics
-	hr, _, _ := procRoGetActivationFactory.Call(className, uintptr(unsafe.Pointer(&iidIStartupTaskStatics)), uintptr(unsafe.Pointer(&statics)))
+	hr, ctxErr := getActivationFactory(ctx, className, &iidIStartupTaskStatics, unsafe.Pointer(&statics))
+	if ctxErr != nil {
+		return nil, ctxErr
+	}
 	if hrFailed(hr) || statics == nil {
 		return nil, hresultError("RoGetActivationFactory(StartupTask)", hr)
 	}
@@ -461,8 +487,8 @@ func MSIXStartupActivationTaskID() (string, bool) {
 		}
 		defer deleteHString(className)
 		var statics *iAppInstanceStatics
-		hr, _, _ := procRoGetActivationFactory.Call(className, uintptr(unsafe.Pointer(&iidIAppInstanceStatics)), uintptr(unsafe.Pointer(&statics)))
-		if hrFailed(hr) || statics == nil {
+		hr, ctxErr := getActivationFactory(ctx, className, &iidIAppInstanceStatics, unsafe.Pointer(&statics))
+		if ctxErr != nil || hrFailed(hr) || statics == nil {
 			return nil
 		}
 		defer releaseCOM(uintptr(unsafe.Pointer(statics)), statics.vtbl.Release)
