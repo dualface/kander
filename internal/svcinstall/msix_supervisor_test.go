@@ -1,0 +1,447 @@
+package svcinstall
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type fakeChild struct {
+	pid      int
+	exitCode int
+	exitErr  error
+	release  chan struct{}
+	once     sync.Once
+	killed   atomic.Bool
+}
+
+func newFakeChild(pid, exitCode int, exitErr error, immediate bool) *fakeChild {
+	c := &fakeChild{
+		pid:      pid,
+		exitCode: exitCode,
+		exitErr:  exitErr,
+		release:  make(chan struct{}),
+	}
+	if immediate {
+		close(c.release)
+	}
+	return c
+}
+
+func (c *fakeChild) PID() int { return c.pid }
+
+func (c *fakeChild) Wait() (int, error) {
+	<-c.release
+	return c.exitCode, c.exitErr
+}
+
+func (c *fakeChild) Finish(code int, err error) {
+	c.once.Do(func() {
+		c.exitCode = code
+		c.exitErr = err
+		close(c.release)
+	})
+}
+
+func (c *fakeChild) Terminate() error {
+	c.killed.Store(true)
+	c.Finish(1, errors.New("terminated"))
+	return nil
+}
+
+func TestMSIXSupervisorBoundedBackoffCrashLimitAndDiagnostics(t *testing.T) {
+	api := &fakeStartupAPI{state: MSIXStartupDisabled}
+	exe := filepath.Join(t.TempDir(), "kander.exe")
+	mgr, root := newTestMSIXManager(t, "Kander.LocalTest_abc123", exe, api)
+	mgr.Backoff = MSIXBackoffPolicy{
+		InitialBackoff:         10 * time.Millisecond,
+		MaxBackoff:             25 * time.Millisecond,
+		MaxConsecutiveFailures: 4,
+		StableUptime:           time.Minute,
+		ControlPollInterval:    5 * time.Millisecond,
+		GracefulStopTimeout:    50 * time.Millisecond,
+	}
+	_, wrkCfg := sampleMSIXConfigs(t)
+	if _, err := mgr.InstallWorker(t.Context(), wrkCfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		starts  int
+		sleeps  []time.Duration
+		nowTime = time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	)
+	mgr.Now = func() time.Time { return nowTime }
+	mgr.Sleep = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		nowTime = nowTime.Add(d)
+		return nil
+	}
+	mgr.ChildStarter = func(_ context.Context, spec Spec) (MSIXChildProcess, error) {
+		starts++
+		nowTime = nowTime.Add(time.Second)
+		return newFakeChild(1000+starts, 2, errors.New("exit status 2"), true), nil
+	}
+
+	err := mgr.SuperviseRole(t.Context(), KindWorker, 0)
+	var limitErr *MSIXCrashLimitError
+	if !errors.As(err, &limitErr) || limitErr.ConsecutiveFailures != 4 || limitErr.LastExitCode != 2 {
+		t.Fatalf("expected MSIXCrashLimitError(4, exit 2), got %v", err)
+	}
+	if starts != 4 {
+		t.Fatalf("starts=%d want 4", starts)
+	}
+	wantSleeps := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 25 * time.Millisecond}
+	if !slices.Equal(sleeps, wantSleeps) {
+		t.Fatalf("backoff sleeps=%v want %v", sleeps, wantSleeps)
+	}
+
+	st, err := mgr.InspectRole(t.Context(), KindWorker)
+	if err != nil || st.Supervisor == nil {
+		t.Fatalf("inspect after crash limit: %+v %v", st, err)
+	}
+	if st.SupervisorRunning || st.Supervisor.Phase != MSIXSupervisorCrashLimitReached || st.Supervisor.ConsecutiveFailures != 4 || st.Supervisor.TotalRestarts != 3 {
+		t.Fatalf("unexpected supervisor diagnostics: running=%v state=%+v", st.SupervisorRunning, st.Supervisor)
+	}
+	logRaw, err := os.ReadFile(filepath.Join(root, "Kander.LocalTest_abc123", msixStartupLogName))
+	if err != nil || !strings.Contains(string(logRaw), "supervisor_crash_limit_reached") {
+		t.Fatalf("startup.log missing crash limit record: %v\n%s", err, string(logRaw))
+	}
+}
+
+func TestMSIXSupervisorResetsFailuresAfterStableUptime(t *testing.T) {
+	api := &fakeStartupAPI{state: MSIXStartupDisabled}
+	exe := filepath.Join(t.TempDir(), "kander.exe")
+	mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_abc123", exe, api)
+	mgr.Backoff = MSIXBackoffPolicy{
+		InitialBackoff:         10 * time.Millisecond,
+		MaxBackoff:             40 * time.Millisecond,
+		MaxConsecutiveFailures: 2,
+		StableUptime:           30 * time.Second,
+		ControlPollInterval:    5 * time.Millisecond,
+	}
+	_, wrkCfg := sampleMSIXConfigs(t)
+	if _, err := mgr.InstallWorker(t.Context(), wrkCfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	nowTime := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	var starts int
+	mgr.Now = func() time.Time { return nowTime }
+	mgr.Sleep = func(_ context.Context, d time.Duration) error {
+		nowTime = nowTime.Add(d)
+		return nil
+	}
+	mgr.ChildStarter = func(_ context.Context, _ Spec) (MSIXChildProcess, error) {
+		starts++
+		switch starts {
+		case 1:
+			nowTime = nowTime.Add(5 * time.Second)
+			return newFakeChild(101, 1, errors.New("crash 1"), true), nil
+		case 2:
+			nowTime = nowTime.Add(45 * time.Second)
+			return newFakeChild(102, 1, errors.New("crash after stable"), true), nil
+		default:
+			return newFakeChild(103, 0, nil, true), nil
+		}
+	}
+
+	if err := mgr.SuperviseRole(t.Context(), KindWorker, 0); err != nil {
+		t.Fatalf("expected recovery after stable uptime reset, got %v", err)
+	}
+	if starts != 3 {
+		t.Fatalf("starts=%d want 3", starts)
+	}
+	st, err := mgr.InspectRole(t.Context(), KindWorker)
+	if err != nil || st.Supervisor == nil || st.Supervisor.StopReason != "normal_exit" {
+		t.Fatalf("unexpected state: %+v %v", st, err)
+	}
+}
+
+func TestMSIXSupervisorNormalExitAndHandoverDoNotRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		probe      MSIXProcessStatus
+		wantReason string
+	}{
+		{"normal exit", MSIXProcessStatus{}, "normal_exit"},
+		{"managed handover", MSIXProcessStatus{Running: true, Managed: true, PID: 9999}, "handover"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &fakeStartupAPI{state: MSIXStartupDisabled}
+			exe := filepath.Join(t.TempDir(), "kander.exe")
+			mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_abc123", exe, api)
+			_, wrkCfg := sampleMSIXConfigs(t)
+			if _, err := mgr.InstallWorker(t.Context(), wrkCfg, false); err != nil {
+				t.Fatal(err)
+			}
+			var starts, probeCalls int
+			mgr.Runtime = map[Kind]MSIXRoleRuntime{
+				KindWorker: {
+					Probe: func(context.Context, Spec) (MSIXProcessStatus, error) {
+						probeCalls++
+						if probeCalls == 1 {
+							return MSIXProcessStatus{}, nil
+						}
+						return tc.probe, nil
+					},
+				},
+			}
+			mgr.ChildStarter = func(context.Context, Spec) (MSIXChildProcess, error) {
+				starts++
+				return newFakeChild(2000, 0, nil, true), nil
+			}
+			if err := mgr.SuperviseRole(t.Context(), KindWorker, 0); err != nil {
+				t.Fatal(err)
+			}
+			if starts != 1 {
+				t.Fatalf("starts=%d want 1", starts)
+			}
+			st, err := mgr.InspectRole(t.Context(), KindWorker)
+			if err != nil || st.Supervisor == nil || st.Supervisor.Phase != MSIXSupervisorStopped || st.Supervisor.StopReason != tc.wantReason {
+				t.Fatalf("state=%+v err=%v", st.Supervisor, err)
+			}
+		})
+	}
+}
+
+func TestMSIXSupervisorStopAndRemoveDuringBackoffPreventLateRetry(t *testing.T) {
+	for _, action := range []string{"stop", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			api := &fakeStartupAPI{state: MSIXStartupDisabled}
+			exe := filepath.Join(t.TempDir(), "kander.exe")
+			mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_abc123", exe, api)
+			mgr.Backoff = MSIXBackoffPolicy{
+				InitialBackoff:         5 * time.Second,
+				MaxBackoff:             10 * time.Second,
+				MaxConsecutiveFailures: 5,
+				StableUptime:           time.Minute,
+				ControlPollInterval:    10 * time.Millisecond,
+				GracefulStopTimeout:    50 * time.Millisecond,
+			}
+			_, wrkCfg := sampleMSIXConfigs(t)
+			if _, err := mgr.InstallWorker(t.Context(), wrkCfg, false); err != nil {
+				t.Fatal(err)
+			}
+
+			var starts atomic.Int32
+			firstCrashed := make(chan struct{})
+			mgr.ChildStarter = func(context.Context, Spec) (MSIXChildProcess, error) {
+				n := starts.Add(1)
+				if n == 1 {
+					defer close(firstCrashed)
+				}
+				return newFakeChild(3000+int(n), 1, errors.New("boom"), true), nil
+			}
+
+			supDone := make(chan error, 1)
+			go func() {
+				supDone <- mgr.SuperviseRole(t.Context(), KindWorker, 0)
+			}()
+
+			<-firstCrashed
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				st, err := mgr.InspectRole(t.Context(), KindWorker)
+				if err == nil && st.SupervisorRunning && st.Supervisor != nil && st.Supervisor.Phase == MSIXSupervisorBackoff {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("supervisor did not enter backoff phase")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			if action == "stop" {
+				stopped, err := mgr.StopRole(t.Context(), KindWorker)
+				if err != nil || !stopped {
+					t.Fatalf("StopRole: stopped=%v err=%v", stopped, err)
+				}
+			} else {
+				rm, err := mgr.RemoveRole(t.Context(), KindWorker)
+				if err != nil || !rm.Removed || !rm.Stopped {
+					t.Fatalf("RemoveRole: %+v %v", rm, err)
+				}
+			}
+
+			if err := <-supDone; err != nil {
+				t.Fatalf("supervisor returned error on %s during backoff: %v", action, err)
+			}
+			if got := starts.Load(); got != 1 {
+				t.Fatalf("late retry launched after %s during backoff: starts=%d want 1", action, got)
+			}
+		})
+	}
+}
+
+func TestMSIXSupervisorActiveStopUsesProtocolAndDoesNotRestart(t *testing.T) {
+	api := &fakeStartupAPI{state: MSIXStartupDisabled}
+	exe := filepath.Join(t.TempDir(), "kander.exe")
+	mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_abc123", exe, api)
+	srvCfg, _ := sampleMSIXConfigs(t)
+	if _, err := mgr.InstallServer(t.Context(), srvCfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	child := newFakeChild(4001, 0, nil, false)
+	startedCh := make(chan struct{})
+	var starts, protocolStops atomic.Int32
+
+	mgr.Runtime = map[Kind]MSIXRoleRuntime{
+		KindServer: {
+			Probe: func(context.Context, Spec) (MSIXProcessStatus, error) {
+				return MSIXProcessStatus{}, nil
+			},
+			Stop: func(context.Context, Spec) error {
+				protocolStops.Add(1)
+				child.Finish(0, nil)
+				return nil
+			},
+		},
+	}
+	mgr.ChildStarter = func(context.Context, Spec) (MSIXChildProcess, error) {
+		starts.Add(1)
+		close(startedCh)
+		return child, nil
+	}
+
+	supDone := make(chan error, 1)
+	go func() {
+		supDone <- mgr.SuperviseRole(t.Context(), KindServer, 0)
+	}()
+	<-startedCh
+
+	stopped, err := mgr.StopRole(t.Context(), KindServer)
+	if err != nil || !stopped {
+		t.Fatalf("StopRole: stopped=%v err=%v", stopped, err)
+	}
+	if err := <-supDone; err != nil {
+		t.Fatalf("supervisor error: %v", err)
+	}
+	if starts.Load() != 1 || protocolStops.Load() != 1 || child.killed.Load() {
+		t.Fatalf("starts=%d protocolStops=%d killed=%v", starts.Load(), protocolStops.Load(), child.killed.Load())
+	}
+}
+
+func TestMSIXSupervisorSingleInstanceAndUnmanagedConflict(t *testing.T) {
+	t.Run("concurrent login and immediate start run only one supervisor", func(t *testing.T) {
+		api := &fakeStartupAPI{state: MSIXStartupDisabled}
+		exe := filepath.Join(t.TempDir(), "kander.exe")
+		mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_abc123", exe, api)
+		_, wrkCfg := sampleMSIXConfigs(t)
+		if _, err := mgr.InstallWorker(t.Context(), wrkCfg, false); err != nil {
+			t.Fatal(err)
+		}
+
+		child := newFakeChild(5001, 0, nil, false)
+		startedCh := make(chan struct{})
+		var childStarts atomic.Int32
+		mgr.ChildStarter = func(context.Context, Spec) (MSIXChildProcess, error) {
+			if childStarts.Add(1) == 1 {
+				close(startedCh)
+			}
+			return child, nil
+		}
+
+		var supWG sync.WaitGroup
+		var seqsMu sync.Mutex
+		var spawnedSeqs []uint64
+		gate := make(chan struct{})
+		mgr.SupervisorSpawner = func(ctx context.Context, _ string, kind Kind, seq uint64) error {
+			seqsMu.Lock()
+			spawnedSeqs = append(spawnedSeqs, seq)
+			seqsMu.Unlock()
+			supWG.Go(func() {
+				<-gate
+				_ = mgr.SuperviseRole(ctx, kind, seq)
+			})
+			return nil
+		}
+
+		var triggerWG sync.WaitGroup
+		triggerWG.Go(func() { _, _ = mgr.StartupLogin(t.Context()) })
+		triggerWG.Go(func() { _, _ = mgr.StartRole(t.Context(), KindWorker) })
+		triggerWG.Wait()
+		supWG.Go(func() {
+			<-gate
+			_ = mgr.SuperviseRole(t.Context(), KindWorker, 0)
+		})
+		close(gate)
+
+		<-startedCh
+		time.Sleep(40 * time.Millisecond)
+		if got := childStarts.Load(); got != 1 {
+			t.Fatalf("concurrent triggers started %d children, want 1", got)
+		}
+		seqsMu.Lock()
+		for i := 1; i < len(spawnedSeqs); i++ {
+			if spawnedSeqs[i] != spawnedSeqs[0] {
+				t.Fatalf("concurrent run triggers produced diverging seqs %v", spawnedSeqs)
+			}
+		}
+		seqsMu.Unlock()
+
+		if _, err := mgr.StopRole(t.Context(), KindWorker); err != nil {
+			t.Fatal(err)
+		}
+		supWG.Wait()
+	})
+
+	t.Run("existing unmanaged instance is not misclassified or stopped", func(t *testing.T) {
+		api := &fakeStartupAPI{state: MSIXStartupDisabled}
+		exe := filepath.Join(t.TempDir(), "kander.exe")
+		mgr, _ := newTestMSIXManager(t, "Kander.LocalTest_abc123", exe, api)
+		srvCfg, _ := sampleMSIXConfigs(t)
+		if _, err := mgr.InstallServer(t.Context(), srvCfg, false); err != nil {
+			t.Fatal(err)
+		}
+
+		var stopCalls, childStarts int
+		mgr.Runtime = map[Kind]MSIXRoleRuntime{
+			KindServer: {
+				Probe: func(context.Context, Spec) (MSIXProcessStatus, error) {
+					return MSIXProcessStatus{Running: true, Managed: false, PID: 7777}, nil
+				},
+				Stop: func(context.Context, Spec) error {
+					stopCalls++
+					return nil
+				},
+			},
+		}
+		mgr.ChildStarter = func(context.Context, Spec) (MSIXChildProcess, error) {
+			childStarts++
+			return newFakeChild(8888, 0, nil, true), nil
+		}
+
+		st, err := mgr.InspectRole(t.Context(), KindServer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Running || st.Managed || st.PID != 7777 || st.SupervisorRunning {
+			t.Fatalf("unmanaged process misclassified: %+v", st)
+		}
+
+		_, startErr := mgr.StartRole(t.Context(), KindServer)
+		var conflict *MSIXUnmanagedConflictError
+		if !errors.As(startErr, &conflict) || conflict.PID != 7777 {
+			t.Fatalf("StartRole expected MSIXUnmanagedConflictError, got %v", startErr)
+		}
+
+		supErr := mgr.SuperviseRole(t.Context(), KindServer, 0)
+		if !errors.As(supErr, &conflict) || childStarts != 0 {
+			t.Fatalf("SuperviseRole expected conflict without spawning child: err=%v starts=%d", supErr, childStarts)
+		}
+
+		stopped, stopErr := mgr.StopRole(t.Context(), KindServer)
+		if stopErr != nil || stopped || stopCalls != 0 {
+			t.Fatalf("StopRole must not stop unmanaged instance: stopped=%v calls=%d err=%v", stopped, stopCalls, stopErr)
+		}
+	})
+}
