@@ -40,6 +40,9 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `server_not_running` | 1 | `server status` found no server |
 | `server_in_use` | 1 | Offline `hook replay --scope server` or `server` maintenance while `kander server` holds `server.lock` |
 | `service_foreign_definition` | 1 | `service install` or `service uninstall`: an existing service unit is managed outside Kander |
+| `service_startup_disabled_by_user` | 1 | MSIX `service install`: Windows `StartupTask` is disabled by the user in Windows Settings or Task Manager |
+| `service_startup_disabled_by_policy` | 1 | MSIX `service install`: Windows `StartupTask` is disabled by group policy |
+| `service_startup_enforced_by_policy` | 1 | MSIX `service uninstall`: role removed from config, but Windows `StartupTask` is enforced by group policy and cannot be disabled |
 | `cancelled` | 130, 128 + signal, 1 | `server import` was interrupted (130); `start` or a `resume` that starts a new execution was cancelled by a signal before the delivery point (128 plus the signal number: 130 SIGINT, 143 SIGTERM, 129 SIGHUP); `host forget` or `server gc` was cancelled (1), nothing is removed |
 | `gc_timeout` | 1 | The `server gc` call timed out; the server may still run the gc |
 | the service code | 2 | `server gc` refused by the service: `invalid_request`, `not_found`, `gc_running`, or the refused administration check (HTTP 403, code `invalid_request`) |
@@ -60,7 +63,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_local_sync_failed`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `service_startup_disabled_by_user`, `service_startup_disabled_by_policy`, `service_startup_enforced_by_policy`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_local_sync_failed`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.

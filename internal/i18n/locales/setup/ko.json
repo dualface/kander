@@ -51,7 +51,7 @@
   "setup.server_unreachable": "{{.V0}}에 연결할 수 없음",
   "setup.service_failed": "실패",
   "setup.service_install_failed": "{{.V0}} 서비스 설치 실패: {{.V1}}",
-  "setup.msix_services": "Microsoft Store 버전은 시작 서비스를 건너뜁니다.",
+  "setup.msix_services": "Microsoft Store 버전은 로그인 시작 서비스를 자동으로 활성화하지 않습니다. 필요할 때 kander service install server 또는 kander service install worker를 실행하세요.",
   "setup.service_manager_unavailable": "서비스 관리자 없음: {{.V0}}",
   "setup.service_newer": "{{.V0}} 실행 중이며 현재 kander({{.V1}})보다 최신 버전입니다. 다운그레이드하지 않았습니다",
   "setup.service_restarted": "업그레이드 및 재시작됨",

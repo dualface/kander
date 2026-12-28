@@ -51,7 +51,7 @@
   "setup.server_unreachable": "無法連線 {{.V0}}",
   "setup.service_failed": "失敗",
   "setup.service_install_failed": "安裝 {{.V0}} 服務失敗：{{.V1}}",
-  "setup.msix_services": "Microsoft Store 版不註冊自動啟動服務。",
+  "setup.msix_services": "Microsoft Store 版預設不會自動啟用登入自啟動服務；需要時請執行 kander service install server 或 kander service install worker。",
   "setup.service_manager_unavailable": "服務管理員不可用：{{.V0}}",
   "setup.service_newer": "執行 {{.V0}}，比目前 kander（{{.V1}}）新，未降級",
   "setup.service_restarted": "已升級並重新啟動",
