@@ -169,8 +169,11 @@ describe("options and workflow flow view", () => {
     });
     expect(server.callsTo("GET", "/api/workflow/flow").length).toBeGreaterThanOrEqual(2);
     expect(server.callsTo("GET", "/api/workflow/flow").at(-1)?.search.get("scope")).toBe("project");
+    await user.click(screen.getByRole("tab", { name: "Small" }));
+    await screen.findByRole("figure", { name: "Workflow diagram for Small scale" });
     await user.click(screen.getByRole("tab", { name: "Global default" }));
     await waitFor(() => expect(server.callsTo("GET", "/api/workflow/flow").at(-1)?.search.get("scope")).toBe("global"));
+    expect(server.callsTo("GET", "/api/workflow/flow").at(-1)?.search.get("scale")).toBe("small");
     await screen.findByRole("combobox", { name: "PMQA stage policy (Large tasks (large))" });
     expect(screen.queryByText("Project policy (rev 3)")).not.toBeInTheDocument();
   });

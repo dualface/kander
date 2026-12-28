@@ -388,7 +388,7 @@ export function OptionsView({
         ))
       )}
 
-      {showFlowPanel && <WorkflowFlowPanel key={scope} scope={scope} api={api} refreshKey={flowTick} />}
+      {showFlowPanel && <WorkflowFlowPanel scope={scope} api={api} refreshKey={flowTick} />}
 
       {catalog && catalog.ignored.length > 0 && (
         <div className="settings-ignored-box">

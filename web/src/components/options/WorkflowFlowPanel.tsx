@@ -135,7 +135,8 @@ function FlowDiagram({ chart, scaleLabel }: { chart: FlowChart; scaleLabel: stri
 export function WorkflowFlowPanel({ api, refreshKey, scope }: WorkflowFlowPanelProps) {
   const { t } = useI18n();
   const [scale, setScale] = useState<FlowScale>("large");
-  const [chart, setChart] = useState<FlowChart | null>(null);
+  const [loaded, setLoaded] = useState<{ scope: OptionScope; chart: FlowChart } | null>(null);
+  const chart = loaded?.scope === scope && loaded.chart.scale === scale ? loaded.chart : null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -146,7 +147,8 @@ export function WorkflowFlowPanel({ api, refreshKey, scope }: WorkflowFlowPanelP
     api
       .workflowFlow(scope, scale, controller.signal)
       .then((response) => {
-        setChart(response.charts[0] ?? null);
+        const next = response.charts[0];
+        setLoaded(next ? { scope, chart: next } : null);
         setLoading(false);
       })
       .catch((failure) => {

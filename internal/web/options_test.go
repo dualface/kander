@@ -340,12 +340,26 @@ func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 		t.Fatalf("forward-compat key lost in global config: %v", diskGlobal["future_feature"])
 	}
 
+	var inherited optionsCatalog
+	if got := getJSON(t, env.harness, "/api/options?scope=project&project=demo", &inherited); got.StatusCode != http.StatusOK {
+		t.Fatalf("GET project status = %d", got.StatusCode)
+	}
+	changes := map[string]string{"review_stages.small.PMQA": "self", "git.branch_mode": "main-only", "agent_language": "ja", "issue.result_on_done": "off"}
+	for id := range changes {
+		if field, ok := findField(t, inherited, id); !ok || field.Source != "inherited" || field.PolicyBacked || field.Overridden {
+			t.Fatalf("inherited %s = %+v", id, field)
+		}
+	}
 	resp2 := env.put(`{
 		"scope": "project",
 		"project": "demo",
 		"changes": [
 			{"id": "launcher", "value": "foreground"},
-			{"id": "extended_launch_timeouts", "value": false}
+			{"id": "extended_launch_timeouts", "value": false},
+            {"id": "review_stages.small.PMQA", "value": "self"},
+            {"id": "git.branch_mode", "value": "main-only"},
+            {"id": "agent_language", "value": "ja"},
+            {"id": "issue.result_on_done", "value": "off"}
 		]
 	}`)
 	defer resp2.Body.Close()
@@ -366,6 +380,16 @@ func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 	var diskOverlay map[string]any
 	if err := json.Unmarshal(rawOverlay, &diskOverlay); err != nil {
 		t.Fatal(err)
+	}
+	for id, want := range changes {
+		field, ok := findField(t, projResp.optionsCatalog, id)
+		value, exists := config.OverlayGet(diskOverlay, strings.Split(id, ".")...)
+		if !ok || field.Source != "project" || !field.Overridden || field.PolicyBacked || field.Value != want || !exists || value != want {
+			t.Fatalf("project %s = %+v, saved %v, want %s", id, field, value, want)
+		}
+	}
+	if after, err := os.ReadFile(env.configPath); err != nil || !bytes.Equal(after, rawGlobal) {
+		t.Fatalf("project write changed global settings or read failed: %v", err)
 	}
 	if diskOverlay["launcher"] != "foreground" || diskOverlay["future_overlay_key"] != "preserve-overlay" {
 		t.Fatalf("disk overlay = %v", diskOverlay)
