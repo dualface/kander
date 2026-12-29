@@ -205,7 +205,7 @@ func (s *SharedHost) verifySharedCheckout(ctx context.Context, run sharedRun, fr
 		return errors.Join(err, sharedConflict())
 	}
 	branchLock, err := GitAdminPath(ctx, gitCommand, run.Path, "refs/heads/"+run.Branch+".lock")
-	if err != nil || !filepath.IsAbs(branchLock) {
+	if err != nil {
 		return errors.Join(err, sharedConflict())
 	}
 	if _, err := os.Lstat(branchLock); !errors.Is(err, os.ErrNotExist) {

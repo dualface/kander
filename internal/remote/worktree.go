@@ -319,11 +319,11 @@ func prepareProjectWorktreeDir(ctx context.Context, main, path string) error {
 	}
 	if !ignored {
 		exclude, err := GitAdminPath(ctx, gitCommand, main, "info/exclude")
+		if errors.Is(err, os.ErrInvalid) {
+			return errors.New(config.Text("remote.worktrees_exclude_unknown", main))
+		}
 		if err != nil {
 			return err
-		}
-		if !filepath.IsAbs(exclude) {
-			return errors.New(config.Text("remote.worktrees_exclude_unknown", main))
 		}
 		if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(exclude)); err != nil {
 			return err

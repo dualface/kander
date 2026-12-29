@@ -14,6 +14,7 @@ import (
 func TestRepositoryBindingWithoutPathFormat(t *testing.T) {
 	repo := initRulesRepository(t)
 	wrapGit(t, `case " $* " in
+  *" --no-flags --path-format=absolute --git-common-dir "*) printf '%s\n' .git; exit 0 ;;
   *" --path-format=absolute "*) printf '%s\n' --path-format=absolute .git; exit 0 ;;
 esac
 exec "$real" "$@"`)
@@ -34,8 +35,8 @@ func TestGitPathsAcrossCheckouts(t *testing.T) {
 	testassert.NoErr(t, os.Mkdir(nested, 0o755))
 	t.Chdir(filepath.Dir(repo))
 	run := func(ctx context.Context, dir string, args ...string) (string, error) {
-		testassert.False(t, slices.Contains(args, "--path-format=absolute"), "unsupported Git option: %v", args)
-		return gitCommand(ctx, dir, args...)
+		testassert.True(t, len(args) >= 4 && slices.Equal(args[:3], []string{"rev-parse", "--no-flags", "--path-format=absolute"}), "Git path query: %v", args)
+		return gitCommand(ctx, dir, append([]string{"rev-parse"}, args[3:]...)...)
 	}
 	common, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
 	testassert.NoErr(t, err)

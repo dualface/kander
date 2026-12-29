@@ -488,7 +488,8 @@ func ResolveRepositoryBinding(ctx context.Context, home, dir string, readOnly bo
 	if strings.TrimSpace(string(out)) != "false" {
 		return done(nil)
 	}
-	out, err = gitProcess(ctx, "-C", dir, "rev-parse", "--git-common-dir").Output()
+	args := append([]string{"-C", dir}, gitPathArgs("--git-common-dir")...)
+	out, err = gitProcess(ctx, args...).Output()
 	if err != nil {
 		return done(err)
 	}

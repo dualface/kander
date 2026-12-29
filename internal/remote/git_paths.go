@@ -8,8 +8,12 @@ import (
 	"strings"
 )
 
+func gitPathArgs(query ...string) []string {
+	return append([]string{"rev-parse", "--no-flags", "--path-format=absolute"}, query...)
+}
+
 func gitCommonDir(ctx context.Context, run gitRunner, dir string) (string, error) {
-	path, err := run(ctx, dir, "rev-parse", "--git-common-dir")
+	path, err := run(ctx, dir, gitPathArgs("--git-common-dir")...)
 	if err != nil {
 		return "", err
 	}
@@ -25,7 +29,7 @@ func canonicalGitCommonDir(dir, path string) (string, error) {
 }
 
 func GitAdminPath(ctx context.Context, run gitRunner, dir, name string) (string, error) {
-	path, err := run(ctx, dir, "rev-parse", "--git-path", name)
+	path, err := run(ctx, dir, gitPathArgs("--git-path", name)...)
 	if err != nil {
 		return "", err
 	}
