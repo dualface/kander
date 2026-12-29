@@ -179,3 +179,43 @@ func TestLoginTaskOrphanUninstall(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginTaskRestartRequiresSuccessfulPreflight(t *testing.T) {
+	s := isolatedLoginTasks(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := KindServer
+	dir := t.TempDir()
+	spec := Spec{Kind: k, Executable: filepath.Join(dir, "registered.exe"), Args: []string{"server", "start", "--foreground"}, WorkDir: dir, LogPath: filepath.Join(dir, "server.log")}
+	text, err := encodeMarkerWithSchema(schtasksMarkerSchema, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := loginCommand(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveLoginValue(s.definitions, s.task(k), text); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveLoginValue(s.runKey, s.task(k), command); err != nil {
+		t.Fatal(err)
+	}
+	mismatch := errors.New("unregistered executable")
+	for _, failure := range []error{mismatch, nil} {
+		checks := 0
+		s.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+			checks++
+			if name != exe || strings.Join(args, " ") != "service run --login server --check" {
+				t.Fatalf("unexpected invocation %s %q", name, args)
+			}
+			return nil, failure
+		}
+		err := s.restart(t.Context(), k)
+		if checks != 1 || errors.Is(err, ErrProtocolStop) != (failure == nil) || errors.Is(err, mismatch) != (failure != nil) {
+			t.Fatalf("preflight %v, checks %d, restart %v", failure, checks, err)
+		}
+	}
+}

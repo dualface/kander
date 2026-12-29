@@ -211,7 +211,7 @@ func (s loginTasks) start(ctx context.Context, k Kind) error {
 	if !found {
 		return s.schtasks.start(ctx, k)
 	}
-	return runLoginShim(ctx, k, false)
+	return s.runLoginShim(ctx, k, false)
 }
 
 func (s loginTasks) restart(ctx context.Context, k Kind) error {
@@ -220,25 +220,25 @@ func (s loginTasks) restart(ctx context.Context, k Kind) error {
 		return err
 	}
 	if found {
-		if err := runLoginShim(ctx, k, true); err != nil {
+		if err := s.runLoginShim(ctx, k, true); err != nil {
 			return err
 		}
 	}
 	return ErrProtocolStop
 }
 
-func runLoginShim(ctx context.Context, k Kind, check bool) error {
+func (s loginTasks) runLoginShim(ctx context.Context, k Kind, check bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, exe, "service", "run", "--login", string(k))
+	args := []string{"service", "run", "--login", string(k)}
 	if check {
-		cmd.Args = append(cmd.Args, "--check")
+		args = append(args, "--check")
 	}
-	out, err := cmd.CombinedOutput()
+	out, err := s.run(ctx, exe, args...)
 	if err != nil {
-		return commandError(exe, cmd.Args[1:], out, err)
+		return commandError(exe, args, out, err)
 	}
 	return nil
 }
