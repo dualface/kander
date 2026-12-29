@@ -185,6 +185,11 @@ func localControlURL(choice ServerChoice) string {
 	return choice.URL
 }
 
+func (r *SetupResult) serviceFailure(err error) {
+	r.reportedFailures = append(r.reportedFailures, len(r.Failures))
+	r.fail(err)
+}
+
 func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.ServerOptions, url string, r *SetupResult) ServiceOutcome {
 	outcome := ServiceOutcome{Kind: kind, URL: url}
 	read := func() processVersion {
@@ -205,8 +210,8 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 			}
 		}
 		if err != nil {
-			outcome.Err = err
-			r.fail(errors.New(config.Text("setup.service_stop_failed", kind, err.Error())))
+			outcome.Err = errors.New(config.Text("setup.service_stop_failed", kind, err.Error()))
+			r.serviceFailure(outcome.Err)
 			return outcome
 		}
 		outcome.Restarted = true
@@ -219,7 +224,7 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 	_, existed, _ := lookupService(ctx, kind)
 	result, err := installService(ctx, kind, opts)
 	outcome.Result = result
-	if result.Location != "" {
+	if result.Location != "" && (err == nil || result.Changed || existed) {
 		op := FileKeep
 		switch {
 		case result.Changed && existed:
@@ -231,14 +236,14 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 	}
 	if err != nil {
 		outcome.Err = err
-		r.fail(errors.New(config.Text("setup.service_install_failed", kind, err.Error())))
+		r.serviceFailure(errors.New(config.Text("setup.service_install_failed", kind, err.Error())))
 		return outcome
 	}
 	outcome.Installed = true
 	outcome.After = read()
 	if outcome.Restarted && outcome.After.Running && version.NeedsUpgrade(outcome.After.Version, running) {
 		outcome.Err = errors.New(config.Text("setup.service_still_old", kind, outcome.After.Version))
-		r.fail(outcome.Err)
+		r.serviceFailure(outcome.Err)
 	}
 	return outcome
 }
