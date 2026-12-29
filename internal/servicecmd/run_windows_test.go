@@ -200,3 +200,48 @@ func TestConhostHeadlessServiceRunPreservesManagedEnvAndSharesLog(t *testing.T) 
 		t.Fatalf("server args=%v want %v", rep.Args, serverTarget)
 	}
 }
+
+func TestLoginTaskLaunchesManagedChild(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envTestServiceRunHelper, "1")
+	for _, k := range svcinstall.Kinds {
+		t.Run(string(k), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "A & B")
+			ready, result := filepath.Join(dir, "ready"), filepath.Join(dir, "result")
+			t.Setenv(envTestServiceRunReady, ready)
+			t.Setenv(envTestServiceRunResult, result)
+			args := []string{string(k)}
+			if k == svcinstall.KindServer {
+				args = append(args, "start", "--foreground", "--listen", "127.0.0.1:9876", "--data", dir)
+			}
+			inst := svcinstall.Installed{Managed: true, Manager: svcinstall.LoginManager, Spec: svcinstall.Spec{Executable: exe, Kind: k, Args: args, ClientHome: dir, LogPath: filepath.Join(dir, string(k)+".log")}}
+			if code := runLogin(k, inst); code != 0 {
+				t.Fatalf("login exit %d", code)
+			}
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(ready); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("child did not signal readiness")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			data, err := os.ReadFile(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r testServiceRunReport
+			if err := json.Unmarshal(data, &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.Managed != "1" || r.ClientHome != dir || !slices.Equal(r.Args, args) || !strings.EqualFold(r.WorkDir, dir) {
+				t.Fatalf("child %+v", r)
+			}
+		})
+	}
+}

@@ -21,6 +21,15 @@ type Installed struct {
 
 func Manager() string { return current().name() }
 
+const LoginManager = "windows-run"
+
+func ManagerAt(location string) string {
+	if strings.HasPrefix(location, `HKCU\`) {
+		return LoginManager
+	}
+	return Manager()
+}
+
 func Location(k Kind) string { return current().location(k) }
 
 func Available(ctx context.Context) error { return current().available(ctx) }
@@ -35,6 +44,7 @@ func Lookup(ctx context.Context, k Kind) (Installed, bool, error) {
 		return Installed{}, false, err
 	}
 	inst := Installed{Kind: k, Manager: p.name(), Location: p.location(k)}
+	inst.Manager = ManagerAt(inst.Location)
 	if m, ok := decodeMarker(data); ok && m.Kind == k {
 		inst.Managed, inst.Spec = true, m.Spec
 	}
@@ -80,8 +90,7 @@ func ServesHome(s Spec, home string) bool {
 }
 
 func ManagerStops() bool {
-	_, protocol := current().(schtasks)
-	return !protocol
+	return Manager() != "schtasks"
 }
 
 func samePath(a, b string) bool {

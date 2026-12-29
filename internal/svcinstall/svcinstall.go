@@ -132,7 +132,7 @@ func detect(goos string, run Runner) platform {
 	case "darwin":
 		return launchd{dir: filepath.Join(home, "Library", "LaunchAgents"), uid: fmt.Sprint(os.Getuid()), run: run}
 	case "windows":
-		return schtasks{run: run, user: currentUserName(), temp: os.TempDir()}
+		return nativeTasks(schtasks{run: run, user: currentUserName(), temp: os.TempDir()})
 	}
 	return unsupported{goos: goos}
 }

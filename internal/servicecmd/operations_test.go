@@ -608,8 +608,8 @@ func TestInstallWindowsSchema1UpgradeAcrossClientHomesStopsOldHomeBeforeEnsureLo
 				defer mu.Unlock()
 				return registered, nil
 			case strings.HasPrefix(line, "schtasks /Create"):
-				if st, _ := remote.InspectWorker(oldHome); st.Run == remote.WorkerRunning {
-					t.Errorf("schtasks /Create called before old schema 1 worker released worker.lock")
+				if st, _ := remote.InspectWorker(oldHome); st.Run != remote.WorkerRunning {
+					t.Errorf("old schema 1 worker stopped before registration")
 				}
 				data, err := os.ReadFile(args[4])
 				if err != nil {
@@ -902,4 +902,27 @@ func TestInstallWindowsSchema1CrossPathEnsureLogFailureKeepsOldProcessesRunning(
 			t.Fatalf("old server did not stay reachable: info=%+v err=%v", info, err)
 		}
 	})
+}
+
+func TestWindowsFailedRegistrationPreservesDetachedWorker(t *testing.T) {
+	h := newWorkerHost(t)
+	h.hold(false)
+	denied := errors.New("access denied")
+	svcinstall.UseForTest(t, svcinstall.TestPlatform{GOOS: "windows", User: "alice", Temp: t.TempDir(), Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "/Create" {
+			return nil, denied
+		}
+		if args[0] == "/Query" && args[1] == "/TN" {
+			return nil, os.ErrNotExist
+		}
+		return nil, nil
+	}})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := Install(ctx, svcinstall.KindWorker, ServerOptions{}); !errors.Is(err, denied) {
+		t.Fatalf("install: %v", err)
+	}
+	if _, found, err := remote.ReadWorkerStopRequest(h.home); found || err != nil {
+		t.Fatalf("unexpected stop: %v %v", found, err)
+	}
 }

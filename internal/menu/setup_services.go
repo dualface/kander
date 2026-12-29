@@ -197,10 +197,12 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 	outcome.Before = read()
 	if outcome.Before.Running && version.NeedsUpgrade(outcome.Before.Version, running) {
 		var err error
-		if kind == svcinstall.KindWorker {
-			err = stopWorkerProcess(ctx)
-		} else {
-			err = stopServerProcess(ctx, url)
+		if svcinstall.ManagerStops() {
+			if kind == svcinstall.KindWorker {
+				err = stopWorkerProcess(ctx)
+			} else {
+				err = stopServerProcess(ctx, url)
+			}
 		}
 		if err != nil {
 			outcome.Err = err

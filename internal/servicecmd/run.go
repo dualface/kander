@@ -15,11 +15,13 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	procenv "github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
 var serviceRunExecutable = os.Executable
 
 func newRunCommand() *cobra.Command {
+	var login string
 	var logPath string
 	var clientHome string
 	c := &cobra.Command{
@@ -28,6 +30,12 @@ func newRunCommand() *cobra.Command {
 		Args: func(_ *cobra.Command, args []string) error {
 			if err := command.NoJSON(); err != nil {
 				return err
+			}
+			if login != "" {
+				if _, ok := svcinstall.ParseKind(login); !ok || len(args) != 0 || logPath != "" || clientHome != "" {
+					return command.UsageText("invalid service login invocation")
+				}
+				return nil
 			}
 			if !isValidLogPath(logPath) {
 				return command.UsageText("kander service run requires an absolute --log path")
@@ -40,11 +48,25 @@ func newRunCommand() *cobra.Command {
 			}
 			return nil
 		},
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(c *cobra.Command, args []string) error {
+			if login != "" {
+				k := svcinstall.Kind(login)
+				inst, found, err := svcinstall.Lookup(c.Context(), k)
+				if err != nil {
+					return command.Exit(command.Fail(err))
+				}
+				if !found {
+					return command.Exit(command.Fail(&svcinstall.ForeignError{Location: svcinstall.Location(k)}))
+				}
+				return command.Exit(runLogin(k, inst))
+			}
 			return command.Exit(runService(logPath, clientHome, args))
 		},
 	}
 	flags := c.Flags()
+	if runtime.GOOS == "windows" {
+		flags.StringVar(&login, "login", "", "")
+	}
 	flags.StringVar(&logPath, "log", "", "")
 	flags.StringVar(&clientHome, "client-home", "", "")
 	const description = "kander service run is a command Kander runs internally."
@@ -143,6 +165,10 @@ func serviceRunEnv(env []string, foldCase bool, clientHome string) []string {
 }
 
 func runService(logPath, clientHome string, targetArgs []string) int {
+	return launchService(logPath, clientHome, targetArgs, false)
+}
+
+func launchService(logPath, clientHome string, targetArgs []string, detach bool) int {
 	workDir := filepath.Dir(logPath)
 	if err := os.MkdirAll(filepath.Dir(workDir), 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, "kander service run:", err)
@@ -168,12 +194,19 @@ func runService(logPath, clientHome string, targetArgs []string) int {
 	cmd.Stdout = log.File
 	cmd.Stderr = log.File
 	cmd.Env = serviceRunEnv(os.Environ(), runtime.GOOS == "windows", clientHome)
+	if detach {
+		procenv.Detach(cmd)
+	}
 	if err := cmd.Start(); err != nil {
 		_ = log.Close()
 		fmt.Fprintln(os.Stderr, "kander service run:", err)
 		return 1
 	}
 	_ = log.Close()
+	if detach {
+		_ = cmd.Process.Release()
+		return 0
+	}
 	if err := cmd.Wait(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -185,4 +218,17 @@ func runService(logPath, clientHome string, targetArgs []string) int {
 		return 1
 	}
 	return 0
+}
+
+func runLogin(k svcinstall.Kind, inst svcinstall.Installed) int {
+	s := inst.Spec
+	exe, err := serviceRunExecutable()
+	if err != nil {
+		return command.Fail(err)
+	}
+	if inst.Manager != svcinstall.LoginManager || !inst.Managed || !strings.EqualFold(exe, s.Executable) ||
+		!isValidLogPath(s.LogPath) || (s.ClientHome != "" && !isValidAbsPath(s.ClientHome)) || !validServiceTargetArgs(s.Args) || s.Args[0] != string(k) {
+		return command.Fail(&svcinstall.ForeignError{Location: inst.Location})
+	}
+	return launchService(s.LogPath, s.ClientHome, s.Args, true)
 }

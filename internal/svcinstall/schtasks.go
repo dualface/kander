@@ -193,7 +193,8 @@ func (schtasks) same(installed, rendered []byte) bool {
 	if !ok {
 		return false
 	}
-	b, ok := decodeMarker(rendered)
+	desc, _ := taskDescription(string(rendered))
+	b, ok := decodeMarker([]byte(desc))
 	return ok && sameMarker(a, b)
 }
 

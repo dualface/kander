@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/svcinstall"
+	"github.com/dualface/kander/v2/internal/version"
 )
 
 func init() { install.RegisterUninstallServices(inspectUninstallServices) }
@@ -174,7 +175,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	if err != nil {
 		return InstallResult{}, err
 	}
-	result := InstallResult{Service: string(kind), Manager: svcinstall.Manager(), Location: prepared.Location,
+	result := InstallResult{Service: string(kind), Manager: svcinstall.ManagerAt(prepared.Location), Location: prepared.Location,
 		Executable: s.Executable, Args: s.Args, ClientHome: s.ClientHome, Changed: prepared.Changed}
 	deferEnsureLogForUpgrade := !svcinstall.ManagerStops() && prepared.Found && prepared.Changed && sameServiceLog(prepared.Previous.LogPath, s.LogPath)
 	if !deferEnsureLogForUpgrade {
@@ -225,6 +226,13 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 			}
 		}
 	}
+	if !svcinstall.ManagerStops() && prepared.Changed {
+		if err := prepared.Write(opCtx); err != nil {
+			return result, err
+		}
+		result.Location = svcinstall.Location(kind)
+		result.Manager = svcinstall.ManagerAt(result.Location)
+	}
 	for _, p := range unmanaged {
 		if p.at.claimed {
 			if err := p.at.stop(opCtx); err != nil {
@@ -239,7 +247,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 			return result, err
 		}
 	}
-	if prepared.Changed {
+	if svcinstall.ManagerStops() && prepared.Changed {
 		if err := prepared.Write(opCtx); err != nil {
 			return result, err
 		}
@@ -247,7 +255,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	refTime := time.Now().UTC()
 	startedNew := false
 	switch {
-	case prepared.Changed && (prepared.Found || service != nil):
+	case prepared.Changed && (prepared.Found || service != nil), !svcinstall.ManagerStops() && service != nil && version.NeedsUpgrade(service.version, version.String()):
 		result.Restarted = true
 		startedNew = true
 		refTime, err = restart(opCtx, kind, service, s, deferEnsureLogInRestart)
@@ -309,6 +317,7 @@ type place struct {
 }
 
 type process struct {
+	version   string
 	at        place
 	managed   bool
 	msixOwner string
@@ -399,7 +408,7 @@ func (p place) find(ctx context.Context) (process, bool, error) {
 		if status.RecordState != remote.WorkerRecordRecorded {
 			return process{at: p, pid: status.Record.PID}, true, nil
 		}
-		return process{at: p, managed: status.Record.Managed, msixOwner: status.Record.MSIXOwner, pid: status.Record.PID, record: status.Record}, true, nil
+		return process{at: p, version: status.Record.Version, managed: status.Record.Managed, msixOwner: status.Record.MSIXOwner, pid: status.Record.PID, record: status.Record}, true, nil
 	}
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -422,7 +431,7 @@ func (p place) find(ctx context.Context) (process, bool, error) {
 	if managed {
 		owner = record.MSIXOwner
 	}
-	return process{at: p, managed: managed, msixOwner: owner, pid: info.PID}, true, nil
+	return process{at: p, version: info.Version, managed: managed, msixOwner: owner, pid: info.PID}, true, nil
 }
 
 func (p place) stop(ctx context.Context) error {

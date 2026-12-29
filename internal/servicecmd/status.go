@@ -242,7 +242,7 @@ func inspect(ctx context.Context, kind svcinstall.Kind) Status {
 	if !found {
 		return st
 	}
-	st.Location = inst.Location
+	st.Manager, st.Location = inst.Manager, inst.Location
 	if !inst.Managed {
 		st.Foreign = true
 		st.Warnings = append(st.Warnings, config.Text("service.foreign_definition", inst.Location))
