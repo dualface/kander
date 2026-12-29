@@ -6,6 +6,7 @@
   "service.launchd_still_loaded": "bootout の後も launchd に {{.V0}} が残っています",
   "service.schtasks_unavailable": "タスク スケジューラが応答しないため、サービスをインストールできません。kander コマンドによる自動起動は引き続き有効です: {{.V0}}",
   "service.invalid_value": "サービス定義には値 {{.V0}} を書けません",
+  "service.login_orphan": "Windows のサインイン時の起動項目がありません。kander service uninstall {{.V1}} を実行して {{.V0}} に残った定義を削除してください。",
   "service.foreign_definition": "{{.V0}} は Kander が書いていないサービス定義のため、変更しません。kander service で管理するには移動してください。",
   "service.msix_disabled_by_user": "Windows スタートアップ タスク {{.V0}} はユーザーによって無効化されています。Windows の設定 > アプリ > スタートアップ、またはタスク マネージャー > スタートアップ アプリで Kander を再度有効にしてから再試行してください。",
   "service.msix_disabled_by_policy": "Windows スタートアップ タスク {{.V0}} はグループ ポリシーによって無効化されています。管理者に許可を依頼するか、kander server start を手動実行し worker はオンデマンド起動で利用してください。",

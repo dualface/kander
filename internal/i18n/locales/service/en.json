@@ -6,6 +6,7 @@
   "service.launchd_still_loaded": "launchd still lists {{.V0}} after bootout",
   "service.schtasks_unavailable": "Task Scheduler does not answer, so no service can be installed; the automatic start by kander commands still works: {{.V0}}",
   "service.invalid_value": "a service definition cannot carry the value {{.V0}}",
+  "service.login_orphan": "The Windows sign-in entry is missing. Run kander service uninstall {{.V1}} to remove the remaining definition at {{.V0}}.",
   "service.foreign_definition": "{{.V0}} is a service definition Kander did not write; it stays as it is. Move it away to let kander service manage this service.",
   "service.msix_disabled_by_user": "Windows startup task {{.V0}} is disabled by the user; re-enable Kander in Windows Settings > Apps > Startup or Task Manager > Startup apps, then retry.",
   "service.msix_disabled_by_policy": "Windows startup task {{.V0}} is disabled by group policy; contact your administrator to allow startup apps, or start kander server manually and let kander start the worker on demand.",

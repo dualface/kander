@@ -93,15 +93,21 @@ func (s loginTasks) definition(k Kind) (marker, bool, error) {
 	if !found && !stored {
 		return marker{}, false, nil
 	}
-	if !found {
-		return marker{}, false, &ForeignError{Location: `HKCU\` + s.definitions + `\` + name}
-	}
 	m, ok := decodeMarker([]byte(text))
+	valid := ok && m.Kind == k && m.Schema == schtasksMarkerSchema && validate(m.Spec, `"`) == nil && filepath.IsAbs(m.Executable)
+	if !found {
+		location := `HKCU\` + s.definitions + `\` + name
+		canonical, err := encodeMarkerWithSchema(m.Schema, m.Spec)
+		if !valid || err != nil || canonical != text {
+			return marker{}, false, &ForeignError{Location: location}
+		}
+		return marker{}, false, &LoginOrphan{Installed{Kind: k, Manager: LoginManager, Location: location, Managed: true, Spec: m.Spec}}
+	}
 	expected, err := loginCommand(m.Spec)
 	if err != nil {
 		return marker{}, false, err
 	}
-	if !ok || m.Kind != k || m.Schema != schtasksMarkerSchema || validate(m.Spec, `"`) != nil || !filepath.IsAbs(m.Executable) || expected != command {
+	if !valid || expected != command {
 		return marker{}, false, &ForeignError{Location: s.loginLocation(k)}
 	}
 	return m, true, nil
@@ -205,11 +211,31 @@ func (s loginTasks) start(ctx context.Context, k Kind) error {
 	if !found {
 		return s.schtasks.start(ctx, k)
 	}
+	return runLoginShim(ctx, k, false)
+}
+
+func (s loginTasks) restart(ctx context.Context, k Kind) error {
+	_, found, err := s.definition(k)
+	if err != nil {
+		return err
+	}
+	if found {
+		if err := runLoginShim(ctx, k, true); err != nil {
+			return err
+		}
+	}
+	return ErrProtocolStop
+}
+
+func runLoginShim(ctx context.Context, k Kind, check bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, exe, "service", "run", "--login", string(k))
+	if check {
+		cmd.Args = append(cmd.Args, "--check")
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return commandError(exe, cmd.Args[1:], out, err)
@@ -219,6 +245,10 @@ func (s loginTasks) start(ctx context.Context, k Kind) error {
 
 func (s loginTasks) remove(ctx context.Context, k Kind) error {
 	_, found, err := s.definition(k)
+	var orphan *LoginOrphan
+	if errors.As(err, &orphan) {
+		return deleteLoginValue(s.definitions, s.task(k))
+	}
 	if err != nil {
 		return err
 	}

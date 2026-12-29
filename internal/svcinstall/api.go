@@ -51,6 +51,23 @@ func Lookup(ctx context.Context, k Kind) (Installed, bool, error) {
 	return inst, true, nil
 }
 
+type LoginOrphan struct {
+	Installed
+}
+
+func (e *LoginOrphan) Error() string {
+	return config.Text("service.login_orphan", e.Location, e.Kind)
+}
+
+func LookupForRemoval(ctx context.Context, k Kind) (Installed, bool, error) {
+	inst, found, err := Lookup(ctx, k)
+	var orphan *LoginOrphan
+	if errors.As(err, &orphan) {
+		return orphan.Installed, true, nil
+	}
+	return inst, found, err
+}
+
 func ManagedFor(ctx context.Context, k Kind) (Installed, bool, error) {
 	home, err := config.ClientHome()
 	if err != nil {

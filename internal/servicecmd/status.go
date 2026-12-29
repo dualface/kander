@@ -237,6 +237,10 @@ func inspect(ctx context.Context, kind svcinstall.Kind) Status {
 	st := Status{Service: string(kind), Manager: svcinstall.Manager(), Location: svcinstall.Location(kind), Warnings: []string{}}
 	inst, found, err := svcinstall.Lookup(ctx, kind)
 	if err != nil {
+		var orphan *svcinstall.LoginOrphan
+		if errors.As(err, &orphan) {
+			st.Location, st.Manager = orphan.Location, orphan.Manager
+		}
 		var foreign *svcinstall.ForeignError
 		if errors.As(err, &foreign) {
 			st.Foreign = true

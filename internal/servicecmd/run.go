@@ -22,6 +22,7 @@ var serviceRunExecutable = os.Executable
 
 func newRunCommand() *cobra.Command {
 	var login string
+	var check bool
 	var logPath string
 	var clientHome string
 	c := &cobra.Command{
@@ -37,7 +38,7 @@ func newRunCommand() *cobra.Command {
 				}
 				return nil
 			}
-			if !isValidLogPath(logPath) {
+			if check || !isValidLogPath(logPath) {
 				return command.UsageText("kander service run requires an absolute --log path")
 			}
 			if clientHome != "" && !isValidAbsPath(clientHome) {
@@ -58,7 +59,7 @@ func newRunCommand() *cobra.Command {
 				if !found {
 					return command.Exit(command.Fail(&svcinstall.ForeignError{Location: svcinstall.Location(k)}))
 				}
-				return command.Exit(runLogin(k, inst))
+				return command.Exit(runLogin(k, inst, check))
 			}
 			return command.Exit(runService(logPath, clientHome, args))
 		},
@@ -66,6 +67,7 @@ func newRunCommand() *cobra.Command {
 	flags := c.Flags()
 	if runtime.GOOS == "windows" {
 		flags.StringVar(&login, "login", "", "")
+		flags.BoolVar(&check, "check", false, "")
 	}
 	flags.StringVar(&logPath, "log", "", "")
 	flags.StringVar(&clientHome, "client-home", "", "")
@@ -218,7 +220,7 @@ func launchService(exe, logPath, clientHome string, targetArgs []string, detach 
 	return 0
 }
 
-func runLogin(k svcinstall.Kind, inst svcinstall.Installed) int {
+func runLogin(k svcinstall.Kind, inst svcinstall.Installed, check bool) int {
 	s := inst.Spec
 	exe, err := serviceRunExecutable()
 	if err != nil {
@@ -226,14 +228,20 @@ func runLogin(k svcinstall.Kind, inst svcinstall.Installed) int {
 	}
 	if !sameLoginExecutable(exe, s.Executable) {
 		entry, entryErr := globalEntry()
-		if entryErr != nil || !sameLoginExecutable(entry, s.Executable) {
-			return command.Fail(&svcinstall.ForeignError{Location: inst.Location})
+		if entryErr != nil {
+			return command.Fail(entryErr)
+		}
+		if !sameLoginExecutable(entry, s.Executable) {
+			return command.Fail(errors.New(config.Text("service.executable_not_entry", s.Executable, entry, k)))
 		}
 		exe = entry
 	}
 	if inst.Manager != svcinstall.LoginManager || !inst.Managed ||
 		!isValidLogPath(s.LogPath) || (s.ClientHome != "" && !isValidAbsPath(s.ClientHome)) || !validServiceTargetArgs(s.Args) || s.Args[0] != string(k) {
 		return command.Fail(&svcinstall.ForeignError{Location: inst.Location})
+	}
+	if check {
+		return 0
 	}
 	return launchService(exe, s.LogPath, s.ClientHome, s.Args, true)
 }

@@ -222,7 +222,7 @@ func TestLoginTaskLaunchesManagedChild(t *testing.T) {
 				args = append(args, "start", "--foreground", "--listen", "127.0.0.1:9876", "--data", dir)
 			}
 			inst := svcinstall.Installed{Managed: true, Manager: svcinstall.LoginManager, Spec: svcinstall.Spec{Executable: exe, Kind: k, Args: args, ClientHome: dir, LogPath: filepath.Join(dir, string(k)+".log")}}
-			if code := runLogin(k, inst); code != 0 {
+			if code := runLogin(k, inst, false); code != 0 {
 				t.Fatalf("login exit %d", code)
 			}
 			deadline := time.Now().Add(10 * time.Second)
@@ -247,5 +247,26 @@ func TestLoginTaskLaunchesManagedChild(t *testing.T) {
 				t.Fatalf("child %+v", r)
 			}
 		})
+	}
+}
+
+func TestLoginTaskCheckRejectsDifferentInstallationBeforeLaunch(t *testing.T) {
+	dir := t.TempDir()
+	oldExe, oldGlobal := serviceRunExecutable, globalEntry
+	t.Cleanup(func() { serviceRunExecutable, globalEntry = oldExe, oldGlobal })
+	serviceRunExecutable = func() (string, error) { return filepath.Join(dir, "other.exe"), nil }
+	globalEntry = serviceRunExecutable
+	k := svcinstall.KindServer
+	spec := svcinstall.Spec{Kind: k, Executable: filepath.Join(dir, "original.exe"), LogPath: filepath.Join(dir, "logs", "server.log"), Args: []string{"server", "start", "--foreground"}}
+	inst := svcinstall.Installed{Kind: k, Manager: svcinstall.LoginManager, Managed: true, Spec: spec}
+	if runLogin(k, inst, true) == 0 {
+		t.Fatal("different installation passed preflight")
+	}
+	globalEntry = func() (string, error) { return spec.Executable, nil }
+	if runLogin(k, inst, true) != 0 {
+		t.Fatal("registered entry failed preflight")
+	}
+	if _, err := os.Stat(filepath.Dir(spec.LogPath)); !os.IsNotExist(err) {
+		t.Fatalf("preflight touched log directory: %v", err)
 	}
 }

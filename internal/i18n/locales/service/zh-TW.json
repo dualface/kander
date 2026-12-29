@@ -6,6 +6,7 @@
   "service.launchd_still_loaded": "bootout 之後 launchd 仍列出 {{.V0}}",
   "service.schtasks_unavailable": "工作排程器沒有回應，不能安裝服務；kander 命令的自動啟動仍然有效：{{.V0}}",
   "service.invalid_value": "服務定義不能包含值 {{.V0}}",
+  "service.login_orphan": "Windows 登入啟動項目已刪除。執行 kander service uninstall {{.V1}} 清理殘留定義 {{.V0}}。",
   "service.foreign_definition": "{{.V0}} 是不由 Kander 寫入的服務定義，保持不變。把它移走後才能由 kander service 管理該服務。",
   "service.msix_disabled_by_user": "Windows 啟動項目 {{.V0}} 已被使用者停用；請在 Windows 設定 > 應用程式 > 啟動，或工作管理員 > 啟動應用程式中重新啟用 Kander，然後再重試。",
   "service.msix_disabled_by_policy": "Windows 啟動項目 {{.V0}} 已被群組原則停用；請聯絡管理員允許啟動應用程式，或手動執行 kander server start 並按需啟動 worker。",

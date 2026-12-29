@@ -581,7 +581,7 @@ func Uninstall(ctx context.Context, kind svcinstall.Kind) (location string, foun
 	if isMSIXMode() {
 		return uninstallMSIX(ctx, kind)
 	}
-	inst, found, err := svcinstall.Lookup(ctx, kind)
+	inst, found, err := svcinstall.LookupForRemoval(ctx, kind)
 	if err != nil || !found {
 		return svcinstall.Location(kind), false, err
 	}
@@ -612,7 +612,7 @@ func inspectUninstallServices(ctx context.Context) ([]install.UninstallService, 
 	var services []install.UninstallService
 	var failed error
 	for _, kind := range svcinstall.Kinds {
-		inst, found, err := svcinstall.Lookup(ctx, kind)
+		inst, found, err := svcinstall.LookupForRemoval(ctx, kind)
 		if err != nil {
 			failed = errors.Join(failed, err)
 			continue

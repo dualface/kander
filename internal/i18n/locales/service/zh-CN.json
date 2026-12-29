@@ -6,6 +6,7 @@
   "service.launchd_still_loaded": "bootout 之后 launchd 仍列出 {{.V0}}",
   "service.schtasks_unavailable": "任务计划程序没有响应，不能安装服务；kander 命令的自动启动仍然有效：{{.V0}}",
   "service.invalid_value": "服务定义不能包含值 {{.V0}}",
+  "service.login_orphan": "Windows 登录启动项已删除。运行 kander service uninstall {{.V1}} 清理残留定义 {{.V0}}。",
   "service.foreign_definition": "{{.V0}} 是不由 Kander 写入的服务定义，保持不变。把它移走后才能由 kander service 管理该服务。",
   "service.msix_disabled_by_user": "Windows 启动项 {{.V0}} 已被用户禁用；请在 Windows 设置 > 应用 > 启动，或任务管理器 > 启动应用中重新启用 Kander，然后再重试。",
   "service.msix_disabled_by_policy": "Windows 启动项 {{.V0}} 已被组策略禁用；请联系管理员允许开机自启动，或手动运行 kander server start 并按需启动 worker。",

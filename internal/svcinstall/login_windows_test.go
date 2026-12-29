@@ -123,3 +123,59 @@ func TestLoginTaskChineseQueryOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginTaskOrphanUninstall(t *testing.T) {
+	s := isolatedLoginTasks(t)
+	overrideMu.Lock()
+	previous := override
+	override = s
+	overrideMu.Unlock()
+	t.Cleanup(func() {
+		overrideMu.Lock()
+		override = previous
+		overrideMu.Unlock()
+	})
+	for _, k := range Kinds {
+		dir := t.TempDir()
+		name := s.task(k)
+		spec := Spec{Kind: k, Executable: filepath.Join(dir, "kander.exe"), Args: []string{string(k)}, WorkDir: dir, LogPath: filepath.Join(dir, string(k)+".log")}
+		if k == KindServer {
+			spec.Args = append(spec.Args, "start", "--foreground", "--data", dir)
+		}
+		text, err := encodeMarkerWithSchema(schtasksMarkerSchema, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []string{"other", text + " extra", text} {
+			if err := saveLoginValue(s.definitions, name, value); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			if _, found, err := Lookup(ctx, k); err == nil || found {
+				t.Fatal("missing Run value treated as active")
+			}
+			if _, err := Prepare(ctx, spec); err == nil {
+				t.Fatal("silently restoring disabled service")
+			}
+			inst, found, err := LookupForRemoval(ctx, k)
+			if value != text {
+				if err == nil || found || Remove(ctx, k) == nil {
+					t.Fatal("accepted foreign orphan")
+				}
+				if got, _, err := loginValue(s.definitions, name); got != value || err != nil {
+					t.Fatal("foreign definition changed")
+				}
+				continue
+			}
+			if err != nil || !found || !inst.Managed || inst.Manager != LoginManager || !strings.Contains(inst.Location, s.definitions) {
+				t.Fatalf("%+v %v", inst, err)
+			}
+			if err := Remove(ctx, k); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := s.definition(k); err != nil || found {
+				t.Fatal("definition still present")
+			}
+		}
+	}
+}
