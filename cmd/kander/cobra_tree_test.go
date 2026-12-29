@@ -214,6 +214,9 @@ func sampleValue(path, flag string) (string, bool) {
 	if path == "service run" && flag == "client-home" {
 		return sampleAbsPath("/tmp/client"), true
 	}
+	if path == "service run" && flag == "login" {
+		return "worker", true
+	}
 	if path == "service msix-supervise" && flag == "role" {
 		return "worker", true
 	}
@@ -359,6 +362,9 @@ func TestValueFlagsAcceptSpaceAndEqualsForms(t *testing.T) {
 			}
 			t.Run(leaf.path+"/"+f.Name, func(t *testing.T) {
 				base := append(append(strings.Fields(leaf.path), sampleArguments(t, leaf)...), requiredArguments(leaf, f.Name)...)
+				if leaf.path == "service run" && f.Name == "login" {
+					base = strings.Fields(leaf.path)
+				}
 				spaced, spacedGot, spacedErr := runStubbed(t, append(slices.Clone(base), "--"+f.Name, value)...)
 				joined, joinedGot, joinedErr := runStubbed(t, append(slices.Clone(base), "--"+f.Name+"="+value)...)
 				if spaced != 0 || joined != 0 {
