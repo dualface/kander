@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/command"
@@ -148,6 +150,8 @@ func (u updater) updateDirect(ctx context.Context, path, current string) (string
 	if !original.Mode().IsRegular() || fs.IsReparsePoint(dest) {
 		return "", errors.New(config.Text("upgrade.unknown"))
 	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	body, err := fetchUpgradeReleases(ctx)
 	if err != nil {
 		return "", err

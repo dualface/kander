@@ -17,6 +17,8 @@ Run `kander update` from any directory to upgrade the installed Kander. Run `kan
 
 Direct updates require the regular global entry installed by `kander install` at `~/.local/bin/kander` (`kander.exe` on Windows). If another channel owns the global entry, use that channel. For a portable copy, use the manual archive procedure below. Supported release targets are Linux, macOS and Windows on amd64 and arm64. The checksum file is limited to 1 MiB, the archive and standalone binary to 128 MiB each. The checksum assumes a trusted GitHub release. An error stops the update without switching channels.
 
+Pressing Ctrl+C during a direct download cancels it and leaves the installed executable in place. With `--json`, the command reports `update_failed` on stderr and exits with status 1.
+
 The TUI continues to show reminders only.
 
 - **TUI background check**: When bare `kander` opens the terminal board, it fetches `https://api.github.com/repos/dualface/kander/releases?per_page=100` in the background (5-second timeout, 8 MiB response cap, trusted-host redirect checks, `User-Agent: kander/<version>` only) without delaying the first screen or blocking input. Subcommands never start this background check.
