@@ -93,12 +93,9 @@ func validateMSIXListen(listen string) error {
 	if listen == "" || hasControlRune(listen) || strings.ContainsAny(listen, " \t") {
 		return fmt.Errorf("invalid listen address %q", listen)
 	}
-	host, portText, err := net.SplitHostPort(listen)
+	_, portText, err := net.SplitHostPort(listen)
 	if err != nil {
 		return fmt.Errorf("invalid listen address %q: %w", listen, err)
-	}
-	if host == "" {
-		return fmt.Errorf("listen address %q must include a host", listen)
 	}
 	port, err := strconv.Atoi(portText)
 	if err != nil || port < 1 || port > 65535 {

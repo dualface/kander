@@ -31,7 +31,6 @@ const (
 var (
 	combaseDLL                     = windows.NewLazySystemDLL("combase.dll")
 	procRoInitialize               = combaseDLL.NewProc("RoInitialize")
-	procRoUninitialize             = combaseDLL.NewProc("RoUninitialize")
 	procRoGetActivationFactory     = combaseDLL.NewProc("RoGetActivationFactory")
 	procWindowsCreateString        = combaseDLL.NewProc("WindowsCreateString")
 	procWindowsDeleteString        = combaseDLL.NewProc("WindowsDeleteString")

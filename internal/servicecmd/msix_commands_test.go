@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,13 +28,13 @@ import (
 )
 
 type stubMSIXStartupAPI struct {
-	mu          sync.Mutex
-	state       svcinstall.MSIXStartupState
-	stateErr    error
-	enableErr   error
-	disableErr  error
-	stateCalls  int
-	enableCalls int
+	mu           sync.Mutex
+	state        svcinstall.MSIXStartupState
+	stateErr     error
+	enableErr    error
+	disableErr   error
+	stateCalls   int
+	enableCalls  int
 	disableCalls int
 }
 
@@ -739,4 +741,33 @@ func TestMSIXInvalidConfigAPIFailureAndRetryRecovery(t *testing.T) {
 			t.Fatalf("retry after interrupted registration must recover: res=%+v err=%v", res, err)
 		}
 	})
+}
+
+func TestMSIXInstallServerSupportsEmptyHostPortListen(t *testing.T) {
+	h := newMSIXCommandHarness(t)
+	_, port, err := net.SplitHostPort(h.listenAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wildcardListen := ":" + port
+	res, err := Install(t.Context(), svcinstall.KindServer, ServerOptions{
+		DataDir: h.dataDir,
+		Listen:  wildcardListen,
+		TTL:     90 * time.Second,
+		Renew:   30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("install server with --listen %s failed: %v", wildcardListen, err)
+	}
+	if !slices.Contains(res.Args, wildcardListen) {
+		t.Fatalf("server args did not preserve %s: %v", wildcardListen, res.Args)
+	}
+	probeURL, err := servicectl.ProbeURL(wildcardListen)
+	if err != nil || probeURL != "http://127.0.0.1:"+port {
+		t.Fatalf("ProbeURL(%s)=%q err=%v", wildcardListen, probeURL, err)
+	}
+	st := Inspect(t.Context(), []svcinstall.Kind{svcinstall.KindServer})[0]
+	if !st.Installed || !st.Running || !st.Managed {
+		t.Fatalf("expected running managed server for %s: %+v", wildcardListen, st)
+	}
 }

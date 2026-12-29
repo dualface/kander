@@ -141,10 +141,12 @@ func (m msixPlatform) location(Kind) string {
 	return loc
 }
 
-func (msixPlatform) render(Spec) ([]byte, error)                      { return nil, errMSIXDirectAPI }
-func (msixPlatform) read(context.Context, Kind) ([]byte, bool, error) { return nil, false, errMSIXDirectAPI }
-func (msixPlatform) same([]byte, []byte) bool                         { return false }
-func (msixPlatform) write(context.Context, Kind, []byte) error        { return errMSIXDirectAPI }
+func (msixPlatform) render(Spec) ([]byte, error) { return nil, errMSIXDirectAPI }
+func (msixPlatform) read(context.Context, Kind) ([]byte, bool, error) {
+	return nil, false, errMSIXDirectAPI
+}
+func (msixPlatform) same([]byte, []byte) bool                  { return false }
+func (msixPlatform) write(context.Context, Kind, []byte) error { return errMSIXDirectAPI }
 
 func (m msixPlatform) start(ctx context.Context, k Kind) error {
 	_, err := m.manager.StartRole(ctx, k)
