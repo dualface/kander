@@ -20,6 +20,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/servicectl"
+	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
 type AutoRunOptions struct {
@@ -570,12 +571,45 @@ func startQuietLocalServer(ctx context.Context, startOpts servicectl.StartOption
 		},
 	}
 	availCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	availErr := menu.ServiceManagerAvailable(availCtx)
-	cancel()
+	availErr := svcinstall.Available(availCtx)
 	if availErr != nil {
 		ctl.Unmanaged = true
+	} else if !startOpts.ExplicitListen && strings.TrimSpace(startOpts.Listen) != "" {
+		if svc, ok, err := svcinstall.ManagedFor(availCtx, svcinstall.KindServer); err == nil && ok {
+			if svcListen := servicectl.ServiceListen(svc.Spec); svcListen != "" && !listenMatchesService(startOpts.Listen, svcListen) {
+				startOpts.ExplicitListen = true
+			}
+		}
 	}
+	cancel()
 	return ctl.Start(ctx, startOpts)
+}
+
+func listenMatchesService(requestedListen, serviceListen string) bool {
+	reqHost, reqPort, reqErr := net.SplitHostPort(strings.TrimSpace(requestedListen))
+	svcHost, svcPort, svcErr := net.SplitHostPort(strings.TrimSpace(serviceListen))
+	if reqErr != nil || svcErr != nil || reqPort == "" || reqPort != svcPort {
+		return false
+	}
+	reqHost = strings.ToLower(strings.TrimSpace(reqHost))
+	svcHost = strings.ToLower(strings.TrimSpace(svcHost))
+	if reqHost == svcHost {
+		return true
+	}
+	switch svcHost {
+	case "", "::":
+		return reqHost == "" || reqHost == "127.0.0.1" || reqHost == "::1" || reqHost == "localhost" || reqHost == "0.0.0.0" || reqHost == "::"
+	case "0.0.0.0":
+		return reqHost == "" || reqHost == "127.0.0.1" || reqHost == "localhost" || reqHost == "0.0.0.0"
+	case "127.0.0.1":
+		return reqHost == "localhost"
+	case "::1":
+		return reqHost == "localhost"
+	case "localhost":
+		return reqHost == "127.0.0.1" || reqHost == "::1"
+	default:
+		return false
+	}
 }
 
 func resolveEffectiveStartBranch(root string, initOutcome remote.InitOutcome) string {
