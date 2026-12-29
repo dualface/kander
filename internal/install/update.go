@@ -19,6 +19,8 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
+const updateLockName = ".kander-update.lock"
+
 type updateResult struct {
 	Method  InstallMethod `json:"method"`
 	Current string        `json:"current"`
@@ -192,7 +194,7 @@ func (u updater) replaceDirect(ctx context.Context, dest string, original os.Fil
 	if err != nil {
 		return err
 	}
-	lockFile, err := fs.OpenLockFile(anchor, filepath.Join(dir, ".kander-update.lock"))
+	lockFile, err := fs.OpenLockFile(anchor, filepath.Join(dir, updateLockName))
 	if err != nil {
 		return err
 	}

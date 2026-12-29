@@ -41,6 +41,7 @@ type UninstallItem struct {
 	rules          bool
 	skillDigest    string
 	verifiedDigest string
+	updateLock     os.FileInfo
 	failed         bool
 	process        *UninstallProcess
 	service        *UninstallService
@@ -205,6 +206,13 @@ func applyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) ([]U
 	if err := verifySkillItems(plan.Items); err != nil {
 		return nil, err
 	}
+	release, err := holdUninstallUpdateLock(plan.Binary)
+	if err != nil {
+		return nil, err
+	}
+	if release != nil {
+		defer release()
+	}
 	stopCtx, cancel := context.WithTimeout(ctx, uninstallStopBudget)
 	failed := unregisterServices(stopCtx, plan.Services, out)
 	failed = errors.Join(failed, stopProcesses(stopCtx, plan.Processes, out))
@@ -223,9 +231,16 @@ func applyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) ([]U
 		if item.Action != UninstallRemove {
 			continue
 		}
+		if item.updateLock != nil {
+			if release != nil {
+				failed = errors.Join(failed, removeUpdateLock(item, release, out))
+			}
+			continue
+		}
 		outcome, err := removeBinary(item, out)
 		if err != nil {
 			failed = joinFailure(failed, item.Path, err)
+			break
 		}
 		if outcome != nil {
 			outcomes = append(outcomes, *outcome)

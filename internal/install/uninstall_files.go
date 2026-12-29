@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf16"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -386,6 +388,9 @@ func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 			break
 		}
 		items = append(items, UninstallItem{Action: UninstallRemove, Path: entry})
+		if item, ok := planUpdateLockRemoval(filepath.Join(paths.BinDir, updateLockName)); ok {
+			items = append(items, item)
+		}
 	}
 	if brew != "" {
 		items = append(items, UninstallItem{Action: UninstallSkip, Path: brew, Reason: config.Text("install.uninstall_binary_brew", BrewFormulaName(brewResolved))})
@@ -394,6 +399,98 @@ func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 		items = append(items, UninstallItem{Action: UninstallSkip, Path: winget.Exe, Reason: config.Text("install.uninstall_binary_winget", WingetUninstallCommand(winget.PackageID))})
 	}
 	return items
+}
+
+func planUpdateLockRemoval(path string) (UninstallItem, bool) {
+	keep := func(err error) (UninstallItem, bool) {
+		return UninstallItem{Action: UninstallKeep, Path: path, Reason: err.Error()}, true
+	}
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return keep(err)
+	}
+	file, err := kfs.OpenSharedRegularFileIfExists(anchor, path)
+	if err != nil {
+		return keep(err)
+	}
+	if file == nil {
+		return UninstallItem{}, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return keep(err)
+	}
+	if info.Size() != 0 {
+		return keep(errors.New(config.Text("install.uninstall_not_kander_file")))
+	}
+	return UninstallItem{Action: UninstallRemove, Path: path, updateLock: info}, true
+}
+
+func (item UninstallItem) checkUpdateLock(info os.FileInfo, err error) error {
+	if err != nil {
+		return err
+	}
+	if info.Size() != 0 || !os.SameFile(info, item.updateLock) {
+		return fmt.Errorf("%s: %s", item.Path, config.Text("install.uninstall_not_kander_file"))
+	}
+	return nil
+}
+
+func holdUninstallUpdateLock(items []UninstallItem) (func(), error) {
+	for _, item := range items {
+		if item.updateLock == nil {
+			continue
+		}
+		anchor, err := fileAnchor(item.Path)
+		if err != nil {
+			return nil, err
+		}
+		file, err := kfs.OpenExistingLockFile(anchor, item.Path)
+		if err != nil || file == nil {
+			return nil, err
+		}
+		lock, taken, err := kfs.TryLockExclusive(file)
+		if err != nil || !taken {
+			file.Close()
+			if err == nil {
+				err = errors.New(config.Text("gc.client_locked", item.Path))
+			}
+			return nil, err
+		}
+		release := sync.OnceFunc(func() {
+			lock.Unlock()
+			file.Close()
+		})
+		if err := item.checkUpdateLock(file.Stat()); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	}
+	return nil, nil
+}
+
+func removeUpdateLock(item UninstallItem, release func(), out io.Writer) error {
+	anchor, err := fileAnchor(item.Path)
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		release()
+	}
+	if err := item.checkUpdateLock(os.Lstat(item.Path)); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	observeUninstallWrite(item.Path)
+	removed, err := kfs.RemoveRegularFileIfExists(anchor, item.Path)
+	if err == nil && removed {
+		fmt.Fprintln(out, config.Text("install.uninstall_removed", item.Path))
+	}
+	return err
 }
 
 func removeBinary(item UninstallItem, out io.Writer) (*UninstallItem, error) {
