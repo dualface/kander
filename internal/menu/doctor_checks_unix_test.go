@@ -508,3 +508,13 @@ func TestLegacyProjectBinaryRunsGloballyAndLeavesTheGlobalInjectionToDoctor(t *t
 	testassert.Contains(t, out, `"code":"project_install_retired"`)
 	testassert.NotContains(t, out, `"code":"global_rules_cleaned"`)
 }
+
+func TestDoctorGitVersionWarning(t *testing.T) {
+	h := newHarness(t)
+	h.installFake(true)
+	h.writeDefault(nil)
+	h.fakeCommand("git", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'git version 2.37.1'; else exit 1; fi\n")
+	_, report := h.mustRun("doctor")
+	testassert.Contains(t, report, "2.37.1")
+	testassert.Contains(t, report, "2.38")
+}

@@ -202,6 +202,9 @@ func runInit(args []string, url string, urlGiven bool, name string, nameGiven, l
 	if err != nil {
 		return fail(err)
 	}
+	if warning := GitVersionWarning(); warning != "" {
+		remark("git_version_warning", warning)
+	}
 	ctx, cancel := commandContext()
 	defer cancel()
 	isJSON := command.JSON()

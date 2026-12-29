@@ -143,14 +143,25 @@ func Run() int {
 			installOutcome = runStartupWizard(check)
 		}
 	}
-	if !skipStartup && !firstUpgrade && !entered && !configExists {
+	firstDoctor := !skipStartup && !firstUpgrade && !entered && !configExists
+	if firstDoctor {
 		runStartupDoctor()
 		confirmDoctorContinue()
 	}
 	if !skipStartup {
 		recordInteractiveEnv()
 	}
-	return launchBoardSession(cwd, configExists, postInstall, firstUpgrade, startupCheck, startupDecision, installOutcome, true)
+	// The install wizard and first-launch doctor already report Git.
+	var gitWarning string
+	if !postInstall && !firstDoctor && !installOutcome.RanDoctor {
+		gitWarning = remote.GitVersionWarning()
+	}
+	code := launchBoardSession(cwd, configExists, postInstall, firstUpgrade, startupCheck, startupDecision, installOutcome, true, gitWarning)
+	if code != 0 && gitWarning != "" {
+		// A failed project open never reaches the board's status bar.
+		fmt.Fprintln(os.Stderr, gitWarning)
+	}
+	return code
 }
 
 func runStartupWizard(check menu.StartupInstall) menu.StartupInstallOutcome {
@@ -176,6 +187,7 @@ func launchBoardSession(
 	startupDecision *menu.AutoImportDecision,
 	installOutcome menu.StartupInstallOutcome,
 	allowAutoImport bool,
+	gitWarning string,
 ) int {
 	config.BindEffectiveLanguage()
 	ctx := tuiPageContext()
@@ -232,6 +244,7 @@ func launchBoardSession(
 	}
 
 	app := newApp(prefs.Single, prefs.Refresh, ctx, nil, nil, prefs.Theme, prefs.Columns, saveColumns, copyToClipboard)
+	app.pendingGitWarning = gitWarning
 	app.Compact = prefs.Compact
 	app.AutoThemes = autoThemes{Light: prefs.ThemeLight, Dark: prefs.ThemeDark}
 	app.resolvedTheme = app.themeName()
@@ -276,7 +289,7 @@ func launchBoardSession(
 	}
 	if app.importLaunchWizard {
 		outcome := runStartupWizard(startupCheck)
-		return launchBoardSession(cwd, configExists, postInstall, false, menu.StartupInstall{}, nil, outcome, false)
+		return launchBoardSession(cwd, configExists, postInstall, false, menu.StartupInstall{}, nil, outcome, false, "")
 	}
 	if app.importExitMessage != "" {
 		fmt.Fprintln(doctorAckOut, app.importExitMessage)

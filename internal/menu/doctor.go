@@ -219,6 +219,9 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	if !reportHookDefinitions() {
 		healthy = false
 	}
+	if message := remote.GitVersionWarning(); message != "" {
+		warning(message)
+	}
 	reportGitHubCLI()
 	healthy = reportLauncherHints(tools) && healthy
 	reportOverlayScopeOnlyFields()

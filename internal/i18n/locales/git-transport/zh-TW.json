@@ -1,4 +1,8 @@
 {
+  "remote.git_missing": "找不到 Git。請安裝 Git {{.V0}} 或更新版本並加入 PATH。",
+  "remote.git_version_unknown": "無法偵測 Git 版本。請檢查 git --version 的輸出。",
+  "remote.git_legacy_paths": "Git {{.V0}} 可能誤判路徑，自動合併受限。建議升級至 Git {{.V1}} 或更新版本。",
+  "remote.git_legacy_merge": "Git {{.V0}} 的自動合併功能受限。建議升級至 Git {{.V1}} 或更新版本。",
   "remote.local_binding_mismatch": "目前 checkout 不是專案綁定的本機儲存庫",
   "remote.local_git_unverified": "Git 無法核驗請求的本機提交或引用",
   "remote.local_git_ref_conflict": "本機 evidence 引用已指向另一個提交",

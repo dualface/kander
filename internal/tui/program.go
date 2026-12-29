@@ -157,6 +157,10 @@ func (a *App) handleWorkMsg(msg workMsg) tea.Cmd {
 }
 
 func (a *App) takePending() tea.Cmd {
+	if a.pendingGitWarning != "" && a.Options == nil && a.ImportPrompt == nil && a.WhatsNew == nil && a.transientNotice() == "" {
+		a.showFocusNotice(a.pendingGitWarning)
+		a.pendingGitWarning = ""
+	}
 	var cmds []tea.Cmd
 	if a.pendingShell != nil {
 		run := a.pendingShell

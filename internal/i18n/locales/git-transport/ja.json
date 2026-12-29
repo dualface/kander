@@ -1,4 +1,8 @@
 {
+  "remote.git_missing": "Git が見つかりません。Git {{.V0}} 以降を導入し PATH に追加してください。",
+  "remote.git_version_unknown": "Git のバージョンを検出できません。git --version の出力を確認してください。",
+  "remote.git_legacy_paths": "Git {{.V0}} はパス解決や自動マージに制限があります。Git {{.V1}} 以降を推奨します。",
+  "remote.git_legacy_merge": "Git {{.V0}} では自動マージに制限があります。Git {{.V1}} 以降を推奨します。",
   "remote.local_binding_mismatch": "この checkout はプロジェクトに紐づいたローカルリポジトリではありません",
   "remote.local_git_unverified": "要求されたローカルコミットまたは参照を Git で検証できません",
   "remote.local_git_ref_conflict": "ローカル evidence 参照は別のコミットを指しています",

@@ -594,3 +594,21 @@ func TestIssueWorkMarker(t *testing.T) {
 		testassert.Eq(t, issuesWorkMarker(c.card), c.want, "%+v", c.card)
 	}
 }
+
+func TestStartupGitVersionWarning(t *testing.T) {
+	_, _, captured := setupStartupRun(t, startupRunOpts{writeConfig: true, skipInstall: true, stampVer: true})
+	bindStartupService(t)
+	t.Setenv("PATH", t.TempDir())
+	testassert.Eq(t, Run(), 0)
+	app := *captured
+	want := config.Text("remote.git_missing", "2.38")
+	app.showFocusNotice("journal")
+	app.takePending()
+	testassert.Eq(t, app.transientNotice(), "journal")
+	app.CopyNotice = ""
+	app.takePending()
+	testassert.Eq(t, app.transientNotice(), want)
+	app.CopyNotice = ""
+	app.takePending()
+	testassert.Eq(t, app.transientNotice(), "")
+}

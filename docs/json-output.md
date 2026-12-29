@@ -89,6 +89,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `project_policy_override` | `config`, `doctor` | A configuration file value differs from the project policy, which applies |
 | `project_policy_cache_failed` | `project policy`, any command that opens the service | The project policy cache could not be written |
 | `project_policy_refresh_failed` | `doctor`, startup refresh | Refreshing the cached project policy failed |
+| `git_version_warning` | `init` | Git is missing, its version could not be checked, or it is below the [recommended version](install-and-permissions.md#git-compatibility) |
 | `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work or the board scan was incomplete |
 | `binding_change` | `project rebind` | The current and target repository bindings of the requested change |
 | `binding_sync_missing`, `binding_sync_unchecked` | `project rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |

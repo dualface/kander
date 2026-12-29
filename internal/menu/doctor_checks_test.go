@@ -491,3 +491,16 @@ func goldenText(lines []ReportLine) string {
 	}
 	return strings.Join(out, "\n") + "\n"
 }
+
+func TestInstallGitVersionWarning(t *testing.T) {
+	newSetupEnv(t)
+	stubServices(t, &fakeServices{})
+	t.Setenv("PATH", t.TempDir())
+	lines := CaptureReport(func() {
+		doctorChecks(doctorRun{Source: SetupInstall, Server: thisHostServer}, &SetupResult{})
+	})
+	want := config.Text("remote.git_missing", "2.38")
+	testassert.True(t, slices.ContainsFunc(lines, func(line ReportLine) bool {
+		return line.Level == LevelWarning && line.Section == sectionEnvironment && line.Text == want
+	}), "missing Git warning in the install environment check")
+}

@@ -1,4 +1,8 @@
 {
+  "remote.git_missing": "未找到 Git。请安装 Git {{.V0}} 或更高版本并加入 PATH。",
+  "remote.git_version_unknown": "无法检测 Git 版本。请检查 git --version 的输出。",
+  "remote.git_legacy_paths": "Git {{.V0}} 可能误判路径，自动合并受限。建议升级至 Git {{.V1}} 或更高版本。",
+  "remote.git_legacy_merge": "Git {{.V0}} 的自动合并功能受限。建议升级至 Git {{.V1}} 或更高版本。",
   "remote.local_binding_mismatch": "当前 checkout 不是项目绑定的本地仓库",
   "remote.local_git_unverified": "Git 无法核验请求的本地提交或引用",
   "remote.local_git_ref_conflict": "本地 evidence 引用已指向另一个提交",

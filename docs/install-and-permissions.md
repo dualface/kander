@@ -4,6 +4,12 @@ How the binary installs itself and which filesystem boundaries the configuration
 
 ## Installation
 
+### Git compatibility
+
+Use Git 2.38 or later for automatic merges. Git versions before 2.31 also lack canonical path reporting, so a Windows junction or mapped drive can give a different repository identity. Use the physical path if you cannot upgrade yet.
+
+The environment check in `kander install` and `kander doctor`, project initialization with `kander init`, and interactive board startup check `git --version`. A missing, unrecognized or older Git produces an advisory warning. The check does not install Git or change the command's exit status. In `kander init --json` the notice code is `git_version_warning`.
+
 ### Upgrades
 
 Run `kander update` from any directory to upgrade the installed Kander. Run `kander` again afterward to finish setup. The update command leaves service management to that setup. The existing `kander update <task-id> --document ...` command still publishes a card document. Card flags without a task ID are rejected.

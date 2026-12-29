@@ -184,7 +184,8 @@ type App struct {
 	pendingWork  func() any
 	workInFlight int
 
-	pendingCmd tea.Cmd
+	pendingCmd        tea.Cmd
+	pendingGitWarning string
 
 	boardReadSeq      uint64
 	boardInFlightSeq  uint64

@@ -1,4 +1,8 @@
 {
+  "remote.git_missing": "Git not found. Install Git {{.V0}} or later and add it to PATH.",
+  "remote.git_version_unknown": "Could not detect Git. Check git --version.",
+  "remote.git_legacy_paths": "Git {{.V0}} may misread paths. Auto-merge is limited. Upgrade to Git {{.V1}}+.",
+  "remote.git_legacy_merge": "Git {{.V0}} limits auto-merge. Upgrade to Git {{.V1}} or later.",
   "remote.local_binding_mismatch": "This checkout is not the local repository bound to the project",
   "remote.local_git_unverified": "Git could not verify the requested local commit or reference",
   "remote.local_git_ref_conflict": "The local evidence reference already contains another commit",

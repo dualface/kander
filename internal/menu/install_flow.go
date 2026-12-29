@@ -39,6 +39,7 @@ type PostV1GuideResult struct {
 }
 
 type StartupInstallOutcome struct {
+	RanDoctor      bool
 	Confirmed      bool
 	V1Guided       bool
 	Cancelled      bool
@@ -129,7 +130,7 @@ func runInstallFlowOutcome(ui install.WizardUI, handoff bool) (int, StartupInsta
 		SavePendingV1Migration(preSummary, backupPath)
 	}
 	printBinaryResult(result, in.Upgrade)
-	outcome := StartupInstallOutcome{Confirmed: true}
+	outcome := StartupInstallOutcome{Confirmed: true, RanDoctor: true}
 	if (in.V1Upgrade || pending) && PostV1InstallGuide != nil && !v1MigrationGuided() {
 		cwd, _ := os.Getwd()
 		guide := PostV1InstallGuide(ui, PostV1GuideInput{
