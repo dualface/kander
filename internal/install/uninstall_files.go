@@ -446,7 +446,14 @@ func holdUninstallUpdateLock(items []UninstallItem) (func(), error) {
 		if err != nil {
 			return nil, err
 		}
-		file, err := kfs.OpenExistingLockFile(anchor, item.Path)
+		open := kfs.OpenExistingLockFile
+		if runtime.GOOS == "windows" {
+			open = kfs.OpenRegularFileIfExists
+		}
+		file, err := open(anchor, item.Path)
+		if kfs.IsSharingViolation(err) {
+			return nil, errors.New(config.Text("gc.client_locked", item.Path))
+		}
 		if err != nil || file == nil {
 			return nil, err
 		}
