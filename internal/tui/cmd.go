@@ -151,14 +151,12 @@ func Run() int {
 	if !skipStartup {
 		recordInteractiveEnv()
 	}
-	// The install wizard and first-launch doctor already report Git.
 	var gitWarning string
 	if !postInstall && !firstDoctor && !installOutcome.RanDoctor {
 		gitWarning = remote.GitVersionWarning()
 	}
 	code := launchBoardSession(cwd, configExists, postInstall, firstUpgrade, startupCheck, startupDecision, installOutcome, true, gitWarning)
 	if code != 0 && gitWarning != "" {
-		// A failed project open never reaches the board's status bar.
 		fmt.Fprintln(os.Stderr, gitWarning)
 	}
 	return code
@@ -289,7 +287,10 @@ func launchBoardSession(
 	}
 	if app.importLaunchWizard {
 		outcome := runStartupWizard(startupCheck)
-		return launchBoardSession(cwd, configExists, postInstall, false, menu.StartupInstall{}, nil, outcome, false, "")
+		if outcome.RanDoctor {
+			gitWarning = ""
+		}
+		return launchBoardSession(cwd, configExists, postInstall, false, menu.StartupInstall{}, nil, outcome, false, gitWarning)
 	}
 	if app.importExitMessage != "" {
 		fmt.Fprintln(doctorAckOut, app.importExitMessage)

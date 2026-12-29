@@ -612,3 +612,48 @@ func TestStartupGitVersionWarning(t *testing.T) {
 	app.takePending()
 	testassert.Eq(t, app.transientNotice(), "")
 }
+
+func TestStartupGitVersionAfterImportWizard(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome menu.StartupInstallOutcome
+	}{
+		{"cancelled", menu.StartupInstallOutcome{}},
+		{"checked during install", menu.StartupInstallOutcome{Confirmed: true, RanDoctor: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cwd, _ := setupStartupRun(t, startupRunOpts{writeConfig: true, skipInstall: true})
+			bindStartupService(t)
+			t.Setenv("PATH", t.TempDir())
+			stubDoctorAck(t)
+			stubImportHooks(t, func(context.Context, menu.AutoImportInspectOptions) (menu.AutoImportDecision, error) {
+				return sampleAutoImportDecision(cwd), nil
+			}, nil, nil, func(string) install.V1Detection { return install.V1Detection{Detected: true} })
+			stubStartupInstall(t, menu.StartupInstall{Enter: true, StepsPending: true}, false)
+			runStartupInstall = nil
+			old := runStartupInstallResult
+			t.Cleanup(func() { runStartupInstallResult = old })
+			runStartupInstallResult = func() menu.StartupInstallOutcome { return tc.outcome }
+
+			want := config.Text("remote.git_missing", "2.38")
+			boards := 0
+			runBoardTUI = func(app *App) error {
+				boards++
+				app.takePending()
+				if boards == 1 {
+					testassert.Eq(t, app.pendingGitWarning, want)
+					app.HandleKey("o")
+					return nil
+				}
+				if tc.outcome.RanDoctor {
+					testassert.NotEq(t, app.transientNotice(), want)
+				} else {
+					testassert.Eq(t, app.transientNotice(), want)
+				}
+				return nil
+			}
+			testassert.Eq(t, Run(), 0)
+			testassert.Eq(t, boards, 2)
+		})
+	}
+}

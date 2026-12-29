@@ -14,8 +14,6 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// GitVersionWarning is advisory. Keep the probe independent of the caller's
-// operation budget and never include subprocess diagnostics in the notice.
 func GitVersionWarning() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -37,8 +35,6 @@ func checkGitVersion(ctx context.Context) string {
 	return gitVersionWarning(strings.TrimSpace(result.Stdout))
 }
 
-// Compare only the upstream version, without the Git for Windows build
-// number or the Apple Git build identifier.
 var gitVersionLine = regexp.MustCompile(`^git version ([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:\.windows\.[0-9]+| \(Apple Git-[0-9.]+\))?$`)
 
 func gitVersionWarning(line string) string {
