@@ -72,8 +72,12 @@ func deleteLoginValue(path, name string) error {
 	return key.DeleteValue(name)
 }
 
-func loginCommand(spec Spec) string {
-	return `"` + spec.Executable + `" service run --login ` + string(spec.Kind)
+func loginCommand(spec Spec) (string, error) {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", err
+	}
+	return `"` + filepath.Join(dir, "conhost.exe") + `" --headless "` + spec.Executable + `" service run --login ` + string(spec.Kind), nil
 }
 
 func (s loginTasks) definition(k Kind) (marker, bool, error) {
@@ -89,8 +93,15 @@ func (s loginTasks) definition(k Kind) (marker, bool, error) {
 	if !found && !stored {
 		return marker{}, false, nil
 	}
+	if !found {
+		return marker{}, false, &ForeignError{Location: `HKCU\` + s.definitions + `\` + name}
+	}
 	m, ok := decodeMarker([]byte(text))
-	if !ok || m.Kind != k || m.Schema != schtasksMarkerSchema || validate(m.Spec, `"`) != nil || !filepath.IsAbs(m.Executable) || loginCommand(m.Spec) != command {
+	expected, err := loginCommand(m.Spec)
+	if err != nil {
+		return marker{}, false, err
+	}
+	if !ok || m.Kind != k || m.Schema != schtasksMarkerSchema || validate(m.Spec, `"`) != nil || !filepath.IsAbs(m.Executable) || expected != command {
 		return marker{}, false, &ForeignError{Location: s.loginLocation(k)}
 	}
 	return m, true, nil
@@ -158,7 +169,10 @@ func (s loginTasks) write(ctx context.Context, k Kind, data []byte) error {
 	if !ok || m.Kind != k {
 		return errors.New("invalid Windows service definition")
 	}
-	command := loginCommand(m.Spec)
+	command, err := loginCommand(m.Spec)
+	if err != nil {
+		return errors.Join(taskErr, err)
+	}
 	if len(utf16.Encode([]rune(command))) >= 260 {
 		return errors.Join(taskErr, fmt.Errorf("Run command exceeds the Windows limit for %s", k))
 	}
@@ -170,7 +184,7 @@ func (s loginTasks) write(ctx context.Context, k Kind, data []byte) error {
 	if err = saveLoginValue(s.definitions, name, text); err != nil {
 		return errors.Join(taskErr, err)
 	}
-	if existing && loginCommand(old.Spec) == command {
+	if existing && old.Executable == m.Executable {
 		return nil
 	}
 	if err = saveLoginValue(s.runKey, name, command); err != nil {
@@ -184,7 +198,7 @@ func (s loginTasks) write(ctx context.Context, k Kind, data []byte) error {
 }
 
 func (s loginTasks) start(ctx context.Context, k Kind) error {
-	m, found, err := s.definition(k)
+	_, found, err := s.definition(k)
 	if err != nil {
 		return err
 	}
@@ -194,9 +208,6 @@ func (s loginTasks) start(ctx context.Context, k Kind) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
-	}
-	if !samePath(exe, m.Executable) {
-		return &ForeignError{Location: s.loginLocation(k)}
 	}
 	cmd := exec.CommandContext(ctx, exe, "service", "run", "--login", string(k))
 	out, err := cmd.CombinedOutput()

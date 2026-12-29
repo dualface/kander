@@ -56,7 +56,11 @@ func TestLoginTaskFallback(t *testing.T) {
 			if err := s.write(ctx, k, data); err != nil {
 				t.Fatal(err)
 			}
-			if line, ok, err := loginValue(s.runKey, s.task(k)); err != nil || !ok || line != loginCommand(spec) {
+			want, err := loginCommand(spec)
+			if err != nil || !strings.Contains(want, "--headless") {
+				t.Fatalf("login: %s, %v", want, err)
+			}
+			if line, ok, err := loginValue(s.runKey, s.task(k)); err != nil || !ok || line != want {
 				t.Fatalf("run %q: %v", line, err)
 			}
 			got, found, err := s.read(ctx, k)
@@ -105,5 +109,17 @@ func TestLoginTaskRefusesAmbiguousOwner(t *testing.T) {
 	}
 	if got, _, _ := loginValue(s.runKey, s.task(k)); got != "other" {
 		t.Fatal("changed foreign login")
+	}
+}
+
+func TestLoginTaskChineseQueryOutput(t *testing.T) {
+	for _, tc := range []struct{ raw, msg string }{
+		{"\xb4\xed\xce\xf3: \xcf\xb5\xcd\xb3\xd5\xd2\xb2\xbb\xb5\xbd\xd6\xb8\xb6\xa8\xb5\xc4\xce\xc4\xbc\xfe\xa1\xa3", "错误: 系统找不到指定的文件。"},
+		{"\xb4\xed\xce\xf3: \xbe\xdc\xbe\xf8\xb7\xc3\xce\xca\xa1\xa3", "错误: 拒绝访问。"},
+	} {
+		out := decodeTaskError([]byte(tc.raw), 936)
+		if !strings.HasSuffix(commandError("schtasks", []string{"/Query"}, out, errors.New("failed")).Error(), tc.msg) {
+			t.Fatalf("query output %q", out)
+		}
 	}
 }

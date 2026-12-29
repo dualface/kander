@@ -2,6 +2,7 @@ package servicecmd
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -236,6 +237,12 @@ func inspect(ctx context.Context, kind svcinstall.Kind) Status {
 	st := Status{Service: string(kind), Manager: svcinstall.Manager(), Location: svcinstall.Location(kind), Warnings: []string{}}
 	inst, found, err := svcinstall.Lookup(ctx, kind)
 	if err != nil {
+		var foreign *svcinstall.ForeignError
+		if errors.As(err, &foreign) {
+			st.Foreign = true
+			st.Location = foreign.Location
+			st.Manager = svcinstall.ManagerAt(foreign.Location)
+		}
 		st.Warnings = append(st.Warnings, err.Error())
 		return st
 	}

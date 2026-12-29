@@ -207,6 +207,10 @@ func TestLoginTaskLaunchesManagedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(envTestServiceRunHelper, "1")
+	oldExe, oldGlobal := serviceRunExecutable, globalEntry
+	t.Cleanup(func() { serviceRunExecutable, globalEntry = oldExe, oldGlobal })
+	serviceRunExecutable = func() (string, error) { return filepath.Join(t.TempDir(), "installer.exe"), nil }
+	globalEntry = func() (string, error) { return exe, nil }
 	for _, k := range svcinstall.Kinds {
 		t.Run(string(k), func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "A & B")

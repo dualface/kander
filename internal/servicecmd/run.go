@@ -165,10 +165,14 @@ func serviceRunEnv(env []string, foldCase bool, clientHome string) []string {
 }
 
 func runService(logPath, clientHome string, targetArgs []string) int {
-	return launchService(logPath, clientHome, targetArgs, false)
+	exe, err := serviceRunExecutable()
+	if err != nil {
+		return command.Fail(err)
+	}
+	return launchService(exe, logPath, clientHome, targetArgs, false)
 }
 
-func launchService(logPath, clientHome string, targetArgs []string, detach bool) int {
+func launchService(exe, logPath, clientHome string, targetArgs []string, detach bool) int {
 	workDir := filepath.Dir(logPath)
 	if err := os.MkdirAll(filepath.Dir(workDir), 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, "kander service run:", err)
@@ -180,12 +184,6 @@ func launchService(logPath, clientHome string, targetArgs []string, detach bool)
 	}
 	log, err := fs.OpenAppendFile(workDir, logPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "kander service run:", err)
-		return 1
-	}
-	exe, err := serviceRunExecutable()
-	if err != nil {
-		_ = log.Close()
 		fmt.Fprintln(os.Stderr, "kander service run:", err)
 		return 1
 	}
@@ -226,9 +224,28 @@ func runLogin(k svcinstall.Kind, inst svcinstall.Installed) int {
 	if err != nil {
 		return command.Fail(err)
 	}
-	if inst.Manager != svcinstall.LoginManager || !inst.Managed || !strings.EqualFold(exe, s.Executable) ||
+	if !sameLoginExecutable(exe, s.Executable) {
+		entry, entryErr := globalEntry()
+		if entryErr != nil || !sameLoginExecutable(entry, s.Executable) {
+			return command.Fail(&svcinstall.ForeignError{Location: inst.Location})
+		}
+		exe = entry
+	}
+	if inst.Manager != svcinstall.LoginManager || !inst.Managed ||
 		!isValidLogPath(s.LogPath) || (s.ClientHome != "" && !isValidAbsPath(s.ClientHome)) || !validServiceTargetArgs(s.Args) || s.Args[0] != string(k) {
 		return command.Fail(&svcinstall.ForeignError{Location: inst.Location})
 	}
-	return launchService(s.LogPath, s.ClientHome, s.Args, true)
+	return launchService(exe, s.LogPath, s.ClientHome, s.Args, true)
+}
+
+func sameLoginExecutable(a, b string) bool {
+	if samePath(a, b) {
+		return true
+	}
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	return err == nil && os.SameFile(ai, bi)
 }
