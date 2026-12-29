@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/servicecmd"
 	"github.com/dualface/kander/v2/internal/svcinstall"
 )
@@ -55,5 +56,32 @@ func TestServiceFailureKeepsExistingDefinitionAndStopContext(t *testing.T) {
 	out := setupService(t.Context(), k, servicecmd.ServerOptions{}, "", &steps)
 	if out.Err == nil || out.Err.Error() == "stop denied" || !strings.Contains(out.Err.Error(), "stop denied") {
 		t.Fatalf("lost stop context: %v", out.Err)
+	}
+}
+
+func TestDoctorReportsEachRemoteFailureOnce(t *testing.T) {
+	newSetupEnv(t)
+	stubServices(t, &fakeServices{})
+	probeServer = func(string) (api.VersionInfo, error) {
+		return api.VersionInfo{}, errors.New("probe refused")
+	}
+	var steps SetupResult
+	lines := CaptureReport(func() {
+		doctorChecks(doctorRun{Source: SetupInstall, Server: otherServer}, &steps)
+	})
+	if steps.Completed || len(steps.Failures) != 1 || !strings.Contains(steps.Failures[0], "probe refused") {
+		t.Fatalf("steps %v, completed=%v", steps.Failures, steps.Completed)
+	}
+	count := 0
+	for _, line := range lines {
+		if strings.Contains(line.Text, "probe refused") {
+			count++
+			if line.Level != LevelError || !strings.Contains(line.Text, otherServer.URL) {
+				t.Fatalf("remote error %+v", line)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("remote failure reported %d times", count)
 	}
 }

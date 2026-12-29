@@ -135,7 +135,7 @@ func setupServicesWith(choice ServerChoice, quietProgress bool, r *SetupResult) 
 	if choice.Mode == ServerModeRemote {
 		server := remoteServer(ctx, choice.URL)
 		if server.Err != nil {
-			r.fail(errors.New(config.Text("setup.server_check_failed", choice.URL, server.Err.Error())))
+			r.serviceFailure(errors.New(config.Text("setup.server_check_failed", choice.URL, server.Err.Error())))
 		}
 		out = append(out, server)
 	}
@@ -377,7 +377,7 @@ func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 			healthy = reportBackgroundWorker() && healthy
 		case o.Remote && o.Err != nil:
 			healthy = false
-			warning(serviceLine(label, config.Text("setup.server_unreachable", o.URL), o.Err.Error()))
+			failure(serviceLine(label, config.Text("setup.server_unreachable", o.URL), o.Err.Error()))
 		case o.Remote:
 			success(serviceLine(label, config.Text("setup.server_remote", o.URL),
 				config.Text("setup.server_answer", o.Server.ServerVersion, o.Server.Protocol)))
