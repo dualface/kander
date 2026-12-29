@@ -29,7 +29,7 @@ func (s schtasks) location(k Kind) string { return `\` + s.task(k) }
 func (s schtasks) schtasks(ctx context.Context, args ...string) ([]byte, error) {
 	out, err := s.run(ctx, "schtasks", args...)
 	if err != nil {
-		return out, commandError("schtasks", args, out, err)
+		return out, commandError("schtasks", args, taskErrorOutput(out), err)
 	}
 	return out, nil
 }

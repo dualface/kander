@@ -175,7 +175,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 		return InstallResult{}, err
 	}
 	result := InstallResult{Service: string(kind), Manager: svcinstall.Manager(), Location: prepared.Location,
-		Executable: s.Executable, Args: s.Args, ClientHome: s.ClientHome, Changed: prepared.Changed}
+		Executable: s.Executable, Args: s.Args, ClientHome: s.ClientHome}
 	deferEnsureLogForUpgrade := !svcinstall.ManagerStops() && prepared.Found && prepared.Changed && sameServiceLog(prepared.Previous.LogPath, s.LogPath)
 	if !deferEnsureLogForUpgrade {
 		if err := ensureLog(ctx, s); err != nil {
@@ -243,6 +243,7 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 		if err := prepared.Write(opCtx); err != nil {
 			return result, err
 		}
+		result.Changed = true
 	}
 	refTime := time.Now().UTC()
 	startedNew := false

@@ -158,9 +158,11 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 		}
 		healthy = servicesHealthy && healthy
 		setSection(sectionFiles)
-		for _, item := range steps.Failures {
+		for i, item := range steps.Failures {
 			healthy = false
-			failure(item)
+			if !slices.Contains(steps.reportedFailures, i) {
+				failure(item)
+			}
 		}
 	}
 	enterSection(sectionHost)

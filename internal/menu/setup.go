@@ -76,6 +76,7 @@ type SetupResult struct {
 	Files            []FileRecord
 	Services         []ServiceOutcome
 	Failures         []string
+	reportedFailures []int
 	Pending          []string
 	Cleanup          install.LegacyCleanup
 	ConfigChanges    []string
