@@ -168,6 +168,10 @@ func TestMoveReclaimRefusesBlankDecisionWithoutFallingBackToClaim(t *testing.T) 
 }
 
 func TestMoveReclaimCallsProtocol7ReclaimAndPreservesExecutionEnv(t *testing.T) {
+	isolateGlobalGit(t)
+	repo := t.TempDir()
+	deliveryGit(t, repo, "init")
+	t.Chdir(repo)
 	var at atomic.Int64
 	at.Store(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC).UnixNano())
 	var takeoverCalls, reclaimCalls atomic.Int32
