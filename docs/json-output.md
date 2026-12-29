@@ -1,6 +1,6 @@
 # Structured JSON output
 
-Every command except the bare `kander`, `web`, and the internal `worker` accepts the global flag `--json`. It is declared once, on the root command, next to `--lang`; no command declares it again and no Syntax line of a contract lists it. The result of a command with `--json` is for an agent or a program to parse, never for a person to read. Non-exempt commands bind the configured language before startup notices and their command body. Argument errors occur before that binding and keep their existing flag/environment language; `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, `host retirement`, `server retirement`, internal `service run`, `guard-write`, and foreground server commands keep their existing language handling.
+Every command except the bare `kander`, `web`, and the internal `worker` accepts the global flag `--json`. It is declared once, on the root command, next to `--lang`; no command declares it again and no Syntax line of a contract lists it. The result of a command with `--json` is for an agent or a program to parse, never for a person to read. Non-exempt commands bind the configured language before startup notices and their command body. Argument errors occur before that binding and keep their existing flag/environment language; `version`, `help`, `install`, `uninstall`, `update` without a task ID, `worker`, `host forget`, `host retirement`, `server retirement`, internal `service run`, `guard-write`, and foreground server commands keep their existing language handling.
 
 ## Output convention
 
@@ -39,6 +39,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `start_order_unsupported` | 1 | `start --host`, `host list`, `order show`, `order cancel`: the server has no host and start order routes; upgrade the server |
 | `server_not_running` | 1 | `server status` found no server |
 | `server_in_use` | 1 | Offline `hook replay --scope server` or `server` maintenance while `kander server` holds `server.lock` |
+| `update_failed` | 1 | `update` without a task ID could not upgrade the installation or open the Store |
 | `service_foreign_definition` | 1 | `service install` or `service uninstall`: an existing service unit is managed outside Kander |
 | `service_startup_disabled_by_user` | 1 | MSIX `service install`: Windows `StartupTask` is disabled by the user in Windows Settings or Task Manager |
 | `service_startup_disabled_by_policy` | 1 | MSIX `service install`: Windows `StartupTask` is disabled by group policy |
@@ -107,7 +108,7 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `launch_blocked_dialog` | failed `start` or takeover `resume` | A failure screen matches a startup dialog rule; gives its reason and outcome-specific next step, even if the diagnostic cannot be saved |
 | `launch_diagnostics` | failed `start` or takeover `resume` | Stable launch failure code and absolute path of the host-private diagnostic file |
 | `project_rules_check_skipped` | `start` | The executing agent is not checked for the project reference: it is not a built-in agent with a project rules file |
-| `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `worker`, `host forget`, `host retirement`, `server retirement`, internal `service run`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
+| `project_install_retired` | every command except `version`, `help`, `install`, `uninstall`, `update` without a task ID, `worker`, `host forget`, `host retirement`, `server retirement`, internal `service run`, the foreground server, and `guard-write` | The binary runs from a retired project install; it uses the global paths, and `kander doctor` cleans up |
 | `check_diagnostic` | `check` | An error of the structural check; it makes the exit code 1 |
 | `check_warning` | `check` | A warning of the structural check: a review plan target that differs from its batch and concerns only cards in `done`, `archived` or `trash`; it does not change the exit code |
 | `launch_warning` | `start`, `resume`, `issue triage` | A warning of the launch |

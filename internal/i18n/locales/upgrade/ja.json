@@ -1,6 +1,12 @@
 {
+  "upgrade.archive": "Kander アーカイブが無効か、サイズ制限を超えています。",
+  "upgrade.checksum": "{{.V0}} の SHA-256 検証に失敗しました。",
   "upgrade.copy_failed": "コマンドのコピーに失敗しました: {{.V0}}",
   "upgrade.copy_ok": "アップグレードコマンドをクリップボードにコピーしました。",
+  "upgrade.current": "{{.V0}} · Kander {{.V1}} は最新です。",
+  "upgrade.development": "更新できるのはリリース版のみです（現在 {{.V0}}）。",
+  "upgrade.disabled": "このホストがインストールを管理しています。",
+  "upgrade.failed": "Kander の更新に失敗しました。{{.V0}}",
   "upgrade.help_entry": "アップグレード手順",
   "upgrade.keys_hint": "y コマンドをコピー · ↑↓ スクロール · Esc 閉じる",
   "upgrade.label_current": "現在のバージョン",
@@ -13,8 +19,14 @@
   "upgrade.note_manual_docs": "Homebrew を使用しない場合は、アップグレード手順を参照してください: {{.V0}}",
   "upgrade.note_recommend_brew": "今後のアップグレードを簡単にするため、Homebrew への移行を強く推奨します。未導入の場合は {{.V0}} からインストールしてください。",
   "upgrade.note_windows_powershell": "PowerShell（5.1 または 7）で実行してください。SHA-256 検証に成功した場合のみ kander.exe install を実行します。",
+  "upgrade.oversize": "更新ファイルがサイズ制限を超えています。",
   "upgrade.section_command": "アップグレードコマンド",
   "upgrade.section_notes": "注意事項",
   "upgrade.status_entry": "u 更新 {{.V0}}",
-  "upgrade.title": "新しいバージョンがあります"
+  "upgrade.store": "Microsoft Store を開きました。ストアで更新を確認し、Kander を更新してください。",
+  "upgrade.title": "新しいバージョンがあります",
+  "upgrade.unknown": "インストール元を確認できません。インストール済みの Kander またはパッケージマネージャーを使用してください。",
+  "upgrade.updated": "{{.V0}} · Kander を {{.V1}} から {{.V2}} に更新しました。kander を再起動して設定を完了してください。",
+  "upgrade.verify": "Kander のバージョンを確認できませんでした（{{.V0}}）。",
+  "upgrade.winget": "WinGet が管理しています。Kander を終了し、サービスを停止してから {{.V0}} を実行してください。"
 }

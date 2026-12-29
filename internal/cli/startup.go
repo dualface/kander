@@ -99,6 +99,8 @@ func startupExempt(c *cobra.Command) bool {
 		top = top.Parent()
 	}
 	switch top.Name() {
+	case "update":
+		return top.Flags().NArg() == 0
 	case "version", "help", "install", "uninstall", "worker", "guard-write":
 		return true
 	case "server":

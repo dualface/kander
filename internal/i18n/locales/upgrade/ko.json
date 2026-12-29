@@ -1,6 +1,12 @@
 {
+  "upgrade.archive": "Kander 압축 파일이 잘못되었거나 크기 제한을 초과했습니다.",
+  "upgrade.checksum": "{{.V0}}의 SHA-256 검증에 실패했습니다.",
   "upgrade.copy_failed": "명령을 복사하지 못했습니다: {{.V0}}",
   "upgrade.copy_ok": "업그레이드 명령을 클립보드에 복사했습니다.",
+  "upgrade.current": "{{.V0}} · Kander {{.V1}} 버전이 최신입니다.",
+  "upgrade.development": "릴리스 빌드만 업데이트할 수 있습니다(현재 {{.V0}}).",
+  "upgrade.disabled": "이 호스트가 설치를 관리합니다.",
+  "upgrade.failed": "Kander 업데이트에 실패했습니다. {{.V0}}",
   "upgrade.help_entry": "업그레이드 안내",
   "upgrade.keys_hint": "y 명령 복사 · ↑↓ 스크롤 · Esc 닫기",
   "upgrade.label_current": "현재 버전",
@@ -13,8 +19,14 @@
   "upgrade.note_manual_docs": "Homebrew를 사용하지 않으려면 업그레이드 가이드를 참고하세요: {{.V0}}",
   "upgrade.note_recommend_brew": "더 간편한 업그레이드를 위해 Homebrew로 전환하는 것을 적극 권장합니다. 필요하면 먼저 Homebrew를 설치하세요: {{.V0}}",
   "upgrade.note_windows_powershell": "PowerShell(5.1 또는 7)에서 명령을 실행하세요. kander.exe install을 실행하기 전에 SHA-256 체크섬을 검증합니다.",
+  "upgrade.oversize": "업데이트 다운로드가 크기 제한을 초과했습니다.",
   "upgrade.section_command": "업그레이드 명령",
   "upgrade.section_notes": "참고 사항",
   "upgrade.status_entry": "u 업데이트 {{.V0}}",
-  "upgrade.title": "업그레이드 가능"
+  "upgrade.store": "Microsoft Store를 열었습니다. 스토어에서 업데이트를 확인하고 Kander를 업데이트하세요.",
+  "upgrade.title": "업그레이드 가능",
+  "upgrade.unknown": "설치 출처를 확인할 수 없습니다. 설치된 Kander 또는 패키지 관리자를 사용하세요.",
+  "upgrade.updated": "{{.V0}} · Kander를 {{.V1}}에서 {{.V2}} 버전으로 업데이트했습니다. kander를 다시 실행해 설정을 완료하세요.",
+  "upgrade.verify": "Kander 버전을 확인할 수 없습니다({{.V0}}).",
+  "upgrade.winget": "WinGet에서 관리합니다. Kander를 종료하고 서비스를 중지한 후 {{.V0}} 명령을 실행하세요."
 }

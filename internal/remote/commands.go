@@ -24,6 +24,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/install"
 )
 
 type commandOutput struct{ diagnostic bool }
@@ -352,15 +353,29 @@ func claimFor(s *Session, task string) (*client.Claim, error) {
 func NewUpdateCommand() *cobra.Command {
 	var o updateOptions
 	c := command.RequireProject(&cobra.Command{
-		Use:  "update <task-id>",
-		Args: command.Args(1, 1),
-		PreRunE: func(c *cobra.Command, _ []string) error {
+		Use:  "update [task-id]",
+		Args: command.Args(0, 1),
+		PreRunE: func(c *cobra.Command, args []string) error {
+			c.Annotations[command.NeedsProject] = strconv.FormatBool(len(args) != 0)
+			if len(args) == 0 {
+				for _, name := range []string{"document", "file", "expect-revision", "contract-decision-file"} {
+					if c.Flags().Changed(name) {
+						return command.Args(1, 1)(c, args)
+					}
+				}
+				return nil
+			}
 			return command.First(
 				command.Required(c, "document", "file", "expect-revision"),
 				command.ValidateSingleStdin(o.file, o.decisionFile),
 			)
 		},
-		RunE: func(_ *cobra.Command, args []string) error { return runUpdate(args[0], o) },
+		RunE: func(c *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return install.RunUpdate(c.Context())
+			}
+			return runUpdate(args[0], o)
+		},
 	})
 	command.Once(c.Flags(), &o.document, "document", "")
 	command.Once(c.Flags(), &o.file, "file", "")
