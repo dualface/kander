@@ -208,8 +208,8 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 			err = stopServerProcess(ctx, url)
 		}
 		if err != nil {
-			outcome.Err = err
-			r.serviceFailure(errors.New(config.Text("setup.service_stop_failed", kind, err.Error())))
+			outcome.Err = errors.New(config.Text("setup.service_stop_failed", kind, err.Error()))
+			r.serviceFailure(outcome.Err)
 			return outcome
 		}
 		outcome.Restarted = true
@@ -222,7 +222,7 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 	_, existed, _ := lookupService(ctx, kind)
 	result, err := installService(ctx, kind, opts)
 	outcome.Result = result
-	if result.Location != "" && (err == nil || result.Changed) {
+	if result.Location != "" && (err == nil || result.Changed || existed) {
 		op := FileKeep
 		switch {
 		case result.Changed && existed:

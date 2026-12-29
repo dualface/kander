@@ -241,6 +241,11 @@ func Install(ctx context.Context, kind svcinstall.Kind, server ServerOptions) (I
 	}
 	if prepared.Changed {
 		if err := prepared.Write(opCtx); err != nil {
+			if svcinstall.ManagerStops() {
+				current, readErr := svcinstall.Prepare(opCtx, s)
+				result.Changed = readErr == nil && current.Found && !current.Changed
+				return result, errors.Join(err, readErr)
+			}
 			return result, err
 		}
 		result.Changed = true
