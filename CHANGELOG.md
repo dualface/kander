@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.0.6 — 2026-12-29
+
+- Windows — If Windows refuses to create a scheduled task and Kander confirms no task exists, the server and worker can run in the background and start at sign-in through the current user's Run key. Failed registration leaves existing processes running. Restart checks the executable before stopping the server, and service uninstall can clean up a definition left after its sign-in entry was removed.
+- Microsoft Store — Use `kander service install server` and `kander service install worker` to run local services at sign-in. Kander supervises each role separately. Startup is opt-in and respects Windows startup settings.
+- Diagnostics — Windows task errors display correctly in Chinese. Installation reports only actual service changes. Local service failures and unreachable remote servers each appear once in the doctor report.
+- Updates — Run `kander update` without a task ID to upgrade through your installation channel. Direct installs report interrupted downloads and clean up the update lock on uninstall. Card updates still take a task ID.
+
 ## v2.0.5 — 2026-12-28
 
 - Settings — The terminal and Web interfaces now show global defaults separately from project overrides and server policy. Editing global defaults leaves project policy untouched. The Web workflow chart follows the selected scope and keeps the selected task size when you switch scopes.
