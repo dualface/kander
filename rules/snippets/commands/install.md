@@ -48,7 +48,7 @@ kander install
 
 - A WinGet kander is the `kander.exe` of the portable package `Dualface.Kander` (releases) or `Dualface.Kander.Beta` (prereleases) in a package directory `<package ID>_<source ID>` directly below a default WinGet package root: `%LOCALAPPDATA%\Microsoft\WinGet\Packages` or `%ProgramFiles%\WinGet\Packages`. The running binary counts when it resolves there (for example through the `kander` alias in `WinGet\Links`); otherwise Kander searches the roots, `Dualface.Kander` before `Dualface.Kander.Beta`, reading only file metadata; it never runs the binary or `winget`. A root moved with `winget install --location` or the `portablePackageUserRoot`/`portablePackageMachineRoot` settings is not recognized, and such a kander counts as a direct install. Only Windows has one.
 - On a host with a WinGet kander, after a Homebrew kander, its package executable is the global entry: the services and a detached background worker start it, and the binary copy is never offered or performed.
-- Kander never updates itself. Homebrew (`brew update && brew upgrade <formula>`), WinGet (`winget upgrade --id <package ID>`), or the Store upgrades it.
+- Run `kander update` for the current installation channel. WinGet and Store packages remain managed by their distributor.
 - `winget` cannot replace or remove `kander.exe` while a kander process runs it: before `winget upgrade` or `winget uninstall`, quit every kander and remove the services with `kander service uninstall worker` (and `server`); after an upgrade, `kander doctor` installs them again. Run `kander uninstall` before `winget uninstall`.
 
 ## Output

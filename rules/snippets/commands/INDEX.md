@@ -2,7 +2,7 @@
 
 Read to `## Output`. Legacy groups: `snippets/legacy-group-conversion.md`.
 
-Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
+`kander help --json [<command>]` (`--lang`, `--json`).
 
 | Command | Purpose | Users | Contract |
 |---|---|---|---|
@@ -33,7 +33,7 @@ Help: `kander help --json [<command>]`; flags: `--lang`, `--json`.
 | `move` | Move | executor/creator | `snippets/commands/move.md` |
 | `pick` | Pick | creator | `snippets/commands/pick.md` |
 | `confirm` | Confirm | submitter | `snippets/commands/confirm.md` |
-| `update` | Publish | executor/creator | `snippets/commands/update.md` |
+| `update` | Upgrade/publish | user/executor/creator | `snippets/commands/update.md` |
 | `start` | Launch | creator | `snippets/commands/start.md` |
 | `resume` | Resume | user | `snippets/commands/resume.md` |
 | `notify` | Notification | user | `snippets/commands/notify.md` |
@@ -117,6 +117,7 @@ kander residual <record|triage> --schema
 kander move <task-id> <backlog|todo|working|review|done|archived|trash> [--owner <agent> [--decision <reference>]] [--result <result>] [--reason <reason> --decision <reference>] [--duplicate-of <task-id>] [--expect-revision <revision>] [--delivery-commit <full-SHA>]
 kander pick [task-id]
 kander confirm <task-id> --expect-revision <revision>
+kander update
 kander update <task-id> --document <relative-path> --file <UTF8-input> --expect-revision <revision> [--contract-decision-file <UTF8-decision>]
 kander start [--agent <configured-agent>] [--launcher <launcher>] [task-id]
 kander start --host <host> [--agent <configured-agent>] [--launcher <launcher>] [--timeout SECONDS] <task-id>

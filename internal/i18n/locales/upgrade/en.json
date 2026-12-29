@@ -1,6 +1,12 @@
 {
+  "upgrade.archive": "Invalid or oversized Kander archive.",
+  "upgrade.checksum": "SHA-256 verification failed for {{.V0}}.",
   "upgrade.copy_failed": "Failed to copy command: {{.V0}}",
   "upgrade.copy_ok": "Copied upgrade command to clipboard.",
+  "upgrade.current": "{{.V0}} · Kander {{.V1}} is up to date.",
+  "upgrade.development": "Only release builds can be updated (current build {{.V0}}).",
+  "upgrade.disabled": "This host manages its own installation.",
+  "upgrade.failed": "Kander update failed. {{.V0}}",
   "upgrade.help_entry": "Upgrade instructions",
   "upgrade.keys_hint": "y copy command · ↑↓ scroll · Esc close",
   "upgrade.label_current": "Current version",
@@ -13,8 +19,14 @@
   "upgrade.note_manual_docs": "Prefer not to use Homebrew? See the upgrade guide: {{.V0}}",
   "upgrade.note_recommend_brew": "Switching to Homebrew is strongly recommended for simpler upgrades. Install Homebrew first if needed: {{.V0}}",
   "upgrade.note_windows_powershell": "Run the command in PowerShell (5.1 or 7). It verifies the SHA-256 checksum before running kander.exe install.",
+  "upgrade.oversize": "The update download exceeds the size limit.",
   "upgrade.section_command": "Upgrade command",
   "upgrade.section_notes": "Notes",
   "upgrade.status_entry": "u update {{.V0}}",
-  "upgrade.title": "Upgrade Available"
+  "upgrade.store": "Microsoft Store opened. Check for updates and update Kander there.",
+  "upgrade.title": "Upgrade Available",
+  "upgrade.unknown": "Cannot confirm the installation source. Run the installed Kander or use your package manager.",
+  "upgrade.updated": "{{.V0}} · Updated Kander from {{.V1}} to {{.V2}}. Restart Kander to finish setup.",
+  "upgrade.verify": "Could not verify the Kander version ({{.V0}}).",
+  "upgrade.winget": "WinGet manages this installation. Close Kander and stop its services, then run {{.V0}}"
 }

@@ -167,28 +167,41 @@ func SelectUpgradeTargetForInstall(method InstallMethod, formula, current, lates
 	}
 }
 
-func DetectInstallMethod() (InstallMethod, string) {
+type installation struct {
+	method     InstallMethod
+	path       string
+	formula    string
+	brewPrefix string
+	packageID  string
+}
+
+func runningInstallation() (installation, error) {
 	if Packaged() {
-		return InstallMethodStore, ""
+		return installation{method: InstallMethodStore}, nil
 	}
 	exe, err := lookupExecutable()
 	if err != nil {
-		return InstallMethodDirect, ""
+		return installation{}, err
 	}
 	resolved, err := filepath.EvalSymlinks(exe)
 	if err != nil {
-		resolved = exe
+		return installation{}, err
 	}
-	if _, formula, _, ok := cellarKander(resolved); ok {
-		return InstallMethodHomebrew, formula
+	if prefix, formula, _, ok := cellarKander(resolved); ok {
+		return installation{method: InstallMethodHomebrew, path: resolved, formula: formula, brewPrefix: prefix}, nil
 	}
-	if _, ok := wingetPackageOf(resolved); ok {
-		return InstallMethodWinget, ""
+	if wg, ok := FindWingetKander(); ok && sameResolvedFile(resolved, wg.Exe) {
+		return installation{method: InstallMethodWinget, path: resolved, packageID: wg.PackageID}, nil
 	}
-	if wg, ok := FindWingetKander(); ok && (sameResolvedFile(resolved, wg.Exe) || sameFile(resolved, wg.Exe)) {
-		return InstallMethodWinget, ""
+	return installation{method: InstallMethodDirect, path: resolved}, nil
+}
+
+func DetectInstallMethod() (InstallMethod, string) {
+	source, err := runningInstallation()
+	if err != nil {
+		return InstallMethodDirect, ""
 	}
-	return InstallMethodDirect, ""
+	return source.method, source.formula
 }
 
 type upgradeReleaseEntry struct {
@@ -303,14 +316,24 @@ func upgradePolicyDisabled() bool {
 func fetchUpgradeReleases(ctx context.Context) ([]byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, upgradeCheckTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, upgradeReleaseListURL, nil)
+	return fetchUpgradeFile(reqCtx, upgradeHTTPClient, upgradeReleaseListURL, maxUpgradeReleaseList)
+}
+
+func fetchUpgradeFile(ctx context.Context, client *http.Client, address string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
+	if address == upgradeReleaseListURL {
+		req.Header.Set("Accept", "application/vnd.github+json")
+	}
 	req.Header.Set("User-Agent", "kander/"+version.String())
-	resp, err := upgradeHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
+		var requestError *url.Error
+		if errors.As(err, &requestError) {
+			err = requestError.Err
+		}
 		return nil, fmt.Errorf("request upgrade check: %w", err)
 	}
 	defer resp.Body.Close()
@@ -320,12 +343,15 @@ func fetchUpgradeReleases(ctx context.Context) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("upgrade check returned HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxUpgradeReleaseList+1))
+	if resp.ContentLength > limit {
+		return nil, errors.New(config.Text("upgrade.oversize"))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("read upgrade check response: %w", err)
 	}
-	if int64(len(data)) > maxUpgradeReleaseList {
-		return nil, errors.New("upgrade check response exceeds size limit")
+	if int64(len(data)) > limit {
+		return nil, errors.New(config.Text("upgrade.oversize"))
 	}
 	return data, nil
 }

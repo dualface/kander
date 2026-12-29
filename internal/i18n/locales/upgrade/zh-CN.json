@@ -1,6 +1,12 @@
 {
+  "upgrade.archive": "Kander 压缩包无效或超出大小限制。",
+  "upgrade.checksum": "{{.V0}} 的 SHA-256 校验失败。",
   "upgrade.copy_failed": "复制指令失败：{{.V0}}",
   "upgrade.copy_ok": "已将升级指令复制到剪贴板。",
+  "upgrade.current": "{{.V0}} · Kander {{.V1}} 已是最新版本。",
+  "upgrade.development": "仅支持升级发布版本，当前为 {{.V0}}。",
+  "upgrade.disabled": "此宿主自行管理安装。",
+  "upgrade.failed": "Kander 升级失败。{{.V0}}",
   "upgrade.help_entry": "升级说明",
   "upgrade.keys_hint": "y 复制指令 · ↑↓ 滚动 · Esc 关闭",
   "upgrade.label_current": "当前版本",
@@ -13,8 +19,14 @@
   "upgrade.note_manual_docs": "如不想使用 Homebrew，可参考升级文档手动升级：{{.V0}}",
   "upgrade.note_recommend_brew": "强烈建议改用 Homebrew 安装以便后续升级。如果尚未安装 Homebrew，请先访问 {{.V0}} 安装。",
   "upgrade.note_windows_powershell": "请在 PowerShell（5.1 或 7）中执行上述指令；校验 SHA-256 通过后才会运行 kander.exe install。",
+  "upgrade.oversize": "升级下载超出大小限制。",
   "upgrade.section_command": "升级指令",
   "upgrade.section_notes": "注意事项",
   "upgrade.status_entry": "u 升级 {{.V0}}",
-  "upgrade.title": "有新版本可升级"
+  "upgrade.store": "已打开 Microsoft Store，请在商店中检查更新并升级 Kander。",
+  "upgrade.title": "有新版本可升级",
+  "upgrade.unknown": "无法确认安装来源。请运行已安装的 Kander 或使用对应的包管理器。",
+  "upgrade.updated": "{{.V0}} · Kander 已从 {{.V1}} 升级至 {{.V2}}。请重新运行 kander 完成设置。",
+  "upgrade.verify": "无法核实 Kander 版本（{{.V0}}）。",
+  "upgrade.winget": "此安装由 WinGet 管理。请退出 Kander 并停止其服务，再运行 {{.V0}}"
 }
