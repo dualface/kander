@@ -658,3 +658,157 @@ func TestMSIXPlatformUseForTestAndLookupIsolation(t *testing.T) {
 		t.Fatalf("ManagedForHome other home must be false: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestMSIXSupervisorSteadyStatePollingReducedAndStopResponsive(t *testing.T) {
+	p := (MSIXBackoffPolicy{}).normalized()
+	if p.ControlPollInterval != defaultMSIXControlPollInterval || p.RunningPollInterval != defaultMSIXRunningPollInterval {
+		t.Fatalf("unexpected default poll intervals: control=%v running=%v", p.ControlPollInterval, p.RunningPollInterval)
+	}
+	if p.RunningPollInterval <= p.ControlPollInterval {
+		t.Fatalf("steady-state running poll interval %v must exceed control poll interval %v", p.RunningPollInterval, p.ControlPollInterval)
+	}
+	clamped := (MSIXBackoffPolicy{ControlPollInterval: 2 * time.Second}).normalized()
+	if clamped.RunningPollInterval != 2*time.Second {
+		t.Fatalf("running poll interval must not be shorter than explicit control poll interval: got %v", clamped.RunningPollInterval)
+	}
+
+	var (
+		counting     atomic.Bool
+		controlReads atomic.Int64
+		storeReads   atomic.Int64
+	)
+	savedControlReader := msixCheckControlReader
+	savedStoreReader := msixCheckStoreReader
+	msixCheckControlReader = func(dir, expectedPFN string, kind Kind) (MSIXRoleControl, bool, error) {
+		if counting.Load() {
+			controlReads.Add(1)
+		}
+		return savedControlReader(dir, expectedPFN, kind)
+	}
+	msixCheckStoreReader = func(dir, expectedPFN, expectedTaskID string) (MSIXServiceStore, bool, error) {
+		if counting.Load() {
+			storeReads.Add(1)
+		}
+		return savedStoreReader(dir, expectedPFN, expectedTaskID)
+	}
+	t.Cleanup(func() {
+		msixCheckControlReader = savedControlReader
+		msixCheckStoreReader = savedStoreReader
+	})
+
+	api := &fakeStartupAPI{state: MSIXStartupDisabled}
+	exe := filepath.Join(t.TempDir(), "kander.exe")
+	mgr := &MSIXManager{
+		RootDir:           filepath.Join(t.TempDir(), "msix-services"),
+		PackageFamilyName: func() (string, bool) { return "Kander.LocalTest_pollrate", true },
+		Executable:        func() (string, error) { return exe, nil },
+		DefaultClientHome: func() (string, error) { return filepath.Join(t.TempDir(), "client"), nil },
+		StartupAPI:        api,
+		Backoff:           MSIXBackoffPolicy{},
+	}
+	srvCfg, wrkCfg := sampleMSIXConfigs(t)
+	if _, err := mgr.InstallServer(t.Context(), srvCfg, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.InstallWorker(t.Context(), wrkCfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu       sync.Mutex
+		children = map[Kind]*fakeChild{}
+		starts   = map[Kind]int{}
+	)
+	started := make(chan Kind, len(Kinds))
+	mgr.ChildStarter = func(_ context.Context, spec Spec) (MSIXChildProcess, error) {
+		mu.Lock()
+		starts[spec.Kind]++
+		ch := newFakeChild(9000+len(children), 0, nil, false)
+		children[spec.Kind] = ch
+		mu.Unlock()
+		started <- spec.Kind
+		return ch, nil
+	}
+	mgr.Runtime = map[Kind]MSIXRoleRuntime{
+		KindServer: {
+			Probe: func(context.Context, Spec) (MSIXProcessStatus, error) { return MSIXProcessStatus{}, nil },
+			Stop: func(context.Context, Spec) error {
+				mu.Lock()
+				ch := children[KindServer]
+				mu.Unlock()
+				if ch != nil {
+					ch.Finish(0, nil)
+				}
+				return nil
+			},
+		},
+		KindWorker: {
+			Probe: func(context.Context, Spec) (MSIXProcessStatus, error) { return MSIXProcessStatus{}, nil },
+			Stop: func(context.Context, Spec) error {
+				mu.Lock()
+				ch := children[KindWorker]
+				mu.Unlock()
+				if ch != nil {
+					ch.Finish(0, nil)
+				}
+				return nil
+			},
+		},
+	}
+
+	var supWG sync.WaitGroup
+	for _, kind := range Kinds {
+		supWG.Go(func() {
+			if err := mgr.SuperviseRole(t.Context(), kind, 0); err != nil {
+				t.Errorf("SuperviseRole(%s): %v", kind, err)
+			}
+		})
+	}
+	for range len(Kinds) {
+		<-started
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	const observeDuration = 1200 * time.Millisecond
+	counting.Store(true)
+	t0 := time.Now()
+	time.Sleep(observeDuration)
+	elapsed := time.Since(t0)
+	counting.Store(false)
+
+	ctrlCount := controlReads.Load()
+	storeCount := storeReads.Load()
+	totalReads := ctrlCount + storeCount
+	readsPerRolePerSec := float64(totalReads) / float64(len(Kinds)) / elapsed.Seconds()
+	baselineReadsPerRolePerSec := 2.0 / defaultMSIXControlPollInterval.Seconds()
+	t.Logf("steady-state roles=%d elapsed=%v control_reads=%d store_reads=%d reads_per_role_per_sec=%.2f baseline=%.2f",
+		len(Kinds), elapsed.Round(time.Millisecond), ctrlCount, storeCount, readsPerRolePerSec, baselineReadsPerRolePerSec)
+	if ctrlCount == 0 || storeCount == 0 {
+		t.Fatalf("expected steady-state polling to check control and store files: control=%d store=%d", ctrlCount, storeCount)
+	}
+	if readsPerRolePerSec >= baselineReadsPerRolePerSec/4 {
+		t.Fatalf("steady-state reads/role/s = %.2f is too high compared to baseline %.2f", readsPerRolePerSec, baselineReadsPerRolePerSec)
+	}
+
+	stopStart := time.Now()
+	stopped, err := mgr.StopRole(t.Context(), KindServer)
+	if err != nil || !stopped {
+		t.Fatalf("StopRole(server): stopped=%v err=%v", stopped, err)
+	}
+	rm, err := mgr.RemoveRole(t.Context(), KindWorker)
+	if err != nil || !rm.Removed || !rm.Stopped {
+		t.Fatalf("RemoveRole(worker): %+v err=%v", rm, err)
+	}
+	if d := time.Since(stopStart); d > 3*time.Second {
+		t.Fatalf("stop+remove took %v, expected well within timeout budget", d)
+	}
+	supWG.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, kind := range Kinds {
+		if starts[kind] != 1 {
+			t.Fatalf("role %s starts=%d want 1 (no late restart)", kind, starts[kind])
+		}
+	}
+}

@@ -25,6 +25,7 @@ const (
 	defaultMSIXMaxConsecutiveFailures = 5
 	defaultMSIXStableUptime           = 60 * time.Second
 	defaultMSIXControlPollInterval    = 50 * time.Millisecond
+	defaultMSIXRunningPollInterval    = 500 * time.Millisecond
 	defaultMSIXGracefulStopTimeout    = 10 * time.Second
 )
 
@@ -34,6 +35,7 @@ type MSIXBackoffPolicy struct {
 	MaxConsecutiveFailures int
 	StableUptime           time.Duration
 	ControlPollInterval    time.Duration
+	RunningPollInterval    time.Duration
 	GracefulStopTimeout    time.Duration
 }
 
@@ -55,6 +57,12 @@ func (p MSIXBackoffPolicy) normalized() MSIXBackoffPolicy {
 	}
 	if p.ControlPollInterval <= 0 {
 		p.ControlPollInterval = defaultMSIXControlPollInterval
+	}
+	if p.RunningPollInterval <= 0 {
+		p.RunningPollInterval = defaultMSIXRunningPollInterval
+	}
+	if p.RunningPollInterval < p.ControlPollInterval {
+		p.RunningPollInterval = p.ControlPollInterval
 	}
 	if p.GracefulStopTimeout <= 0 {
 		p.GracefulStopTimeout = defaultMSIXGracefulStopTimeout
@@ -564,11 +572,16 @@ func (m *MSIXManager) prepareRoleLaunch(ctx context.Context, dir, pfn string, ki
 	return spec, stopReason, shouldStop, err
 }
 
+var (
+	msixCheckControlReader = readMSIXControlFile
+	msixCheckStoreReader   = readMSIXStoreFile
+)
+
 func (m *MSIXManager) checkStopRequested(ctx context.Context, dir, pfn string, kind Kind, activeSeq uint64) (string, bool) {
 	if ctx.Err() != nil {
 		return "canceled", true
 	}
-	ctrl, found, err := readMSIXControlFile(dir, pfn, kind)
+	ctrl, found, err := msixCheckControlReader(dir, pfn, kind)
 	if err == nil && found {
 		if ctrl.Desired != MSIXRoleDesiredRun {
 			return cmp.Or(ctrl.Reason, string(ctrl.Desired)), true
@@ -577,7 +590,7 @@ func (m *MSIXManager) checkStopRequested(ctx context.Context, dir, pfn string, k
 			return "superseded", true
 		}
 	}
-	store, exists, err := readMSIXStoreFile(dir, pfn, m.taskID())
+	store, exists, err := msixCheckStoreReader(dir, pfn, m.taskID())
 	if err == nil && (!exists || !store.Roles.Has(kind)) {
 		return "removed", true
 	}
@@ -650,7 +663,7 @@ func (m *MSIXManager) watchRunningChild(
 		triggerStop(reason)
 		return
 	}
-	ticker := time.NewTicker(policy.ControlPollInterval)
+	ticker := time.NewTicker(policy.RunningPollInterval)
 	defer ticker.Stop()
 	for {
 		select {
