@@ -284,7 +284,7 @@ func (t localTransport) advanceBranch(ctx context.Context, dir, ref, commit, exp
 		return errTargetMoved
 	}
 	for _, name := range []string{"MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"} {
-		location, err := t.git(ctx, holder, "rev-parse", "--path-format=absolute", "--git-path", name)
+		location, err := GitAdminPath(ctx, t.git, holder, name)
 		if err != nil {
 			return checkoutBlocked(holder, err)
 		}

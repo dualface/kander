@@ -140,12 +140,12 @@ func (s *Session) TaskCheckout(ctx context.Context, task, dir string) (string, b
 		return "", false
 	}
 	root := filepath.Join(s.Home, "projects", projectNamespace(s.ServerURL, s.Info.ID))
-	own, err := gitCommand(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	own, err := gitCommonDir(ctx, gitCommand, dir)
 	if err != nil {
 		return "", false
 	}
 	for _, candidate := range s.recordedRepositories(root, task) {
-		common, err := gitCommand(ctx, candidate, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		common, err := gitCommonDir(ctx, gitCommand, candidate)
 		if err == nil && filepath.Clean(common) == filepath.Clean(own) {
 			return dir, true
 		}

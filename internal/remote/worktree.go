@@ -209,11 +209,11 @@ func inspectExecutionWorktree(ctx context.Context, dir string, value ExecutionWo
 		}
 	}
 	if registered {
-		common, err := gitCommand(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		common, err := gitCommonDir(ctx, gitCommand, dir)
 		if err != nil {
 			return false, true, err
 		}
-		actual, err := gitCommand(ctx, value.Path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		actual, err := gitCommonDir(ctx, gitCommand, value.Path)
 		if err != nil || filepath.Clean(common) != filepath.Clean(actual) {
 			return false, true, worktreeFailure()
 		}
@@ -318,7 +318,7 @@ func prepareProjectWorktreeDir(ctx context.Context, main, path string) error {
 		return err
 	}
 	if !ignored {
-		exclude, err := gitCommand(ctx, main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+		exclude, err := GitAdminPath(ctx, gitCommand, main, "info/exclude")
 		if err != nil {
 			return err
 		}

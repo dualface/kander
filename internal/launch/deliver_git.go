@@ -221,7 +221,7 @@ func syncCheckedOutDeliverTarget(ctx context.Context, holder, target, localTip, 
 		return deliverLocalSync{Status: deliverSyncNotSynced, Worktree: holder, Reason: t("deliver.sync_worktree_inaccessible", holder)}, false, nil
 	}
 	for _, name := range []string{"MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"} {
-		location, err := deliverGit(ctx, holder, "rev-parse", "--path-format=absolute", "--git-path", name)
+		location, err := remote.GitAdminPath(ctx, deliverGit, holder, name)
 		if err != nil {
 			return deliverLocalSync{Status: deliverSyncNotSynced, Worktree: holder, Reason: t("deliver.sync_worktree_inaccessible", holder)}, false, nil
 		}

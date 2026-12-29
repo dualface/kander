@@ -494,12 +494,12 @@ func (r *gcRun) retainedExecutions(w gcWorktree, launch gcLaunch) ([]RetainedExe
 }
 
 func (r *gcRun) worktreeRepository(ctx context.Context, w gcWorktree) (repo, reason string) {
-	common, err := r.git(ctx, w.intent.Path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := gitCommonDir(ctx, r.git, w.intent.Path)
 	if err != nil {
 		return "", config.Text("gc.client_not_worktree", w.intent.Path)
 	}
 	if r.opts.Checkout != "" {
-		own, err := r.git(ctx, r.opts.Checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		own, err := gitCommonDir(ctx, r.git, r.opts.Checkout)
 		if err != nil {
 			return "", err.Error()
 		}

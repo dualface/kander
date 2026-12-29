@@ -204,7 +204,7 @@ func (s *SharedHost) verifySharedCheckout(ctx context.Context, run sharedRun, fr
 	if err != nil || strings.TrimSuffix(string(back), "\n") != filepath.Join(run.Path, ".git") {
 		return errors.Join(err, sharedConflict())
 	}
-	branchLock, err := gitCommand(ctx, run.Path, "rev-parse", "--path-format=absolute", "--git-path", "refs/heads/"+run.Branch+".lock")
+	branchLock, err := GitAdminPath(ctx, gitCommand, run.Path, "refs/heads/"+run.Branch+".lock")
 	if err != nil || !filepath.IsAbs(branchLock) {
 		return errors.Join(err, sharedConflict())
 	}
