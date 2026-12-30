@@ -636,7 +636,7 @@ func TestHostRegistrationUnsafeOrigin(t *testing.T) {
 	}
 }
 
-func TestHeartbeatWarnsOnceForARenamedProject(t *testing.T) {
+func TestHeartbeatReportsRenamedProjectWithoutWarning(t *testing.T) {
 	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)
 	defer srv.Close()
@@ -652,13 +652,19 @@ func TestHeartbeatWarnsOnceForARenamedProject(t *testing.T) {
 	const origin = "https://example.invalid/app.git"
 	info, err := c.Register(t.Context(), "golf", origin)
 	testassert.NoErr(t, err)
+	otherInfo, err := c.Register(t.Context(), "other", "https://example.invalid/other.git")
+	testassert.NoErr(t, err)
 	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
 	testkit.RunGit(t, repo, "remote", "add", "origin", origin)
+	otherRepo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "other")))
+	testkit.RunGit(t, otherRepo, "remote", "add", "origin", "https://example.invalid/other.git")
 	bind := func(name string) {
 		testkit.WriteFile(t, filepath.Join(repo, config.OverlayFilename), `{"server":{"url":"`+hs.URL+`"},"project":{"name":"`+name+`","id":"`+info.ID+`"}}`)
 		testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(home, hs.URL, info.ID, name, repo, time.Now())))
 	}
 	bind("golf")
+	testkit.WriteFile(t, filepath.Join(otherRepo, config.OverlayFilename), `{"server":{"url":"`+hs.URL+`"},"project":{"name":"other","id":"`+otherInfo.ID+`"}}`)
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(home, hs.URL, otherInfo.ID, "other", otherRepo, time.Now())))
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	agent := &hostAgent{o: Options{Home: home, Logger: log, Version: func() string { return "test" }, HeartbeatWait: 0}, env: &environment{state: environmentState{source: envSourceInherited}}, workerID: "w-test", log: log}
@@ -668,27 +674,32 @@ func TestHeartbeatWarnsOnceForARenamedProject(t *testing.T) {
 		testassert.NoErr(t, err)
 		return result.Host.Projects
 	}
-	testassert.Len(t, reported(), 1)
+	projects := reported()
+	testassert.Len(t, projects, 2)
 	testassert.NoErr(t, testassert.ErrOf(c.Project(info.ID).Rename(t.Context(), client.NewKey(), api.ProjectRename{ExpectedName: "golf", NewName: "tennis"})))
 	for range 3 {
-		testassert.Len(t, reported(), 0)
+		projects = reported()
+		testassert.Len(t, projects, 2)
+		testassert.Eq(t, projects[0].ProjectID, info.ID)
+		testassert.Eq(t, projects[0].Project, "golf")
+		testassert.Eq(t, projects[1].ProjectID, otherInfo.ID)
+		testassert.Eq(t, projects[1].Project, "other")
 	}
-	testassert.Eq(t, strings.Count(logs.String(), "level=WARN"), 1, "%s", logs.String())
-	for _, part := range []string{"project_id=" + info.ID, "project=golf", "tennis"} {
-		testassert.Contains(t, logs.String(), part)
-	}
+	testassert.Eq(t, strings.Count(logs.String(), "level=WARN"), 0, "%s", logs.String())
 	bind("tennis")
-	projects := reported()
-	testassert.Len(t, projects, 1)
-	testassert.Eq(t, projects[0].ProjectID, info.ID)
-	testassert.Eq(t, projects[0].Project, "tennis")
+	projects = reported()
+	testassert.Len(t, projects, 2)
+	testassert.Eq(t, projects[0].ProjectID, otherInfo.ID)
+	testassert.Eq(t, projects[0].Project, "other")
+	testassert.Eq(t, projects[1].ProjectID, info.ID)
+	testassert.Eq(t, projects[1].Project, "tennis")
 	record, err := remote.ReadHostRecord(home)
 	testassert.NoErr(t, err)
 	reg, ok := registrationFor(record, c, info.ID)
 	testassert.True(t, ok && reg.Project == "tennis", "%+v", reg)
 	testkit.RunGit(t, repo, "remote", "set-url", "origin", "https://example.invalid/fork.git")
-	testassert.Len(t, reported(), 0)
-	testassert.Eq(t, strings.Count(logs.String(), "level=WARN"), 2, "%s", logs.String())
+	testassert.Len(t, reported(), 2)
+	testassert.Eq(t, strings.Count(logs.String(), "level=WARN"), 0, "%s", logs.String())
 }
 
 func TestHookProjectRootFollowsTheProjectID(t *testing.T) {

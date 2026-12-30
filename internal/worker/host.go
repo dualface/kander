@@ -3,6 +3,7 @@ package worker
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -53,7 +54,6 @@ type hostAgent struct {
 	activeOrders  int
 	checking      map[hostCheck]bool
 	known         map[string]string
-	unreported    map[string]string
 	reconcile     map[string]orderReconciliation
 	outcomes      map[string]*orderOutcome
 	loops         map[string]context.CancelFunc
@@ -227,32 +227,19 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 		return api.HostHeartbeatResult{}, nil, err
 	}
 	hb := api.HostHeartbeat{ClientID: id, Name: name, WorkerID: h.workerID, Version: h.o.Version(), Accepting: true, OrderProtocol: api.StartOrderProtocol, Projects: []api.HostProject{}}
+	selected := heartbeatRegistrations(record.Projects, url)
 	var liveLaunchers []string
-	probedLaunchers := false
-	for _, reg := range record.Projects {
-		if reg.ServerURL != url {
-			continue
-		}
-		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := remote.CheckRegistration(checkCtx, c, reg, h.o.Home)
-		undecided := remote.RegistrationUndecided(checkCtx, err)
-		cancel()
-		if undecided {
-			h.log.Debug("registered project could not be checked", "project_id", reg.EffectiveProjectID(), "project", reg.Project, "root", reg.Root, "error", err)
-			continue
-		}
-		h.noteRegistration(reg, err)
-		if err != nil {
-			continue
-		}
-		if !probedLaunchers {
-			liveLaunchers = h.liveBackgroundLaunchers(record)
-			probedLaunchers = true
-		}
-		project := api.HostProject{Project: reg.Project, ProjectID: reg.EffectiveProjectID(), Agents: []string{}, Launchers: slices.Clone(liveLaunchers)}
-		if scan, ok := record.ScanOf(url, reg.EffectiveProjectID()); ok {
+	if len(selected) > 0 {
+		liveLaunchers = h.liveBackgroundLaunchers(record)
+	}
+	for _, reg := range selected {
+		projectID := reg.EffectiveProjectID()
+		project := api.HostProject{Project: reg.Project, ProjectID: projectID, Agents: []string{}, Launchers: slices.Clone(liveLaunchers)}
+		if scan, ok := record.ScanOf(url, projectID); ok {
 			for _, agent := range scan.Agents {
-				project.Agents = append(project.Agents, agent.Name)
+				if api.ValidIdentity(agent.Name) {
+					project.Agents = append(project.Agents, agent.Name)
+				}
 			}
 		}
 		hb.Projects = append(hb.Projects, project)
@@ -263,23 +250,43 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 	return result, c, err
 }
 
-func (h *hostAgent) noteRegistration(reg remote.ProjectRegistration, err error) {
-	key := reg.ServerURL + "\x00" + reg.EffectiveProjectID()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if err == nil {
-		delete(h.unreported, key)
-		return
+func heartbeatRegistrations(projects []remote.ProjectRegistration, url string) []remote.ProjectRegistration {
+	var candidates []remote.ProjectRegistration
+	for _, reg := range projects {
+		if reg.ServerURL != url {
+			continue
+		}
+		if !api.ValidProjectName(reg.Project) || !api.ValidProjectID(reg.EffectiveProjectID()) {
+			continue
+		}
+		candidates = append(candidates, reg)
 	}
-	reason := err.Error()
-	if h.unreported[key] == reason {
-		return
+	slices.SortFunc(candidates, compareRegistrationPriority)
+	seenNames := make(map[string]bool, len(candidates))
+	seenIDs := make(map[string]bool, len(candidates))
+	selected := make([]remote.ProjectRegistration, 0, len(candidates))
+	for _, reg := range candidates {
+		id := reg.EffectiveProjectID()
+		if seenNames[reg.Project] || seenIDs[id] {
+			continue
+		}
+		seenNames[reg.Project] = true
+		seenIDs[id] = true
+		selected = append(selected, reg)
 	}
-	if h.unreported == nil {
-		h.unreported = map[string]string{}
-	}
-	h.unreported[key] = reason
-	h.log.Warn("registered project is not reported", "project_id", reg.EffectiveProjectID(), "project", reg.Project, "root", reg.Root, "server", reg.ServerURL, "error", reason)
+	slices.SortFunc(selected, func(a, b remote.ProjectRegistration) int {
+		return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.EffectiveProjectID(), b.EffectiveProjectID()))
+	})
+	return selected
+}
+
+func compareRegistrationPriority(a, b remote.ProjectRegistration) int {
+	return cmp.Or(
+		b.RegisteredAt.Compare(a.RegisteredAt),
+		strings.Compare(a.Project, b.Project),
+		strings.Compare(a.EffectiveProjectID(), b.EffectiveProjectID()),
+		strings.Compare(a.Root, b.Root),
+	)
 }
 
 func (h *hostAgent) liveBackgroundLaunchers(record remote.HostRecord) []string {
@@ -655,12 +662,16 @@ func (h *hostAgent) dropOutcome(id string) {
 }
 
 func registrationFor(record remote.HostRecord, c *client.Client, projectID string) (remote.ProjectRegistration, bool) {
+	var best remote.ProjectRegistration
+	found := false
 	for _, reg := range record.Projects {
 		if reg.EffectiveProjectID() == projectID && c.ServerURL() == reg.ServerURL {
-			return reg, true
+			if !found || compareRegistrationPriority(reg, best) < 0 {
+				best, found = reg, true
+			}
 		}
 	}
-	return remote.ProjectRegistration{}, false
+	return best, found
 }
 
 func startArguments(order api.StartOrder) []string {
