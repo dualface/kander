@@ -12,6 +12,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	maybeRunDeliverGitEnvCapture()
 	serveLineAgent()
 	serveFakeGit()
 	terminaltest.Main()
@@ -20,11 +21,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testtemp.Run(m))
 }
 
-// clearExecutionEnv drops the execution identity an executing agent session
-// carries. remote.Session picks only that execution's credential when the
-// variable is set, so the tests would depend on the runner's session; a test
-// that needs a value sets it with t.Setenv. It runs after the fake program
-// entry points so a re-entered child still sees the values a test passed.
 func clearExecutionEnv() {
 	for _, name := range []string{process.EnvExecutionID, process.EnvCoordinatorExecutionID} {
 		if err := os.Unsetenv(name); err != nil {
@@ -33,9 +29,6 @@ func clearExecutionEnv() {
 	}
 }
 
-// TestMainClearsInheritedExecutionEnv re-runs this test binary with both
-// execution identity variables set, so the regression shows up in an ordinary
-// run where the runner's session carries neither.
 func TestMainClearsInheritedExecutionEnv(t *testing.T) {
 	const childMarker = "KANDER_LAUNCH_TEST_EXECUTION_ENV_CHILD"
 	names := []string{process.EnvExecutionID, process.EnvCoordinatorExecutionID}

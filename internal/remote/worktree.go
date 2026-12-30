@@ -13,6 +13,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/statemachine/clientworktree"
 )
 
@@ -345,7 +346,7 @@ func prepareProjectWorktreeDir(ctx context.Context, main, path string) error {
 func gitIgnores(ctx context.Context, main, rel string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, GitCommandTimeout)
 	defer cancel()
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	env := process.NonInteractiveGitEnv(process.Environ())
 	result, err := probe.CaptureWithEnvDirLimit(ctx, "git", gitArgs(runtime.GOOS, []string{"check-ignore", "-q", "--no-index", "--", rel}), env, main, 1<<20)
 	if err != nil {
 		return false, newGitTransportError(err)

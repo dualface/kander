@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -87,7 +86,7 @@ func gitAncestorEnv(ctx context.Context, dir string, extra []string, source, tar
 	}
 	ctx, cancel := context.WithTimeout(ctx, GitCommandTimeout)
 	defer cancel()
-	result, err := probe.CaptureWithEnvDirLimit(ctx, "git", []string{"merge-base", "--is-ancestor", source, target}, append(append(process.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"), extra...), dir, 1<<20)
+	result, err := probe.CaptureWithEnvDirLimit(ctx, "git", []string{"merge-base", "--is-ancestor", source, target}, process.NonInteractiveGitEnv(process.Environ(), extra...), dir, 1<<20)
 	if err != nil {
 		return false, newGitTransportError(err)
 	}
@@ -335,7 +334,7 @@ func NormalizePatch(patch string) string {
 func commitPatch(ctx context.Context, dir, commit string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	env := process.NonInteractiveGitEnv(process.Environ())
 	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--full-index", "--no-renames", commit + "^1", commit, "--"}
 	result, err := probe.CaptureWithEnvDirLimit(ctx, "git", args, env, dir, replayPatchMaxSize)
 	if err != nil {

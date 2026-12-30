@@ -33,7 +33,7 @@ func gitCommand(ctx context.Context, dir string, args ...string) (string, error)
 func gitCommandEnv(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, GitCommandTimeout)
 	defer cancel()
-	env := append(append(process.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"), extra...)
+	env := process.NonInteractiveGitEnv(process.Environ(), extra...)
 	result, err := probe.CaptureWithEnvDirLimit(ctx, "git", gitArgs(runtime.GOOS, args), env, dir, 1<<20)
 	if err != nil {
 		return "", newGitTransportError(err)
@@ -343,7 +343,7 @@ func continuationFailure() error {
 }
 
 func continuationGit(ctx context.Context, dir string, args ...string) (string, error) {
-	result, err := probe.CaptureWithEnvDirLimit(ctx, "git", args, append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"), dir, continuationLimit)
+	result, err := probe.CaptureWithEnvDirLimit(ctx, "git", args, process.NonInteractiveGitEnv(process.Environ()), dir, continuationLimit)
 	if err != nil || result.Code != 0 || result.Overflow {
 		return "", continuationFailure()
 	}

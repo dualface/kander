@@ -13,6 +13,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	maybeRunGitEnvCapture()
 	maybeRunSpyGit()
 	clearExecutionEnv()
 	langtest.Clear()

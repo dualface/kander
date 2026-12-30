@@ -15,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 const maxDecisionInput = command.MaxJSONInputBytes
@@ -128,7 +129,7 @@ func runDecisionMode(id string, mode api.DecisionMode) error {
 func GitSubmitter(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	res, err := probe.CaptureWithEnvDirLimit(ctx, "git", []string{"config", "--null", "--get", "user.name"}, nil, "", 1<<20)
+	res, err := probe.CaptureWithEnvDirLimit(ctx, "git", []string{"config", "--null", "--get", "user.name"}, process.NonInteractiveGitEnv(process.Environ()), "", 1<<20)
 	if err != nil || res.Code != 0 || res.Overflow {
 		return ""
 	}

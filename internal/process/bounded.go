@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -126,26 +127,34 @@ func RunBounded(ctx context.Context, spec BoundedCommand) (BoundedResult, error)
 	return res, runErr
 }
 
-var gitDeterministicDefaults = []struct {
+type envDefault struct {
 	key   string
 	entry string
-}{
-	{"GIT_OPTIONAL_LOCKS", "GIT_OPTIONAL_LOCKS=0"},
+}
+
+var nonInteractiveGitDefaults = []envDefault{
 	{"GIT_TERMINAL_PROMPT", "GIT_TERMINAL_PROMPT=0"},
+	{"GCM_INTERACTIVE", "GCM_INTERACTIVE=never"},
+	{"GCM_GUI_PROMPT", "GCM_GUI_PROMPT=false"},
+	{"GIT_ASKPASS", "GIT_ASKPASS="},
+	{"SSH_ASKPASS", "SSH_ASKPASS="},
+	{"SSH_ASKPASS_REQUIRE", "SSH_ASKPASS_REQUIRE=never"},
+}
+
+var gitDeterministicDefaults = slices.Concat(nonInteractiveGitDefaults, []envDefault{
+	{"GIT_OPTIONAL_LOCKS", "GIT_OPTIONAL_LOCKS=0"},
 	{"GIT_NO_LAZY_FETCH", "GIT_NO_LAZY_FETCH=1"},
 	{"LC_ALL", "LC_ALL=C"},
 	{"LANG", "LANG=C"},
-}
+})
 
-func GitDeterministicEnv(base []string, extra ...string) []string {
-	strip := map[string]bool{
-		"GIT_OPTIONAL_LOCKS":  true,
-		"GIT_TERMINAL_PROMPT": true,
-		"GIT_NO_LAZY_FETCH":   true,
-		"LC_ALL":              true,
-		"LANG":                true,
-		"LC_MESSAGES":         true,
-		"LANGUAGE":            true,
+func mergeGitEnv(base []string, defaults []envDefault, stripOnly []string, extra []string) []string {
+	strip := make(map[string]bool, len(defaults)+len(stripOnly)+len(extra))
+	for _, item := range defaults {
+		strip[item.key] = true
+	}
+	for _, key := range stripOnly {
+		strip[key] = true
 	}
 	extraKeys := make(map[string]bool, len(extra))
 	for _, kv := range extra {
@@ -154,7 +163,7 @@ func GitDeterministicEnv(base []string, extra ...string) []string {
 		strip[upper] = true
 		extraKeys[upper] = true
 	}
-	env := make([]string, 0, len(base)+len(gitDeterministicDefaults)+len(extra))
+	env := make([]string, 0, len(base)+len(defaults)+len(extra))
 	for _, kv := range base {
 		key, _, _ := strings.Cut(kv, "=")
 		if strip[strings.ToUpper(key)] {
@@ -162,10 +171,18 @@ func GitDeterministicEnv(base []string, extra ...string) []string {
 		}
 		env = append(env, kv)
 	}
-	for _, item := range gitDeterministicDefaults {
+	for _, item := range defaults {
 		if !extraKeys[item.key] {
 			env = append(env, item.entry)
 		}
 	}
 	return append(env, extra...)
+}
+
+func NonInteractiveGitEnv(base []string, extra ...string) []string {
+	return mergeGitEnv(base, nonInteractiveGitDefaults, nil, extra)
+}
+
+func GitDeterministicEnv(base []string, extra ...string) []string {
+	return mergeGitEnv(base, gitDeterministicDefaults, []string{"LC_MESSAGES", "LANGUAGE"}, extra)
 }

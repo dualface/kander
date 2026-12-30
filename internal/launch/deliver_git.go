@@ -27,7 +27,7 @@ func deliverGitCapture(ctx context.Context, dir string, args ...string) (probe.R
 	if runtime.GOOS == "windows" {
 		gitArgs = append([]string{"-c", "core.longpaths=true"}, args...)
 	}
-	env := process.GitDeterministicEnv(process.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_MESSAGES=C", "LANGUAGE=")
+	env := process.GitDeterministicEnv(process.Environ(), "LC_MESSAGES=C", "LANGUAGE=")
 	return probe.CaptureWithEnvDirLimit(ctx, "git", gitArgs, env, dir, 4<<20)
 }
 

@@ -77,7 +77,7 @@ func gitExecProgram() string {
 func runGitRaw(ctx context.Context, dir string, args ...string) (probe.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, GitCommandTimeout)
 	defer cancel()
-	env := append(process.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_MESSAGES=C")
+	env := process.NonInteractiveGitEnv(process.Environ(), "LC_MESSAGES=C")
 	return probe.CaptureWithEnvDirLimit(ctx, gitExecProgram(), gitArgs(runtime.GOOS, args), env, dir, 1<<20)
 }
 
