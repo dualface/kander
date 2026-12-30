@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.0.8 — 2026-12-30
+
+- Project names — After a rename on another host, run `kander project rename --sync` to update this checkout and its local registrations. Kander looks up the saved project ID, so the command still works if another project has taken the old name.
+- Git remotes — Use `kander project rebind --remote <URL> --update-origin` to change the server binding and the local Git `origin` together. On other checkouts, run `kander project rebind --update-origin` to sync just `origin`. If verification fails before the local update, Kander explains what changed and gives a retry command.
+- Server moves — Run `kander project set-server <URL>` from the main worktree to reconnect to the same project on a different server. Kander checks the project and repository before updating local settings. If the old server is offline, you can supply the original creation time with `--expect-created-at`. Ctrl+C cancels the prompt or the final check even after a long wait.
+- Task sessions — Automatic dismissal waits for the agent's final report. To keep new standalone task sessions open, turn off **Auto-dismiss task agents on completion** in the terminal or Web execution settings, or set `"auto_dismiss": false` globally or per project.
+- Workers — Host heartbeats now report registered projects without running Git in each checkout. The worker checks the repository when a task starts. Background Git operations suppress credential prompts.
+- Windows — Background commands avoid flashing console windows. Kander rechecks the process count when a reviewer exits to avoid reporting processes that have already stopped.
+
 ## v2.0.7 — 2026-12-30
 
 - Git paths — Kander resolves relative Git paths from the checkout where Git ran. This fixes errors on older Git versions that returned `--path-format=absolute` as part of the path. On Git 2.31 and later, Kander keeps canonical paths for Windows junctions and mapped drives.
