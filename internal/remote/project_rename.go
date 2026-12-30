@@ -28,14 +28,15 @@ const (
 )
 
 type renameResult struct {
-	ProjectID    string   `json:"project_id"`
-	OldName      string   `json:"old_name"`
-	NewName      string   `json:"new_name"`
-	ServerURL    string   `json:"server_url"`
-	Unchanged    bool     `json:"unchanged"`
-	LocalSynced  bool     `json:"local_synced"`
-	UpdatedFiles []string `json:"updated_files,omitempty"`
-	SkippedDirs  []string `json:"skipped_directories,omitempty"`
+	ProjectID            string   `json:"project_id"`
+	OldName              string   `json:"old_name"`
+	NewName              string   `json:"new_name"`
+	ServerURL            string   `json:"server_url"`
+	Unchanged            bool     `json:"unchanged"`
+	LocalSynced          bool     `json:"local_synced"`
+	UpdatedFiles         []string `json:"updated_files,omitempty"`
+	SkippedDirs          []string `json:"skipped_directories,omitempty"`
+	currentConfigChanged bool
 }
 
 func newProjectRenameCommand() *cobra.Command {
@@ -128,20 +129,22 @@ func executeProjectRenameSync(ctx context.Context, home string, cfg *config.Conf
 		return renameResult{}, err
 	}
 	result := renameResult{
-		ProjectID:   info.ID,
-		OldName:     cfg.Project.Name,
-		NewName:     info.Name,
-		ServerURL:   serverURL,
-		SkippedDirs: local.skipped,
+		ProjectID:            info.ID,
+		OldName:              cfg.Project.Name,
+		NewName:              info.Name,
+		ServerURL:            serverURL,
+		SkippedDirs:          local.skipped,
+		currentConfigChanged: cfg.Project.Name != info.Name,
 	}
 	if len(local.stale) == 0 {
 		if !guard.MarkUnchanged(true) {
-			return result, command.Coded(CodeProjectChangeRefused, errors.New("project rename sync unchanged transition refused"))
+			return result, command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.rename_sync_unchanged_refused")))
 		}
 		result.Unchanged = true
 		return result, nil
 	}
 	previewOld := local.previewOldName(cfg.Project.Name, info.Name)
+	result.OldName = previewOld
 	if err := guard.Authorize(ctx, ProjectChangePrompt{
 		Yes:              yes,
 		NeedsYesText:     config.Text("project.rename_sync_needs_yes"),
@@ -679,7 +682,7 @@ func (r renameResult) report() error {
 }
 
 func (r renameResult) reportSync() error {
-	if !r.Unchanged && r.OldName != r.NewName {
+	if !r.Unchanged && r.currentConfigChanged && r.OldName != r.NewName {
 		remark("project_rename_followup", config.Text("project.rename_followup", r.NewName, r.OldName))
 	}
 	if command.JSON() {
@@ -688,7 +691,7 @@ func (r renameResult) reportSync() error {
 	switch {
 	case r.Unchanged:
 		fmt.Fprintln(stdout, config.Text("project.rename_sync_unchanged", r.NewName, r.ProjectID))
-	case r.OldName != r.NewName:
+	case r.currentConfigChanged && r.OldName != r.NewName:
 		fmt.Fprintln(stdout, config.Text("project.rename_synced", r.OldName, r.NewName, r.ProjectID))
 		fmt.Fprintln(stdout, config.Text("project.rename_local_synced"))
 	default:

@@ -63,7 +63,7 @@ func classifyProjectLookupError(ctx context.Context, err error) ProjectLookupSta
 
 func fetchProjectByID(ctx context.Context, c *client.Client, projectID string, strictID bool) (api.Project, ProjectLookupStatus, error) {
 	if projectID == "" || (strictID && !api.ValidProjectID(projectID)) {
-		return api.Project{}, ProjectLookupInvalidID, command.Coded(CodeProjectIDRequired, errors.New("persisted valid project ID is required"))
+		return api.Project{}, ProjectLookupInvalidID, command.Coded(CodeProjectIDRequired, errors.New(config.Text("project.guard_id_required")))
 	}
 	info, err := c.Project(projectID).Info(ctx)
 	if err != nil {
@@ -74,7 +74,7 @@ func fetchProjectByID(ctx context.Context, c *client.Client, projectID string, s
 	if !idOK || !nameOK {
 		return api.Project{}, ProjectLookupInvalidResponse, &api.Error{
 			Code:    api.CodeProjectMismatch,
-			Message: fmt.Sprintf("server returned invalid project identity %q (name %q) for requested project ID %q", info.ID, info.Name, projectID),
+			Message: config.Text("project.guard_invalid_identity", info.ID, info.Name, projectID),
 		}
 	}
 	return info, ProjectLookupReadable, nil
@@ -86,7 +86,7 @@ func LookupProjectByIDReadOnly(ctx context.Context, home, serverURL, projectID s
 		return ProjectLookupResult{
 			Status:    ProjectLookupInvalidID,
 			ServerURL: normalizedURL,
-			Err:       command.Coded(CodeProjectIDRequired, errors.New("persisted valid project ID is required")),
+			Err:       command.Coded(CodeProjectIDRequired, errors.New(config.Text("project.guard_id_required"))),
 		}
 	}
 	var clientID string
@@ -353,9 +353,9 @@ func (e *PartialLocalSyncError) Error() string {
 		parts = append(parts, fmt.Sprintf("%s: %v", f.Label, f.Err))
 	}
 	if len(e.Outcome.Succeeded) > 0 {
-		return fmt.Sprintf("local sync partially failed (updated: %s; failed: %s)", strings.Join(e.Outcome.Succeeded, ", "), strings.Join(parts, "; "))
+		return config.Text("project.guard_local_sync_partial_failed", strings.Join(e.Outcome.Succeeded, ", "), strings.Join(parts, "; "))
 	}
-	return fmt.Sprintf("local sync failed (%s)", strings.Join(parts, "; "))
+	return config.Text("project.guard_local_sync_failed", strings.Join(parts, "; "))
 }
 
 type ProjectChangeGuard struct {
@@ -409,18 +409,18 @@ func (g *ProjectChangeGuard) Inspect(mode clientprojectchange.Mode, expectedID s
 		return nil
 	}
 	if !hasID {
-		return command.Coded(CodeProjectIDRequired, errors.New("persisted valid project ID is required"))
+		return command.Coded(CodeProjectIDRequired, errors.New(config.Text("project.guard_id_required")))
 	}
 	if lookup.Err != nil {
 		return lookup.Err
 	}
 	if !compatible {
-		return &api.Error{Code: api.CodeProtocolIncompatible, Message: fmt.Sprintf("server protocol %d is incompatible with minimum protocol %d", lookup.Protocol, api.MinProtocolVersion)}
+		return &api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("project.guard_protocol_incompatible", lookup.Protocol, api.MinProtocolVersion)}
 	}
 	if !idMatches || !nameValid {
-		return &api.Error{Code: api.CodeProjectMismatch, Message: fmt.Sprintf("target project %q (name %q) does not match expected ID %q", lookup.Project.ID, lookup.Project.Name, expectedID)}
+		return &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("project.guard_target_id_mismatch", lookup.Project.ID, lookup.Project.Name, expectedID)}
 	}
-	return command.Coded(CodeProjectChangeRefused, errors.New("project change inspection refused"))
+	return command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_inspect_refused")))
 }
 
 func (g *ProjectChangeGuard) VerifySameServer(known KnownProjectBinding, target api.Project, targetServerURL string, allowRenamed, requireBindingMatch bool) error {
@@ -435,15 +435,15 @@ func (g *ProjectChangeGuard) VerifySameServer(known KnownProjectBinding, target 
 		return nil
 	}
 	if !same {
-		return &api.Error{Code: api.CodeProjectMismatch, Message: fmt.Sprintf("target server %q does not match configured server %q", targetServerURL, known.ServerURL)}
+		return &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("project.guard_server_mismatch", targetServerURL, known.ServerURL)}
 	}
 	if !nameAllowed {
 		return projectRenamedError(known.ProjectName, target)
 	}
 	if !bindingMatches {
-		return &api.Error{Code: api.CodeProjectMismatch, Message: fmt.Sprintf("project %s repository binding %q does not match local checkout", target.ID, target.Remote)}
+		return &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("project.guard_binding_mismatch", target.ID, target.Remote)}
 	}
-	return command.Coded(CodeProjectChangeRefused, errors.New("same-server project verification refused"))
+	return command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_same_server_refused")))
 }
 
 func (g *ProjectChangeGuard) VerifyCrossServer(known KnownProjectBinding, target api.Project, ev CrossServerEvidenceInput) (ContinuityVerdict, error) {
@@ -458,27 +458,27 @@ func (g *ProjectChangeGuard) VerifyCrossServer(known KnownProjectBinding, target
 		return verdict, nil
 	}
 	if g.state.Phase != clientprojectchange.PhaseInspected || g.state.Mode != clientprojectchange.ModeLocalSync {
-		return verdict, command.Coded(CodeProjectChangeRefused, errors.New("cross-server verification requires inspected local-sync state"))
+		return verdict, command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_cross_server_state_refused")))
 	}
 	if verdict.OldServerStatus == clientprojectchange.OldServerRefused {
 		if ev.OldLookup != nil && ev.OldLookup.Err != nil {
-			return verdict, command.Coded(CodeProjectOldServerRefused, fmt.Errorf("old server lookup refused continuity check: %w", ev.OldLookup.Err))
+			return verdict, command.Coded(CodeProjectOldServerRefused, fmt.Errorf("%s: %w", config.Text("project.guard_old_server_refused"), ev.OldLookup.Err))
 		}
-		return verdict, command.Coded(CodeProjectOldServerRefused, errors.New("old server refused continuity check"))
+		return verdict, command.Coded(CodeProjectOldServerRefused, errors.New(config.Text("project.guard_old_server_refused")))
 	}
 	if !verdict.NameMatches {
 		if ev.OldLookup != nil && ev.OldLookup.Status == ProjectLookupReadable && ev.OldLookup.Project.Name != known.ProjectName {
-			return verdict, &api.Error{Code: api.CodeProjectMismatch, Message: fmt.Sprintf("old server project %s is named %q, not expected %q", ev.OldLookup.Project.ID, ev.OldLookup.Project.Name, known.ProjectName)}
+			return verdict, &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("project.guard_old_server_name_mismatch", ev.OldLookup.Project.ID, ev.OldLookup.Project.Name, known.ProjectName)}
 		}
-		return verdict, &api.Error{Code: api.CodeProjectMismatch, Message: fmt.Sprintf("target project name %q does not match expected name %q", target.Name, known.ProjectName)}
+		return verdict, &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("project.guard_target_name_mismatch", target.Name, known.ProjectName)}
 	}
 	if !verdict.BindingMatches {
-		return verdict, &api.Error{Code: api.CodeProjectMismatch, Message: fmt.Sprintf("target project repository binding %q does not match expected binding", target.Remote)}
+		return verdict, &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("project.guard_target_binding_mismatch", target.Remote)}
 	}
 	if verdict.CreatedEvidence == clientprojectchange.EvidenceConflict || verdict.EpochEvidence == clientprojectchange.EvidenceConflict {
-		return verdict, command.Coded(CodeProjectEvidenceConflict, errors.New("cross-server continuity evidence conflicts with the target project"))
+		return verdict, command.Coded(CodeProjectEvidenceConflict, errors.New(config.Text("project.guard_evidence_conflict")))
 	}
-	return verdict, command.Coded(CodeProjectEvidenceMissing, errors.New("cross-server continuity requires matching creation time or trusted policy epoch"))
+	return verdict, command.Coded(CodeProjectEvidenceMissing, errors.New(config.Text("project.guard_evidence_missing")))
 }
 
 func (g *ProjectChangeGuard) MarkUnchanged(alreadyAligned bool) bool {
@@ -510,9 +510,9 @@ func (g *ProjectChangeGuard) BeginServerWrite(ctx context.Context, identityMatch
 		return ctx.Err()
 	}
 	if g.state.Phase == clientprojectchange.PhaseConfirmed && g.state.Mode == clientprojectchange.ModeServerThenLocal && (!identityMatches || !baselineMatches) {
-		return command.Coded(CodeProjectChangeDrifted, errors.New("project identity or baseline changed after confirmation"))
+		return command.Coded(CodeProjectChangeDrifted, errors.New(config.Text("project.guard_server_write_drifted")))
 	}
-	return command.Coded(CodeProjectChangeRefused, errors.New("server write is not permitted in the current project change state"))
+	return command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_server_write_refused")))
 }
 
 func (g *ProjectChangeGuard) CommitServerWrite(accepted bool, err error) error {
@@ -522,7 +522,7 @@ func (g *ProjectChangeGuard) CommitServerWrite(accepted bool, err error) error {
 	if err != nil {
 		return err
 	}
-	return command.Coded(CodeProjectChangeRefused, errors.New("server write was not accepted"))
+	return command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_server_write_not_accepted")))
 }
 
 func (g *ProjectChangeGuard) BeginLocalWrite(ctx context.Context, identityMatches, baselineMatches bool) error {
@@ -539,9 +539,9 @@ func (g *ProjectChangeGuard) BeginLocalWrite(ctx context.Context, identityMatche
 	eligible := (g.state.Phase == clientprojectchange.PhaseConfirmed && g.state.Mode == clientprojectchange.ModeLocalSync) ||
 		(g.state.Phase == clientprojectchange.PhaseServerCommitted && g.state.Mode == clientprojectchange.ModeServerThenLocal)
 	if eligible && (!identityMatches || !baselineMatches) {
-		return command.Coded(CodeProjectChangeDrifted, errors.New("project identity or local baseline changed after confirmation"))
+		return command.Coded(CodeProjectChangeDrifted, errors.New(config.Text("project.guard_local_write_drifted")))
 	}
-	return command.Coded(CodeProjectChangeRefused, errors.New("local write is not permitted in the current project change state"))
+	return command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_local_write_refused")))
 }
 
 func (g *ProjectChangeGuard) FinishLocalWrite(writeErr error) error {
@@ -549,7 +549,7 @@ func (g *ProjectChangeGuard) FinishLocalWrite(writeErr error) error {
 		if writeErr != nil {
 			return writeErr
 		}
-		return command.Coded(CodeProjectChangeRefused, errors.New("local write completion is not permitted in the current project change state"))
+		return command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_local_finish_refused")))
 	}
 	if writeErr != nil {
 		var coded *command.Failure
@@ -565,7 +565,7 @@ func (g *ProjectChangeGuard) ResetAfterFailure(freshSnapshot bool) error {
 	if g.advance(clientprojectchange.ResetAfterFailure{FreshSnapshot: freshSnapshot}) {
 		return nil
 	}
-	return command.Coded(CodeProjectChangeRefused, errors.New("resetting after local failure requires a fresh snapshot"))
+	return command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_reset_requires_fresh_snapshot")))
 }
 
 func (g *ProjectChangeGuard) ExecuteLocalWrites(
@@ -574,7 +574,7 @@ func (g *ProjectChangeGuard) ExecuteLocalWrites(
 	targets []LocalSyncTarget,
 ) (LocalSyncOutcome, error) {
 	if recheck == nil {
-		return LocalSyncOutcome{}, command.Coded(CodeProjectChangeRefused, errors.New("pre-write identity and baseline recheck is required"))
+		return LocalSyncOutcome{}, command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_recheck_required")))
 	}
 	identityMatches, baselineMatches, checkErr := recheck(ctx)
 	if checkErr != nil {
@@ -585,7 +585,7 @@ func (g *ProjectChangeGuard) ExecuteLocalWrites(
 		return LocalSyncOutcome{}, err
 	}
 	if !g.CanWriteLocal() {
-		return LocalSyncOutcome{}, command.Coded(CodeProjectChangeRefused, errors.New("local write authorization not active"))
+		return LocalSyncOutcome{}, command.Coded(CodeProjectChangeRefused, errors.New(config.Text("project.guard_local_write_inactive")))
 	}
 	var outcome LocalSyncOutcome
 	for _, target := range targets {

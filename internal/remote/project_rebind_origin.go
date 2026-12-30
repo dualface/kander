@@ -436,7 +436,22 @@ func originRecoveryCommand(o rebindOptions, worktreeRoot string) string {
 	if !o.explicitPath {
 		return "kander project rebind --update-origin"
 	}
-	return "kander project rebind --update-origin " + cmp.Or(worktreeRoot, o.dir)
+	return "kander project rebind --update-origin " + shellQuoteArg(cmp.Or(worktreeRoot, o.dir))
+}
+
+func describeRecheckFailure(err error) (code, detail string) {
+	code, msg := command.Describe(err)
+	detail = strings.TrimSpace(msg)
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) && apiErr.Status != 0 && strings.TrimSpace(apiErr.Message) == "" {
+		base := strings.TrimRight(detail, ":： ")
+		if base != "" {
+			detail = fmt.Sprintf("%s (HTTP %d)", base, apiErr.Status)
+		} else {
+			detail = fmt.Sprintf("HTTP %d", apiErr.Status)
+		}
+	}
+	return code, cmp.Or(detail, config.Text("remote.git_unverified"))
 }
 
 func isUncertainServerError(err error) bool {
@@ -645,6 +660,7 @@ func executeRebindUpdateOrigin(ctx context.Context, home string, cfg *config.Con
 	}
 
 	recoveryCmd := originRecoveryCommand(o, gitSnap.WorktreeRoot)
+	var writeAttempted bool
 	var writeErrDetail error
 	recheckBeforeLocal := func(checkCtx context.Context) (bool, bool, error) {
 		live := LookupProjectByIDReadOnly(checkCtx, home, serverURL, cfg.Project.ID)
@@ -666,6 +682,7 @@ func executeRebindUpdateOrigin(ctx context.Context, home string, cfg *config.Con
 		targets = []LocalSyncTarget{{
 			Label: "git-origin",
 			Write: func() error {
+				writeAttempted = true
 				err := updateGitOriginExact(ctx, gitSnap.WorktreeRoot, gitSnap.CommonDir, gitSnap.RawURL, target)
 				writeErrDetail = err
 				return err
@@ -689,6 +706,21 @@ func executeRebindUpdateOrigin(ctx context.Context, home string, cfg *config.Con
 				return rebindResult{}, command.Coded(CodeProjectChangeDrifted, errors.New(config.Text("remote.rebind_origin_drifted_after_server", info.Name, target, recoveryCmd)))
 			}
 			return rebindResult{}, command.Coded(CodeProjectChangeDrifted, errors.New(config.Text("remote.rebind_origin_drifted")))
+		}
+		if !writeAttempted {
+			if serverChanged {
+				recheckCode, detail := describeRecheckFailure(err)
+				key := "remote.rebind_origin_recheck_failed"
+				if !originNeedsWrite {
+					key = "remote.rebind_origin_recheck_failed_aligned"
+				}
+				return rebindResult{}, &command.Failure{
+					Code:    recheckCode,
+					Message: config.Text(key, info.Name, target, detail, recoveryCmd),
+					Err:     err,
+				}
+			}
+			return rebindResult{}, err
 		}
 		detail := cmp.Or(err.Error(), config.Text("remote.git_unverified"))
 		if writeErrDetail != nil {
