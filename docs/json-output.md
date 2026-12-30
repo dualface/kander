@@ -50,14 +50,14 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `policy_unsupported` | 1 | `project policy`: the server keeps no project policies |
 | `policy_already_set` | 1 | `project policy init`: the project already has a policy; use `project policy set` |
 | `project_policy_unset` | 1 | `project policy set`: the project has no policy yet; use `project policy init` |
-| `project_local_sync_failed` | 1 | `project rename`, `project rebind`, or `project set-server`: a local file, host registration, or policy cache write did not finish; the message names completed and remaining items and how to finish |
-| `project_id_required` | 1 | `project set-server`: `.kander-config.json` lacks a valid persisted `project.id` |
+| `project_id_required` | 1 | `project rename --sync`, `project rebind --update-origin`, or `project set-server`: the checkout configuration has no persisted valid `project.id`; never falls back to name lookup |
+| `project_change_drifted` | 1 | `project rename --sync`, `project rebind --update-origin`, or `project set-server`: the server project identity, local checkout configuration, host registration, or local Git `origin` changed between confirmation and write; external edits were preserved |
+| `project_local_sync_failed` | 1 | `project rename`, `project rename --sync`, `project rebind`, or `project set-server`: local Git `origin`, local files, host registration, or policy cache could not all be updated; the message names what succeeded or failed and the recovery command |
 | `project_old_server_refused` | 1 | `project set-server`: the old server explicitly refused continuity inspection (never downgraded to offline matching) |
 | `project_evidence_conflict` | 1 | `project set-server`: creation time or trusted policy epoch conflicts with the target project (`--yes` cannot bypass) |
 | `project_evidence_missing` | 1 | `project set-server`: no independent continuity evidence is available (when the old server is offline, pass `--expect-created-at <RFC3339>`) |
 | `project_registration_conflict` | 1 | `project set-server`: the target server already registers the same project ID to another directory on this host |
 | `project_local_busy` | 1 | `project set-server`: active local execution credentials, integration credentials, or pending scheduled handoff/finish records block switching |
-| `project_change_drifted` | 1 | `project set-server`: target identity, local overlay, or host registration changed concurrently after confirmation |
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
 | `section_not_found` | 1 | `show --section`: one or more requested card sections were not found |
 | `timeout` | 3 | `event tail`: `--timeout` expired before `--limit` matching events were received |
@@ -71,7 +71,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `service_startup_disabled_by_user`, `service_startup_disabled_by_policy`, `service_startup_enforced_by_policy`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_local_sync_failed`, `project_id_required`, `project_old_server_refused`, `project_evidence_conflict`, `project_evidence_missing`, `project_registration_conflict`, `project_local_busy`, `project_change_drifted`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `service_startup_disabled_by_user`, `service_startup_disabled_by_policy`, `service_startup_enforced_by_policy`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_id_required`, `project_change_drifted`, `project_local_sync_failed`, `project_old_server_refused`, `project_evidence_conflict`, `project_evidence_missing`, `project_registration_conflict`, `project_local_busy`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -98,12 +98,13 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `project_policy_refresh_failed` | `doctor`, startup refresh | Refreshing the cached project policy failed |
 | `git_version_warning` | `init` | Git is missing, its version could not be checked, or it is below the [recommended version](install-and-permissions.md#git-compatibility) |
 | `local_binding_deferred` | `init` | Automatic local binding was deferred because the unbound project has in-flight work or the board scan was incomplete |
-| `binding_change` | `project rebind` | The current and target repository bindings of the requested change |
+| `binding_change` | `project rebind` | The current and target repository bindings of the requested change (and with `--update-origin`, the selected Git directory, shared-worktree notice, server change, and local `origin` change) |
 | `binding_sync_missing`, `binding_sync_unchecked` | `project rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
+| `binding_origin_followup` | `project rebind --update-origin` | After a server binding change, explains how other hosts and checkouts align their local `origin` with `kander project rebind --update-origin` |
 | `host_registration_change` | `project rebind` | Preview of the checkout directory registration change in `host.json` before confirmation |
-| `project_rename` | `project rename` | The old and new name, the project ID and the server of the requested change |
-| `project_rename_followup` | `project rename` | What other checkouts, hosts and event hooks need after the rename |
-| `project_rename_directory_skipped` | `project rename` | The registered checkout cannot be read, so its overlay was not updated |
+| `project_rename` | `project rename`, `project rename --sync` | The old and new name, the project ID, the server, and (for local sync) the local file scope of the requested change |
+| `project_rename_followup` | `project rename`, `project rename --sync` | What other checkouts, hosts and event hooks need after the rename |
+| `project_rename_directory_skipped` | `project rename`, `project rename --sync` | The registered checkout cannot be read, so its overlay was not updated |
 | `project_renamed` | `project show` | The configured project ID has another name on the server |
 | `project_set_server` | `project set-server` | Preview of the project, old and new server URLs, and local files before confirmation |
 | `host_registration_check_failed` | `project set-server` | Post-update registration check against the new server reported a mismatch |
@@ -167,7 +168,7 @@ A form that needs an answer in a terminal, or hands the terminal to an agent, is
 | --- | --- |
 | `install` | The wizard asks questions |
 | `migrate` without `--guide` | The v1 -> v2 migration wizard asks questions (`--guide --json` prints the localized `{title, sections}` guide object without a terminal) |
-| `project rebind` without `--yes`, when the target differs or a checkout must be registered | Confirms changing the trusted repository or the registration on this host; `--yes` only confirms this change and leaves policy initialization independent |
+| `project rebind` without `--yes`, when the server binding, local Git `origin` (`--update-origin`), or host registration would change | Confirms changing the trusted repository, local Git `origin`, or host registration; `--yes` only confirms this change and leaves policy initialization independent |
 | `project rename` without `--yes`, when the name differs or a local file still has the old name | Confirms renaming the project for every client or updating the local files |
 | `project set-server` without `--yes`, when local configuration, host registration, or policy cache must change | Confirms switching the current checkout's project server URL and updating local files |
 | `project policy init` without `--yes` | Confirms uploading the initial project policy |

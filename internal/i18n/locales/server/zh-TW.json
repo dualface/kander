@@ -251,7 +251,8 @@
   "server.startup_project_migrated": "kander server：{{.V0}} 遷移完成，{{.V1}} 個檔案，耗時 {{.V2}}",
   "config.project_id_invalid": "project.id 必須是 'p-' 加 16 位小寫十六進位數字",
   "config.project_id": "專案 ID",
-  "config.project_renamed": "伺服器已將該專案更名為 {{.V0}}。請在此 checkout 中執行 kander init --project {{.V0}} 同步新名稱。",
-  "remote.project_renamed": "專案 {{.V0}}（{{.V1}}）已在伺服器更名為 {{.V2}}。請在此 checkout 的主 worktree 中執行 kander init --project {{.V2}} 同步新名稱。",
+  "config.project_renamed": "伺服器已將該專案更名為 {{.V0}}。請在此 checkout 中執行 kander project rename --sync 同步新名稱。",
+  "remote.project_renamed": "專案 {{.V0}}（{{.V1}}）已在伺服器更名為 {{.V2}}。請在此 checkout 的主 worktree 中執行 kander project rename --sync 同步新名稱。",
+  "remote.project_renamed_no_id": "專案 {{.V0}}（{{.V1}}）已在伺服器更名為 {{.V2}}。請在此 checkout 的主 worktree 中執行 kander init --project {{.V2}} 同步新名稱。",
   "remote.project_id_missing": "伺服器沒有 ID 為 {{.V1}} 的專案，而此 checkout 為專案 {{.V0}} 記錄了該 ID。請檢查 server.url，或在主 worktree 中執行 kander init 重新綁定專案。"
 }

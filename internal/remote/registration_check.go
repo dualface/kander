@@ -15,10 +15,11 @@ type RegistrationError struct{ Reason string }
 func (e RegistrationError) Error() string { return e.Reason }
 
 func CheckRegistration(ctx context.Context, c *client.Client, reg ProjectRegistration, home string) error {
-	if _, err := registrationConfig(reg); err != nil {
+	cfg, err := registrationConfig(reg)
+	if err != nil {
 		return err
 	}
-	project, err := registeredProject(ctx, c, reg)
+	project, err := registeredProject(ctx, c, reg, cfg)
 	if err != nil {
 		return err
 	}
@@ -68,13 +69,16 @@ func registrationConfig(reg ProjectRegistration) (*config.Config, error) {
 	return cfg, nil
 }
 
-func registeredProject(ctx context.Context, c *client.Client, reg ProjectRegistration) (api.Project, error) {
+func registeredProject(ctx context.Context, c *client.Client, reg ProjectRegistration, cfg *config.Config) (api.Project, error) {
 	info, err := c.Project(reg.EffectiveProjectID()).Info(ctx)
 	if err != nil {
 		return api.Project{}, err
 	}
 	if info.Name != reg.Project {
-		return api.Project{}, RegistrationError{projectRenamedError(reg.Project, info).Error()}
+		if cfg != nil && cfg.Project.ID != "" {
+			return api.Project{}, RegistrationError{projectRenamedError(reg.Project, info).Error()}
+		}
+		return api.Project{}, RegistrationError{projectRenamedNoIDError(reg.Project, info).Error()}
 	}
 	return info, nil
 }

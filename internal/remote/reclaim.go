@@ -215,7 +215,7 @@ func OpenRegistered(ctx context.Context, home string, reg ProjectRegistration) (
 	if _, err := c.CheckCompatible(ctx); err != nil {
 		return nil, nil, err
 	}
-	info, err := registeredProject(ctx, c, reg)
+	info, err := registeredProject(ctx, c, reg, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
