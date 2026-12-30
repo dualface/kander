@@ -24,19 +24,23 @@ type rebindOptions struct {
 	remote       string
 	remoteGiven  bool
 	local, yes   bool
+	updateOrigin bool
 	dir          string
 	explicitPath bool
 }
 
 type rebindResult struct {
-	ProjectID    string              `json:"project_id"`
-	ProjectName  string              `json:"project_name"`
-	ServerURL    string              `json:"server_url"`
-	OldRemote    string              `json:"old_remote"`
-	Remote       string              `json:"remote"`
-	Binding      string              `json:"binding"`
-	Unchanged    bool                `json:"unchanged"`
-	Registration *registrationResult `json:"registration,omitempty"`
+	ProjectID     string              `json:"project_id"`
+	ProjectName   string              `json:"project_name"`
+	ServerURL     string              `json:"server_url"`
+	OldRemote     string              `json:"old_remote"`
+	Remote        string              `json:"remote"`
+	Binding       string              `json:"binding"`
+	Unchanged     bool                `json:"unchanged"`
+	ServerChanged *bool               `json:"server_changed,omitempty"`
+	OriginChanged *bool               `json:"origin_changed,omitempty"`
+	OriginSync    *originSyncResult   `json:"origin_sync,omitempty"`
+	Registration  *registrationResult `json:"registration,omitempty"`
 }
 
 func newProjectRebindCommand() *cobra.Command {
@@ -48,7 +52,18 @@ func newProjectRebindCommand() *cobra.Command {
 		if o.remoteGiven && o.local {
 			return command.Usage("cli.error_flags_exclusive", "--remote, --local")
 		}
-		if o.remoteGiven && (!api.SafeGitRemote(o.remote) || api.IsLocalRemote(o.remote)) {
+		if o.updateOrigin {
+			if o.local {
+				return command.Usage("cli.error_flags_exclusive", "--update-origin, --local")
+			}
+			if o.target.projectGiven {
+				return command.Usage("cli.error_flags_exclusive", "--update-origin, --project")
+			}
+			if o.target.serverGiven {
+				return command.Usage("cli.error_flags_exclusive", "--update-origin, --server")
+			}
+		}
+		if o.remoteGiven && !safeOriginRemote(o.remote) {
 			return command.Usage("remote.rebind_invalid_remote")
 		}
 		dir, err := projectDirectory(args)
@@ -56,6 +71,9 @@ func newProjectRebindCommand() *cobra.Command {
 			return fail(err)
 		}
 		o.dir = dir
+		if o.updateOrigin {
+			return runProjectRebindUpdateOrigin(o)
+		}
 		return runProjectRebind(o)
 	}
 	flags := c.Flags()
@@ -63,6 +81,7 @@ func newProjectRebindCommand() *cobra.Command {
 	flags.StringVar(&o.target.project, "project", "", "")
 	flags.StringVar(&o.remote, "remote", "", "")
 	flags.BoolVar(&o.local, "local", false, "")
+	flags.BoolVar(&o.updateOrigin, "update-origin", false, "")
 	flags.BoolVar(&o.yes, "yes", false, "")
 	return c
 }
@@ -238,8 +257,36 @@ func registrationFailed(info api.Project, err error) error {
 }
 
 func (r rebindResult) report() error {
+	serverChanged := r.ServerChanged != nil && *r.ServerChanged
+	if r.OriginSync != nil && serverChanged {
+		remark("binding_origin_followup", config.Text("remote.rebind_origin_followup"))
+	}
 	if command.JSON() {
 		return emitResult(r)
+	}
+	if r.OriginSync != nil {
+		originChanged := r.OriginChanged != nil && *r.OriginChanged
+		switch {
+		case !serverChanged && !originChanged:
+			fmt.Fprintln(stdout, config.Text("remote.rebind_origin_all_unchanged", r.ProjectName, r.ProjectID, r.OriginSync.Directory))
+			fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", ReadableBinding(r.Remote)))
+		default:
+			if serverChanged {
+				fmt.Fprintln(stdout, config.Text("remote.rebind_done", r.ProjectName, r.ProjectID))
+			} else {
+				fmt.Fprintln(stdout, config.Text("remote.rebind_origin_server_unchanged", r.ProjectName, r.ProjectID))
+			}
+			fmt.Fprintln(stdout, config.Text("remote.project_repository_binding", ReadableBinding(r.Remote)))
+			if originChanged {
+				fmt.Fprintln(stdout, config.Text("remote.rebind_origin_local_updated", r.OriginSync.Directory, r.OriginSync.OldOrigin, r.OriginSync.Origin))
+			} else {
+				fmt.Fprintln(stdout, config.Text("remote.rebind_origin_local_unchanged", r.OriginSync.Directory, r.OriginSync.Origin))
+			}
+		}
+		if r.Registration != nil {
+			r.Registration.report()
+		}
+		return nil
 	}
 	id := "remote.rebind_done"
 	if r.Unchanged {

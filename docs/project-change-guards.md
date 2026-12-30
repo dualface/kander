@@ -6,17 +6,17 @@ changes in `internal/remote`.
 
 ## Current Commands vs. Internal Integration Points
 
-- **Currently available CLI commands:** `kander project rename` and `kander project rebind` keep
-  their existing CLI syntax, output formats, legacy name-based lookup fallback when `project.id`
-  is unset, unchanged-result behavior, and non-modification of local Git `origin` configuration.
-  Both commands reuse the shared by-ID lookup (`fetchProjectByID`) and confirmation gate
-  (`confirmProjectAction`) in `internal/remote/project_change_guard.go`, while retaining their
-  existing server-write kernels (`clientrename` and `clientrebind`).
+- **Currently available CLI commands:** `kander project rename` and `kander project rebind`
+  (without `--update-origin`) keep their existing CLI syntax, output formats, legacy name-based
+  lookup fallback when `project.id` is unset, unchanged-result behavior, and non-modification of
+  local Git `origin` configuration. `kander project rebind [--remote <URL>] --update-origin [--yes] [project-path]`
+  uses `LookupProjectByIDReadOnly` and `ProjectChangeGuard` (`ModeServerThenLocal` / `ModeLocalSync`)
+  in `internal/remote/project_rebind_origin.go` to explicitly update the server binding and/or local
+  Git `origin` with preflight, pre-write drift rechecks, and post-write verification.
 - **Internal Go entry points for follow-up CLI cards:** `LookupProjectByIDReadOnly`,
   `ProbeCrossServerContinuity`, `EvaluateCrossServerContinuity`, and `ProjectChangeGuard` are
-  internal `internal/remote` APIs ready for the three follow-up consumers (syncing a renamed
-  project name by ID, explicitly syncing Git `origin`, and changing project-level `server.url`).
-  No new CLI flags or subcommands are exposed by this layer alone.
+  internal `internal/remote` APIs ready for the remaining follow-up consumers (syncing a renamed
+  project name by ID and changing project-level `server.url`).
 
 ## Shared Go Interface (`internal/remote/project_change_guard.go`)
 

@@ -10,7 +10,7 @@ Lists, shows, renames, and rebinds server projects, and manages the project poli
 kander project list [--server <URL> | --data <DIR>]
 kander project show [<name>] [--server <URL>]
 kander project rename <new-name> [--server <URL>] [--project <old-name>] [--yes]
-kander project rebind [--server <URL>] [--project <name>] [--remote <URL> | --local] [--yes] [project-path]
+kander project rebind [--server <URL>] [--project <name>] [--remote <URL>|--local] [--update-origin] [--yes] [project-path]
 kander project policy show
 kander project policy init [--yes]
 kander project policy set <key> <value>
@@ -23,8 +23,9 @@ kander project policy set <key> <value>
 - `<name>`: `show` only: the current name of the project to show; default is the project this checkout is bound to.
 - `<new-name>`: the new project name: an ASCII letter, then up to 127 ASCII letters, digits, `_`, or `-`.
 - `--project <name>`: the project to rename or rebind; default is the project of the configuration.
-- `--remote <URL>`: `rebind` only: the new trusted Git remote, one credential-free URL. Default is the `origin` of `project-path`.
-- `--local`: `rebind` only: bind to the local repository of `project-path`, a non-bare Git checkout on this host.
+- `--remote <URL>`: `rebind` only: the new trusted Git remote, one credential-free URL. Without `--update-origin`, default is the `origin` of `project-path`. With `--update-origin`, rebinds the server project to `<URL>` and then aligns the selected repository's local Git `origin` to `<URL>`.
+- `--local`: `rebind` only: bind to the local repository of `project-path`, a non-bare Git checkout on this host. Mutually exclusive with `--remote` and `--update-origin`.
+- `--update-origin`: `rebind` only: explicitly allow writing `remote.origin.url` in the selected non-bare Git worktree's local repository configuration. Combined with `--remote <URL>`, updates the server's trusted repository first and then local `origin`. Alone (without `--remote`), reads the already-bound project's trusted remote URL read-only from the server and aligns local `origin` to it without sending a rebind or registration request. Requires a persisted `project.id` in the checkout configuration and is mutually exclusive with `--local`, `--project`, and `--server`.
 - `project-path`: `rebind` only: the checkout whose configuration and repository to use; default is the current directory.
 - `--yes`: with `rename`, `rebind`, and `policy init`: make the change without the confirmation question.
 - `policy set <key> <value>`: `<key>` is one leaf path of the policy: `git.branch_mode`, `review_stages.<large|small>.<PMQA|Security>`, `agent_language`, or `issue.result_on_done`. `<value>` is the text of the value; the server checks it with the configuration rules.
@@ -44,8 +45,14 @@ kander project show
 # Rename the project of this checkout
 kander project rename new-name
 
-# Trust the new origin of this checkout after the repository moved
+# Trust the new origin of this checkout after the repository moved (does not edit Git config)
 kander project rebind
+
+# Rebind the project on the server and update this checkout's local Git origin
+kander project rebind --remote https://example.com/org/repo.git --update-origin
+
+# Align another host's or checkout's local Git origin to the server's trusted remote
+kander project rebind --update-origin
 
 # Show the project policy
 kander project policy show
@@ -79,10 +86,13 @@ kander project policy set review_stages.large.Security required
 
 ### Rebind
 
-- Replaces only the project's trusted repository. It creates no project and binds no unbound one (`kander init` does). An unchanged target sends no binding request and succeeds. A new registration of the checkout (below) needs the confirmation or `--yes` even then.
-- When this checkout reports `project_mismatch`, decide first which side is wrong: if the project's repository is right and this checkout is outdated, run `git remote set-url origin <URL>` and do not rebind.
+- Without `--update-origin`, replaces only the project's trusted repository on the server and never writes local Git configuration. The default direction without `--remote` or `--local` is from this checkout's `origin` to the server. It creates no project and binds no unbound one (`kander init` does). An unchanged target sends no binding request and succeeds. A new registration of the checkout (below) needs the confirmation or `--yes` even then.
+- With `--remote <URL> --update-origin`, preflights the selected non-bare Git worktree (requiring a persisted `project.id` matching the current server), shows mainline branch warnings and a preview separating server and local changes (including the selected Git directory and a notice that shared repository config affects all worktrees), compares-and-swaps on the server first, and only after confirmed server acceptance updates the repository's local `remote.origin.url` and verifies Git's resolved fetch and push URLs. If the server already holds `<URL>` (for example on rerun after an interruption or local failure), no rebind request is sent and only the local `origin` update is confirmed and applied.
+- With `--update-origin` alone (no `--remote`), the direction is strictly server to local: it reads the project by persisted ID read-only, refuses unbound or local-bound projects, never sends a rebind or registration request to the server, and updates only the selected repository's local `remote.origin.url` to match the server's trusted remote. Use this form on other hosts and checkouts after rebinding a project.
+- `--update-origin` preflight refuses missing `origin`, multiple `remote.origin.url` entries, `remote.origin.url` sourced from outside the repository's local config file (including global, system, worktree, or included configs), separate `remote.origin.pushurl`, `url.*.insteadOf` or `url.*.pushInsteadOf` rewrites that change the effective fetch or push target, and unsafe URLs or control characters. It writes only local `remote.origin.url` conditionally against the confirmed old value, preserves other remotes and branch configs, never fetches or pushes, and rechecks project binding, checkout configuration, and `origin` before writing. If the server succeeded but local Git update fails (`project_local_sync_failed`), the server binding is kept and the error gives the local recovery command (`kander project rebind --update-origin`).
+- When this checkout reports `project_mismatch`, decide first which side is wrong: if the project's repository is right and this checkout is outdated, run `kander project rebind --update-origin` (or `git remote set-url origin <URL>`) and do not rebind the server.
 - Before the confirmation, compares the current and the target repository on the mainline branches of the project policy (`main`, or `develop` and `main` for `main-develop`). `binding_sync_missing` names a branch that lacks commits and the direction; `binding_sync_unchecked` says that a branch could not be compared, for example outside a checkout of the project, for a local binding of another checkout or client, or when a commit is not available locally. A change from one local binding to another compares nothing and gives no warning. It reads remote refs, never fetches or synchronizes, and never blocks a confirmed change. Check any other integration target branches yourself.
-- With `--local` or an explicit `project-path`, also registers that checkout as the directory of the project on this host when its repository is the project's and its configuration names this server and project; otherwise the result says why not. Other clients keep their own `origin`: update it there with `git remote set-url origin <URL>`.
+- With `--local` or an explicit `project-path`, also registers that checkout as the directory of the project on this host when its repository is the project's and its configuration names this server and project; otherwise the result says why not. Other clients keep their own `origin`: align them there with `kander project rebind --update-origin` or `git remote set-url origin <URL>`.
 
 ### Policy
 
@@ -98,17 +108,17 @@ kander project policy set review_stages.large.Security required
 - `list`: name, ID, repository, creation time, and board path of every project. With `--json`: `projects`, an array of project objects. `board_path` is a path on the server host. Projects the server could not open are missing from its answer; the `--data` form lists every registered project, without `policy`.
 - `show`: name, ID, full repository binding (origin URL, local identity, or unbound), board path when reported, and the policy. With `--json`: the project object (`id`, `name`, `remote` when bound, `created_at`, `board_path` when reported, `policy`). When the configured ID now has another name, the current project is shown with a `project_renamed` remark.
 - `rename`: the old and new name and the ID. With `--json`: `project_id`, `old_name`, `new_name`, `server_url`, `unchanged` (the server already had the name), and `local_synced` (false when no local file is bound to this project). `project_rename`, `project_rename_followup`, and `project_rename_directory_skipped` are remarks.
-- `rebind`: the project and its repository binding. With `--json`: `project_id`, `project_name`, `server_url`, `old_remote`, `remote`, `binding` (`origin` or `local`), `unchanged`, and `registration` (`root` and `replaced`, or `skipped` with the reason; omitted when no registration was requested). `binding_change`, `binding_sync_missing`, and `binding_sync_unchecked` are remarks.
+- `rebind`: the project and its repository binding; with `--update-origin`, also reports whether the server binding and local Git `origin` changed or were already aligned. With `--json`: `project_id`, `project_name`, `server_url`, `old_remote`, `remote`, `binding` (`origin` or `local`), `unchanged`, and `registration` (`root` and `replaced`, or `skipped` with the reason; omitted when no registration was requested). With `--update-origin`, also includes `server_changed` (bool), `origin_changed` (bool), and `origin_sync` (`directory`, `old_origin`, `origin`, `updated`, `unchanged`). `binding_change`, `binding_sync_missing`, `binding_sync_unchecked`, `host_registration_change`, and `binding_origin_followup` are remarks.
 - `policy show`: the revision and epoch, the last submitter and time, and one `<path> = <value>` line per value; a project without a policy prints that it has none. With `--json`: the policy object of `GET /api/v1/projects/{project}/policy`: `revision`, and when it is above 0 also `epoch`, `values`, `updated_at`, and `updated_by`.
 - `policy init` and `policy set`: the new revision and epoch. With `--json`: the policy object the write produced.
 - A key of the policy this version does not know is a `project_policy_ignored` remark. A failed cache write is a `project_policy_cache_failed` remark and does not fail the command.
 
 ## Rejections
 
-- An unknown subcommand, a wrong number of arguments, an unknown option, an invalid name, `--data` with `--server`, an empty `--data`, `--remote` with `--local`, a `--remote` that is not one credential-free Git remote, or a `policy set` key outside the list above is a usage error, exit 2.
+- An unknown subcommand, a wrong number of arguments, an unknown option, an invalid name, `--data` with `--server`, an empty `--data`, `--remote` with `--local`, `--update-origin` with `--local`, `--project`, or `--server`, a `--remote` that is not one credential-free Git remote without control characters, or a `policy set` key outside the list above is a usage error, exit 2.
 - `rename`, `rebind`, or `policy init` without `--yes` when the call is not from a terminal (including every `--json` call) fails with `interactive_required` (exit 2) before anything is written.
 - `rename` to a name another project has fails with `project_exists`. A configured old name that no longer matches the project fails with `project_mismatch` and gives the current name.
-- `rebind` without `--remote` or `--local` in a checkout without a safe `origin` fails with exit 1. A registration that fails after the server accepted gives `project_local_sync_failed`; run the same command again.
+- `rebind` without `--remote`, `--local`, or `--update-origin` in a checkout without a safe `origin` fails with exit 1. With `--update-origin`, a missing persisted `project.id` fails with `project_id_required`; non-Git directories, bare repositories, missing/multiple/non-local `remote.origin.url`, separate `remote.origin.pushurl`, target-changing `insteadOf`/`pushInsteadOf` rewrites, unsafe URLs, or unbound/local-bound server projects (in standalone `--update-origin`) fail with exit 1 before writing. A concurrent change after confirmation fails with `project_change_drifted` and preserves external edits. A local Git `origin` or host registration update that fails after the server accepted gives `project_local_sync_failed` with the recovery command; run it again to finish without re-sending the server rebind.
 - `policy init` when the policy already has a revision above 0 fails with `policy_already_set`; use `policy set`. `policy set` while the project has no policy fails with `project_policy_unset`; use `policy init`.
 - A policy write whose revision is no longer the current one fails with `policy_revision_conflict` (HTTP 409) and changes nothing; read the policy again and repeat the change.
 - Policy values the server refuses (a missing value, a key it does not know, a value outside the configuration rules) fail with `invalid_request` (HTTP 400) and change nothing.
