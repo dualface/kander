@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os/exec"
 	"syscall"
 	"time"
 	"unsafe"
@@ -31,15 +30,16 @@ func runProcessGroup(ctx context.Context, inv process.ProcessInvocation, cwd str
 		_ = windows.CloseHandle(job)
 	}()
 
-	cmd := exec.Command(inv.Argv[0], inv.Argv[1:]...)
+	cmd := process.Command(inv.Argv[0], inv.Argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = flattenExecEnv(inv.Env)
 	cmd.Stdin = bytes.NewReader(stdinData)
 	cmd.Stdout = output
 	cmd.Stderr = output
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NEW_PROCESS_GROUP,
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED | windows.CREATE_NEW_PROCESS_GROUP
 
 	if err := cmd.Start(); err != nil {
 		return err, false

@@ -23,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -293,7 +294,7 @@ func isGitWorktree(cwd string) (bool, error) {
 }
 
 func gitProbeCommand(arguments []string, cwd string) (stdout, stderr string, code int, err error) {
-	cmd := exec.Command("git", arguments...)
+	cmd := process.Command("git", arguments...)
 	cmd.WaitDelay = 100 * time.Millisecond
 	if cwd != "" {
 		cmd.Dir = cwd

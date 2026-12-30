@@ -9,7 +9,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Detach configures a child to outlive the launching terminal.
 func Detach(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
+	cmd.SysProcAttr.CreationFlags = (cmd.SysProcAttr.CreationFlags &^ (windows.DETACHED_PROCESS | windows.CREATE_NEW_CONSOLE)) | windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP
 }

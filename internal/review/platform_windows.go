@@ -5,8 +5,8 @@ package review
 import (
 	"os"
 	"os/exec"
-	"syscall"
 
+	"github.com/dualface/kander/v2/internal/process"
 	"golang.org/x/sys/windows"
 )
 
@@ -26,11 +26,10 @@ func windowsJobBootstrapMain(arguments []string) int {
 	if err != nil || s != windows.WAIT_OBJECT_0 {
 		return 125
 	}
-	cmd := exec.Command(reviewer[0], reviewer[1:]...)
+	cmd := process.Command(reviewer[0], reviewer[1:]...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	if err := cmd.Run(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			return ee.ExitCode()

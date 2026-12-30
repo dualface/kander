@@ -112,7 +112,7 @@ func gitCommand(args ...string) *exec.Cmd {
 	if err != nil {
 		program = "git"
 	}
-	cmd := exec.Command(program, args...)
+	cmd := process.Command(program, args...)
 	cmd.Env = gitSubprocessEnv()
 	return cmd
 }

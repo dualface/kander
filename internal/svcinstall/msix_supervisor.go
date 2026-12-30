@@ -170,7 +170,7 @@ func startMSIXChildProcess(_ context.Context, spec Spec, pfn string) (MSIXChildP
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(spec.Executable, spec.Args...)
+	cmd := process.Command(spec.Executable, spec.Args...)
 	cmd.Dir = spec.WorkDir
 	cmd.Stdout = logFile.File
 	cmd.Stderr = logFile.File

@@ -86,7 +86,7 @@ func RunBounded(ctx context.Context, spec BoundedCommand) (BoundedResult, error)
 		waitDelay = DefaultBoundedWaitDelay
 	}
 
-	cmd := exec.CommandContext(cmdCtx, spec.Name, spec.Args...)
+	cmd := CommandContext(cmdCtx, spec.Name, spec.Args...)
 	cmd.Dir = spec.Dir
 	if spec.Env != nil {
 		cmd.Env = spec.Env

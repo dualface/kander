@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -95,7 +94,7 @@ func (h *hostAgent) retryHandoff(ctx context.Context, job handoffJob, record rem
 			if err != nil {
 				return err
 			}
-			cmd := exec.CommandContext(ctx, exe, "start", "recover", task)
+			cmd := process.CommandContext(ctx, exe, "start", "recover", task)
 			cmd.Dir = reg.Root
 			cmd.Env = env
 			return cmd.Run()

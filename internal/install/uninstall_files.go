@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -532,7 +531,7 @@ func startDeferredDeleteHelper(path string, pid int) error {
 	quoted := "'" + strings.ReplaceAll(path, "'", "''") + "'"
 	script := "Wait-Process -Id " + strconv.Itoa(pid) + " -ErrorAction SilentlyContinue; " +
 		"Remove-Item -LiteralPath " + quoted + " -Force -ErrorAction SilentlyContinue"
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShell(script))
+	cmd := process.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShell(script))
 	process.Detach(cmd)
 	if err := cmd.Start(); err != nil {
 		return err

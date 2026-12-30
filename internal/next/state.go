@@ -34,7 +34,7 @@ type execGitReader struct{}
 
 func (execGitReader) run(ctx context.Context, dir string, args ...string) (string, int, error) {
 	cmdArgs := append([]string{"-C", dir}, args...)
-	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
+	cmd := process.CommandContext(ctx, "git", cmdArgs...)
 	cmd.Env = process.Environ()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

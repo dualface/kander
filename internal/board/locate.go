@@ -2,12 +2,12 @@ package board
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 type notFoundError struct{ inner *Error }
@@ -98,7 +98,7 @@ func gitMainWorktree(directory string) string {
 	if err != nil || !info.IsDir() {
 		return ""
 	}
-	cmd := exec.Command("git", "-C", abs, "worktree", "list", "--porcelain")
+	cmd := process.Command("git", "-C", abs, "worktree", "list", "--porcelain")
 	output, err := cmd.Output()
 	if err != nil {
 		return ""

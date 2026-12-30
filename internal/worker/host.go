@@ -519,7 +519,7 @@ func (h *hostAgent) run(ctx context.Context, c *client.Client, order api.StartOr
 		return
 	}
 	scan, _ := record.ScanOf(reg.ServerURL, reg.EffectiveProjectID())
-	cmd := exec.Command(exe, startArguments(order)...)
+	cmd := process.Command(exe, startArguments(order)...)
 	cmd.Dir = reg.Root
 	cmd.Env = startEnvironmentWithAuth(h.o.Home, order.ID, startOrderAuth(order), record, scan, process.Environ(), h.env.source())
 	var stdout, stderr bytes.Buffer

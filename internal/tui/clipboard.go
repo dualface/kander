@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"runtime"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 func copyViaOSC52(text string) (bool, string) {
@@ -46,7 +48,7 @@ func copyToClipboard(text string) (bool, string) {
 		if _, err := exec.LookPath(command[0]); err != nil {
 			continue
 		}
-		cmd := exec.Command(command[0], command[1:]...)
+		cmd := process.Command(command[0], command[1:]...)
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			lastError = err.Error()

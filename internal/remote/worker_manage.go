@@ -145,7 +145,7 @@ func (p *WorkerProcess) Exited() bool {
 func WorkerArguments() []string { return []string{"worker"} }
 
 func workerCommand(home, executable string) *exec.Cmd {
-	cmd := exec.Command(executable, WorkerArguments()...)
+	cmd := process.Command(executable, WorkerArguments()...)
 	cmd.Env = process.DaemonEnvironment(EnvClientHome + "=" + home)
 	cmd.Dir = home
 	return cmd

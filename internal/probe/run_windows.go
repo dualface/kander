@@ -28,8 +28,10 @@ func newProcessTree(cmd *exec.Cmd) (*processTree, error) {
 	if err != nil {
 		return nil, errors.Join(err, windows.CloseHandle(job))
 	}
-	// Assign the suspended child before any of its code can spawn descendants.
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
 	return &processTree{cmd: cmd, job: job}, nil
 }
 
@@ -52,8 +54,6 @@ func (tree *processTree) start(ctx context.Context) (startErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// os/exec closes the primary thread handle. Locate that still-suspended thread
-	// in one snapshot; never retry enumeration beyond the caller's budget.
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
 	if err != nil {
 		return err

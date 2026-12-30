@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 func gitCommand(arguments []string, cwd, inputText string) (stdout, stderr string, code int, err error) {
@@ -18,7 +19,7 @@ func gitCommand(arguments []string, cwd, inputText string) (stdout, stderr strin
 }
 
 func gitCommandContext(ctx context.Context, arguments []string, cwd, inputText string) (stdout, stderr string, code int, err error) {
-	cmd := exec.CommandContext(ctx, "git", arguments...)
+	cmd := process.CommandContext(ctx, "git", arguments...)
 	cmd.WaitDelay = 100 * time.Millisecond
 	if cwd != "" {
 		cmd.Dir = cwd

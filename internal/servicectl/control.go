@@ -80,7 +80,7 @@ func healthy(ctx context.Context, target string) bool {
 }
 
 func serverCommand(exe, dir string, o StartOptions) *exec.Cmd {
-	cmd := exec.Command(exe, ServerStartArguments(dir, o)...)
+	cmd := process.Command(exe, ServerStartArguments(dir, o)...)
 	cmd.Env = process.DaemonEnvironment()
 	cmd.Dir = dir
 	return cmd

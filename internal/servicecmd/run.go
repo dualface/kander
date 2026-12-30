@@ -189,7 +189,7 @@ func launchService(exe, logPath, clientHome string, targetArgs []string, detach 
 		fmt.Fprintln(os.Stderr, "kander service run:", err)
 		return 1
 	}
-	cmd := exec.Command(exe, targetArgs...)
+	cmd := procenv.Command(exe, targetArgs...)
 	cmd.Dir = workDir
 	cmd.Stdout = log.File
 	cmd.Stderr = log.File

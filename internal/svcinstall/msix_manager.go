@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -174,7 +173,7 @@ func (m *MSIXManager) spawnSupervisor(ctx context.Context, kind Kind, seq uint64
 	if m.SupervisorSpawner != nil {
 		return m.SupervisorSpawner(ctx, exe, kind, seq)
 	}
-	cmd := exec.Command(exe, MSIXSuperviseArguments(kind, seq)...)
+	cmd := process.Command(exe, MSIXSuperviseArguments(kind, seq)...)
 	cmd.Env = process.DaemonEnvironment()
 	process.Detach(cmd)
 	return cmd.Start()

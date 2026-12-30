@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -59,7 +58,7 @@ const commandTimeout = 15 * time.Second
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return process.CommandContext(ctx, name, args...).CombinedOutput()
 }
 
 func commandError(name string, args []string, output []byte, err error) error {

@@ -41,13 +41,16 @@ func launchProcess(inv process.ProcessInvocation, cwd string, stdin, stdout, std
 		return nil, err
 	}
 	argv := append([]string{self, "review", windowsJobBootstrap, eventName}, inv.Argv...)
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := process.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = flattenEnv(inv.Env)
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP
 	if err := cmd.Start(); err != nil {
 		closeHandle(event)
 		closeHandle(job)
@@ -143,7 +146,6 @@ func jobActiveProcesses(job windows.Handle) (int, error) {
 	return int(info.ActiveProcesses), nil
 }
 
-// stopProcessTree reports only a job's active process count, so recheck has no effect and record is never called.
 func stopProcessTree(lp *launchedProcess, recheck bool, record func(*processEvidence)) (processCollection, error) {
 	if lp == nil {
 		return processCollection{}, nil
