@@ -24,7 +24,7 @@ Kander defines and proves state machines in Lean 4 and generates Go decision ker
 | `scripts/formal-gen.sh`, `scripts/formal-check.sh` | Regeneration and the read-only check |
 | `.github/workflows/formal-checks.yml` | The Linux CI job |
 
-The [registry](../formal/KanderFormal/Registry.lean) generates 67 Go packages. The example exercises the toolchain. [The audit](../formal/Audit.lean) follows definitions from `UnifiedStep` and requires all 66 production machines to occur in the transition dependencies.
+The [registry](../formal/KanderFormal/Registry.lean) generates 68 Go packages. The example exercises the toolchain. [The audit](../formal/Audit.lean) follows definitions from `UnifiedStep` and requires all 67 production machines to occur in the transition dependencies.
 
 ## Definition Language
 
@@ -511,6 +511,7 @@ The table lists each generated package and its authoritative Lean definition. Th
 | [`clientlaunchcontrol`](../internal/statemachine/clientlaunchcontrol) | [ClientLaunchReceipt.lean](../formal/KanderFormal/Machines/ClientLaunchReceipt.lean) |
 | [`clientlaunchreceipt`](../internal/statemachine/clientlaunchreceipt) | [ClientLaunchReceipt.lean](../formal/KanderFormal/Machines/ClientLaunchReceipt.lean) |
 | [`clientlocalguards`](../internal/statemachine/clientlocalguards) | [ClientLocalGuards.lean](../formal/KanderFormal/Machines/ClientLocalGuards.lean) |
+| [`clientprojectchange`](../internal/statemachine/clientprojectchange) | [ClientProjectChange.lean](../formal/KanderFormal/Machines/ClientProjectChange.lean) |
 | [`clientpublicationchecks`](../internal/statemachine/clientpublicationchecks) | [ClientPublicationRoute.lean](../formal/KanderFormal/Machines/ClientPublicationRoute.lean) |
 | [`clientpublicationroute`](../internal/statemachine/clientpublicationroute) | [ClientPublicationRoute.lean](../formal/KanderFormal/Machines/ClientPublicationRoute.lean) |
 | [`clientrebind`](../internal/statemachine/clientrebind) | [ClientTransport.lean](../formal/KanderFormal/Machines/ClientTransport.lean) |

@@ -354,9 +354,9 @@ func configuredProject(ctx context.Context, c *client.Client, cfg *config.Config
 	if cfg.Project.ID == "" {
 		return c.ProjectByName(ctx, cfg.Project.Name)
 	}
-	info, err := c.Project(cfg.Project.ID).Info(ctx)
+	info, status, err := fetchProjectByID(ctx, c, cfg.Project.ID, false)
 	switch {
-	case api.IsCode(err, api.CodeNotFound):
+	case status == ProjectLookupNotFound:
 		return api.Project{}, projectIDMissingError(cfg, err)
 	case err != nil:
 		return api.Project{}, err

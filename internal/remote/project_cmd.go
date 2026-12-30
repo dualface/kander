@@ -240,8 +240,8 @@ func (p *projectClient) boundProject(cfg *config.Config) (api.Project, error) {
 	if cfg.Project.ID == "" {
 		return p.ProjectByName(p.ctx, cfg.Project.Name)
 	}
-	info, err := p.Project(cfg.Project.ID).Info(p.ctx)
-	if api.IsCode(err, api.CodeNotFound) {
+	info, status, err := fetchProjectByID(p.ctx, p.Client, cfg.Project.ID, false)
+	if status == ProjectLookupNotFound {
 		return api.Project{}, projectIDMissingError(cfg, err)
 	}
 	return info, err

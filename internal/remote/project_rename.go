@@ -121,13 +121,24 @@ func (r *renameProtocol) run(p *projectClient, cfg *config.Config, dir, newName 
 }
 
 func (r *renameProtocol) change(p *projectClient, info api.Project, newName string, yes bool) error {
-	if !r.advance(clientrename.Prompt{Yes: yes, Interactive: !yes && policyInteractive()}) {
-		return command.Interactive(config.Text("project.rename_needs_yes"))
-	}
-	remark("project_rename", config.Text("project.rename_preview", info.Name, newName, info.ID, p.serverURL))
-	confirmed := confirmChange(config.Text("project.rename_confirm"), yes)
-	if !r.advance(clientrename.CompareSwap{Confirmed: confirmed, NameValid: api.ValidProjectName(newName), NotCancelled: !cancelled(p.ctx)}) {
-		return refusedChange(p.ctx, confirmed)
+	if err := confirmProjectAction(
+		p.ctx,
+		ProjectChangePrompt{
+			Yes:              yes,
+			NeedsYesText:     config.Text("project.rename_needs_yes"),
+			PreviewCode:      "project_rename",
+			PreviewText:      config.Text("project.rename_preview", info.Name, newName, info.ID, p.serverURL),
+			ConfirmText:      config.Text("project.rename_confirm"),
+			EmitPreviewOnYes: true,
+		},
+		func(yes, interactive bool) bool {
+			return r.advance(clientrename.Prompt{Yes: yes, Interactive: interactive})
+		},
+		func(confirmed, notCancelled bool) bool {
+			return r.advance(clientrename.CompareSwap{Confirmed: confirmed, NameValid: api.ValidProjectName(newName), NotCancelled: notCancelled})
+		},
+	); err != nil {
+		return err
 	}
 	if err := p.identify(); err != nil {
 		return err
@@ -169,7 +180,7 @@ func (p *projectClient) renameSubject(cfg *config.Config, newName string) (api.P
 		}
 	}
 	for _, id := range append(ids, api.ProjectID(cfg.Project.Name)) {
-		renamed, idErr := p.Project(id).Info(p.ctx)
+		renamed, _, idErr := fetchProjectByID(p.ctx, p.Client, id, false)
 		if idErr == nil && renamed.Name == newName {
 			return renamed, nil
 		}
@@ -273,17 +284,21 @@ func sameDirectory(a, b string) bool {
 }
 
 func (t renameTargets) confirm(p *projectClient, info api.Project, newName string, yes bool) error {
-	if yes || len(t.stale) == 0 {
+	if len(t.stale) == 0 {
 		return nil
 	}
-	if !policyInteractive() {
-		return command.Interactive(config.Text("project.rename_needs_yes"))
-	}
-	remark("project_rename", config.Text("project.rename_local_preview", newName, info.ID, strings.Join(t.stale, "\n")))
-	if !confirmChange(config.Text("project.rename_local_confirm"), false) {
-		return refusedChange(p.ctx, false)
-	}
-	return nil
+	return confirmProjectAction(
+		p.ctx,
+		ProjectChangePrompt{
+			Yes:          yes,
+			NeedsYesText: config.Text("project.rename_needs_yes"),
+			PreviewCode:  "project_rename",
+			PreviewText:  config.Text("project.rename_local_preview", newName, info.ID, strings.Join(t.stale, "\n")),
+			ConfirmText:  config.Text("project.rename_local_confirm"),
+		},
+		permitLocalPrompt,
+		confirmLocalPrompt,
+	)
 }
 
 func (t renameTargets) sync(home, serverURL, projectID, newName string) (bool, error) {

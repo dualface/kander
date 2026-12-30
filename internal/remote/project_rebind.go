@@ -140,27 +140,40 @@ func (r *rebindProtocol) run(p *projectClient, cfg *config.Config, o rebindOptio
 }
 
 func (r *rebindProtocol) change(p *projectClient, cfg *config.Config, o rebindOptions, info api.Project, repository RepositoryBinding, target string) (api.Project, string, error) {
-	if !r.advance(clientrebind.Prompt{Yes: o.yes, Interactive: !o.yes && policyInteractive()}) {
-		return info, target, command.Interactive(config.Text("remote.rebind_needs_yes"))
-	}
-	if o.local && target == "" {
-		resolved, err := ResolveRepositoryBinding(p.ctx, p.home, o.dir, false)
-		if err != nil && !errors.Is(err, ErrUnsafeOrigin) {
-			return info, target, err
-		}
-		repository, target = resolved, resolved.Local
-		if target == "" {
-			return info, target, errors.New(config.Text("remote.local_requires_checkout"))
-		}
-	}
-	if info.Policy != nil {
-		config.ApplyServerPolicy(cfg, PolicySnapshot(*info.Policy))
-	}
-	rebindWarnings(p.ctx, o.dir, repository.Local, info.Remote, target, cfg.Git.BranchMode)
-	remark("binding_change", config.Text("remote.rebind_preview", ReadableBinding(info.Remote), ReadableBinding(target)))
-	confirmed := confirmChange(config.Text("remote.rebind_confirm"), o.yes)
-	if !r.advance(clientrebind.CompareSwap{Confirmed: confirmed, TargetValid: target != "" && target != info.Remote, NotCancelled: !cancelled(p.ctx)}) {
-		return info, target, refusedChange(p.ctx, confirmed)
+	if err := confirmProjectAction(
+		p.ctx,
+		ProjectChangePrompt{
+			Yes:              o.yes,
+			NeedsYesText:     config.Text("remote.rebind_needs_yes"),
+			ConfirmText:      config.Text("remote.rebind_confirm"),
+			EmitPreviewOnYes: true,
+			BeforePreview: func() error {
+				if o.local && target == "" {
+					resolved, err := ResolveRepositoryBinding(p.ctx, p.home, o.dir, false)
+					if err != nil && !errors.Is(err, ErrUnsafeOrigin) {
+						return err
+					}
+					repository, target = resolved, resolved.Local
+					if target == "" {
+						return errors.New(config.Text("remote.local_requires_checkout"))
+					}
+				}
+				if info.Policy != nil {
+					config.ApplyServerPolicy(cfg, PolicySnapshot(*info.Policy))
+				}
+				rebindWarnings(p.ctx, o.dir, repository.Local, info.Remote, target, cfg.Git.BranchMode)
+				remark("binding_change", config.Text("remote.rebind_preview", ReadableBinding(info.Remote), ReadableBinding(target)))
+				return nil
+			},
+		},
+		func(yes, interactive bool) bool {
+			return r.advance(clientrebind.Prompt{Yes: yes, Interactive: interactive})
+		},
+		func(confirmed, notCancelled bool) bool {
+			return r.advance(clientrebind.CompareSwap{Confirmed: confirmed, TargetValid: target != "" && target != info.Remote, NotCancelled: notCancelled})
+		},
+	); err != nil {
+		return info, target, err
 	}
 	if err := p.identify(); err != nil {
 		return info, target, err
@@ -196,13 +209,20 @@ func (o rebindOptions) register(p *projectClient, info api.Project, target, orig
 		if known.Root == root && known.Project == info.Name {
 			return &registrationResult{Root: root}, nil
 		}
-		if unchanged && !o.yes {
-			if !policyInteractive() {
-				return nil, command.Interactive(config.Text("remote.rebind_needs_yes"))
-			}
-			remark("host_registration_change", config.Text("remote.rebind_registration_preview", info.Name, cmp.Or(known.Root, "-"), root))
-			if !confirmChange(config.Text("remote.rebind_registration_confirm"), false) {
-				return nil, refusedChange(p.ctx, false)
+		if unchanged {
+			if err := confirmProjectAction(
+				p.ctx,
+				ProjectChangePrompt{
+					Yes:          o.yes,
+					NeedsYesText: config.Text("remote.rebind_needs_yes"),
+					PreviewCode:  "host_registration_change",
+					PreviewText:  config.Text("remote.rebind_registration_preview", info.Name, cmp.Or(known.Root, "-"), root),
+					ConfirmText:  config.Text("remote.rebind_registration_confirm"),
+				},
+				permitLocalPrompt,
+				confirmLocalPrompt,
+			); err != nil {
+				return nil, err
 			}
 		}
 	}

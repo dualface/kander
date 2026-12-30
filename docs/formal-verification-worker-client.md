@@ -164,6 +164,10 @@ checks the surviving files, branches and evidence.
 
 These proofs assume accurate observations from Git, the service and the filesystem. The Go adapters remain responsible for lock scope, atomic writes, canonical paths, ref and commit parsing, digest equality, cancellation and live claim checks. For shared worktrees the Linux supervisor supplies the tree-exit observation. The kernel assumes truthful isolation evidence for manual recovery. Progress requires the stated successful observations. The tests in `agent_config_dir_test.go`, `policy_stale_test.go` and `transport_local_test.go` exercise rebind ordering, malformed or unconfirmed refs, mismatched receipts, an unknown intent phase, local transport evidence/ref failures and exact continuation snapshot recovery.
 
+## Shared client project binding change guards
+
+[ClientProjectChange](../formal/KanderFormal/Machines/ClientProjectChange.lean) defines the standalone `clientprojectchange` kernel registered in [Alphabets/ClientProjectChange.lean](../formal/KanderFormal/Alphabets/ClientProjectChange.lean) (`45` curated events at depth `4`, `405` vector rows, plus `8` targeted traces / `76` steps replayed by `internal/statemachine/clientprojectchange/traces_test.go`). [Proofs/ClientProjectChange.lean](../formal/KanderFormal/Proofs/ClientProjectChange.lean) registers `31` audited theorems covering target lookup validation, cross-server continuity evidence (`CreatedAt` and trusted policy `Epoch`), pure `localSync` server-write exclusion, `serverThenLocal` commit gating, interactive/`--yes`/cancellation gates, post-confirmation drift refusal, `localFailed` reset enforcement, and end-to-end `attempt_history`. The `internal/remote/project_change_guard.go` Go shell (`ProjectChangeGuard`, `LookupProjectByIDReadOnly`, `ProbeCrossServerContinuity`, `confirmProjectAction`) is documented in [project-change-guards.md](project-change-guards.md) with decision tables, model-vs-I/O boundaries, and integration guides for the three follow-up consumers.
+
 ## Adoption and launch interruptions
 
 [ClientAdoption](../formal/KanderFormal/Machines/ClientAdoption.lean)
