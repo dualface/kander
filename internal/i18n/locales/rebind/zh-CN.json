@@ -44,5 +44,7 @@
   "remote.rebind_origin_local_unchanged": "{{.V0}} 的本机 Git origin 已与目标一致（{{.V1}}），未修改 Git 配置。",
   "remote.rebind_origin_all_unchanged": "项目 {{.V0}}（{{.V1}}）的服务端绑定和 {{.V2}} 的本机 Git origin 均已一致，未作更改。",
   "remote.rebind_origin_followup": "其他主机和检出目录仍保留旧的 Git origin；请在对应目录运行 kander project rebind --update-origin 将本机 origin 对齐到服务端。",
-  "remote.rebind_origin_registration_failed": "项目 {{.V0}} 的服务端绑定与本机 Git origin 已更新为 {{.V1}}，但本机登记没有更新：{{.V2}}\n请重新运行 {{.V3}} 完成登记。"
+  "remote.rebind_origin_registration_failed": "项目 {{.V0}} 的服务端绑定与本机 Git origin 已更新为 {{.V1}}，但本机登记没有更新：{{.V2}}\n请重新运行 {{.V3}} 完成登记。",
+  "remote.rebind_origin_recheck_failed_aligned": "服务端已将项目 {{.V0}} 绑定到 {{.V1}}，但改绑后的复核未能完成（本机 Git origin 原本已匹配且未作修改）：{{.V2}}\n请运行 {{.V3}} 确认双方已一致。",
+  "remote.rebind_origin_recheck_failed": "服务端已将项目 {{.V0}} 绑定到 {{.V1}}，但写入本机 Git origin 前的复核未能完成，本机 Git origin 未作修改：{{.V2}}\n请运行 {{.V3}} 复核服务端绑定并完成本机 Git origin 对齐。"
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/statemachine/clientprojectchange"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
@@ -630,4 +631,116 @@ func TestSharedConfirmDeclinesInteractiveRenameWithoutServerWrite(t *testing.T) 
 	_, err = protocol.run(pc, cfg, t.TempDir(), "tennis", false)
 	testassert.True(t, err != nil)
 	testassert.Eq(t, renameCalls.Load(), int32(0))
+}
+
+func TestProjectChangeGuardLocalizedErrors(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil); config.BindConfigLanguage(nil) })
+	config.ApplyLanguageArgument([]string{"--lang", "cn"})
+
+	id := api.ProjectID("golf")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/version":
+			_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "2.0.0"})
+		case "/api/v1/projects/" + id:
+			_ = json.NewEncoder(w).Encode(api.Project{ID: api.ProjectID("other"), Name: "other"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	resBadID := LookupProjectByIDReadOnly(t.Context(), t.TempDir(), srv.URL, "bad-id")
+	testassert.Eq(t, errorCode(resBadID.Err), CodeProjectIDRequired)
+	testassert.Contains(t, resBadID.Err.Error(), "持久化项目 ID")
+
+	resMismatch := LookupProjectByIDReadOnly(t.Context(), t.TempDir(), srv.URL, id)
+	testassert.Eq(t, resMismatch.Status, ProjectLookupInvalidResponse)
+	testassert.True(t, api.IsCode(resMismatch.Err, api.CodeProjectMismatch))
+	testassert.Contains(t, resMismatch.Err.Error(), "无效的项目身份")
+	testassert.NotContains(t, resMismatch.Err.Error(), "server returned invalid project identity")
+
+	g := NewProjectChangeGuard()
+	err := g.Inspect(clientprojectchange.ModeLocalSync, id, ProjectLookupResult{
+		Status:   ProjectLookupReadable,
+		Protocol: api.MinProtocolVersion - 1,
+		Project:  api.Project{ID: id, Name: "golf"},
+	})
+	testassert.True(t, api.IsCode(err, api.CodeProtocolIncompatible))
+	testassert.Contains(t, err.Error(), "协议版本")
+
+	err = g.Inspect(clientprojectchange.ModeLocalSync, id, ProjectLookupResult{
+		Status:   ProjectLookupReadable,
+		Protocol: api.ProtocolVersion,
+		Project:  api.Project{ID: api.ProjectID("other"), Name: "other"},
+	})
+	testassert.True(t, api.IsCode(err, api.CodeProjectMismatch))
+	testassert.Contains(t, err.Error(), "不匹配")
+
+	lookupOK := ProjectLookupResult{
+		Status:    ProjectLookupReadable,
+		ServerURL: "http://old.example.invalid:7878",
+		Protocol:  api.ProtocolVersion,
+		Project:   api.Project{ID: id, Name: "golf", Remote: "https://example.invalid/app.git"},
+	}
+	known := KnownProjectBinding{
+		ServerURL:   "http://old.example.invalid:7878",
+		ProjectID:   id,
+		ProjectName: "golf",
+		Repository:  RepositoryBinding{Origin: "https://example.invalid/app.git"},
+	}
+
+	gSame := NewProjectChangeGuard()
+	testassert.NoErr(t, gSame.Inspect(clientprojectchange.ModeLocalSync, id, lookupOK))
+	err = gSame.VerifySameServer(known, lookupOK.Project, "http://other.example.invalid:7878", false, false)
+	testassert.True(t, api.IsCode(err, api.CodeProjectMismatch))
+	testassert.Contains(t, err.Error(), "目标服务器")
+
+	err = gSame.VerifySameServer(known, api.Project{ID: id, Name: "golf", Remote: "https://example.invalid/diff.git"}, known.ServerURL, false, true)
+	testassert.True(t, api.IsCode(err, api.CodeProjectMismatch))
+	testassert.Contains(t, err.Error(), "仓库绑定")
+
+	gCross := NewProjectChangeGuard()
+	testassert.NoErr(t, gCross.Inspect(clientprojectchange.ModeLocalSync, id, lookupOK))
+	_, err = gCross.VerifyCrossServer(known, lookupOK.Project, CrossServerEvidenceInput{
+		OldLookup: &ProjectLookupResult{Status: ProjectLookupNotFound, Err: errors.New("404")},
+	})
+	testassert.Eq(t, errorCode(err), CodeProjectOldServerRefused)
+	testassert.Contains(t, err.Error(), "旧服务器拒绝了连续性核验")
+
+	_, err = gCross.VerifyCrossServer(known, lookupOK.Project, CrossServerEvidenceInput{
+		OldLookup: &ProjectLookupResult{Status: ProjectLookupOffline},
+	})
+	testassert.Eq(t, errorCode(err), CodeProjectEvidenceMissing)
+	testassert.Contains(t, err.Error(), "跨服连续性校验")
+
+	t1 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	_, err = gCross.VerifyCrossServer(known, api.Project{ID: id, Name: "golf", Remote: "https://example.invalid/app.git", CreatedAt: t1}, CrossServerEvidenceInput{
+		OldLookup:           &ProjectLookupResult{Status: ProjectLookupOffline},
+		KnownCreatedAt:      t1.Add(time.Minute),
+		KnownCreatedAtGiven: true,
+	})
+	testassert.Eq(t, errorCode(err), CodeProjectEvidenceConflict)
+	testassert.Contains(t, err.Error(), "跨服连续性证据")
+
+	gWrite := NewProjectChangeGuard()
+	testassert.NoErr(t, gWrite.Inspect(clientprojectchange.ModeLocalSync, id, lookupOK))
+	testassert.NoErr(t, gWrite.VerifySameServer(known, lookupOK.Project, known.ServerURL, false, false))
+	testassert.NoErr(t, gWrite.Authorize(t.Context(), ProjectChangePrompt{Yes: true}))
+	err = gWrite.BeginServerWrite(t.Context(), true, true)
+	testassert.Eq(t, errorCode(err), CodeProjectChangeRefused)
+	testassert.Contains(t, err.Error(), "服务端写入")
+
+	_, err = gWrite.ExecuteLocalWrites(t.Context(), func(context.Context) (bool, bool, error) { return true, false, nil }, nil)
+	testassert.Eq(t, errorCode(err), CodeProjectChangeDrifted)
+	testassert.Contains(t, err.Error(), "基线已发生变化")
+
+	partial := &PartialLocalSyncError{Outcome: LocalSyncOutcome{
+		Succeeded: []string{"overlay"},
+		Failed:    []LocalSyncFailure{{Label: "host.json", Err: errors.New("disk full")}},
+	}}
+	testassert.Contains(t, partial.Error(), "本地同步部分失败")
+	testassert.Contains(t, partial.Error(), "overlay")
+	testassert.Contains(t, partial.Error(), "host.json")
 }

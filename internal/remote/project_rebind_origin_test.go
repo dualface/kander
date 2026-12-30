@@ -40,12 +40,14 @@ type rebindOriginFixture struct {
 	home   string
 	client *client.Client
 
-	mu           sync.Mutex
-	requests     []string
-	denied       []string
-	onBinding    func()
-	dropBinding  bool
-	bindingError *api.Error
+	mu            sync.Mutex
+	requests      []string
+	denied        []string
+	onBinding     func()
+	dropBinding   bool
+	bindingError  *api.Error
+	postBindGet   func(w http.ResponseWriter, r *http.Request) bool
+	bindingCalled bool
 }
 
 func newRebindOriginFixture(t *testing.T) *rebindOriginFixture {
@@ -85,6 +87,11 @@ func newRebindOriginFixture(t *testing.T) *rebindOriginFixture {
 	handler := srv.Handler()
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.record(r.Method + " " + r.URL.Path)
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/projects/p-") {
+			if hook := f.getPostBindGet(); hook != nil && hook(w, r) {
+				return
+			}
+		}
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/binding") {
 			if apiErr := f.getBindingError(); apiErr != nil {
 				w.Header().Set("Content-Type", "application/json")
@@ -103,6 +110,9 @@ func newRebindOriginFixture(t *testing.T) *rebindOriginFixture {
 			}
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, r)
+			if rec.Code >= 200 && rec.Code < 300 {
+				f.markBindingCalled(true)
+			}
 			if hook := f.getOnBinding(); hook != nil {
 				hook()
 			}
@@ -196,6 +206,28 @@ func (f *rebindOriginFixture) getBindingError() *api.Error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.bindingError
+}
+
+func (f *rebindOriginFixture) setPostBindGet(fn func(w http.ResponseWriter, r *http.Request) bool) {
+	f.mu.Lock()
+	f.postBindGet = fn
+	f.bindingCalled = false
+	f.mu.Unlock()
+}
+
+func (f *rebindOriginFixture) markBindingCalled(v bool) {
+	f.mu.Lock()
+	f.bindingCalled = v
+	f.mu.Unlock()
+}
+
+func (f *rebindOriginFixture) getPostBindGet() func(w http.ResponseWriter, r *http.Request) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.bindingCalled {
+		return nil
+	}
+	return f.postBindGet
 }
 
 func (f *rebindOriginFixture) newBare(name string) string {
@@ -652,17 +684,33 @@ func TestRebindUpdateOriginConfirmationAndInterruption(t *testing.T) {
 		testassert.Eq(t, fetch, bareOld)
 	}
 
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	restoreCtx := remote.SetRebindTestContext(func() (context.Context, context.CancelFunc) { return canceled, func() {} })
-	restorePrompt := remote.SetRebindTestPrompt(func() bool { return true }, strings.NewReader("y\n"))
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	confirmRead := false
+	f.resetRequests()
+	restoreCtx := remote.SetRebindTestContext(func() (context.Context, context.CancelFunc) { return cancelCtx, func() {} })
+	restorePrompt := remote.SetRebindTestPrompt(func() bool { return true }, &hookReader{
+		text: "y\n",
+		hook: func() {
+			confirmRead = true
+			cancel()
+		},
+	})
 	code, _, _ = runRebindCmd("--remote", bareNew, "--update-origin")
 	restorePrompt()
 	restoreCtx()
+	testassert.True(t, confirmRead, "confirmation answer read must have occurred before cancellation")
 	testassert.Eq(t, code, 1)
+	for _, req := range f.snapshotRequests() {
+		testassert.False(t, strings.HasPrefix(req, "POST "), "cancelled confirmation must not write to server: %s", req)
+	}
 	got, err = f.client.Project(info.ID).Info(t.Context())
 	testassert.NoErr(t, err)
 	testassert.Eq(t, got.Remote, bareOld)
+	fetch, push, all := gitOriginURLs(t, repo)
+	testassert.Eq(t, fetch, bareOld)
+	testassert.Eq(t, push, bareOld)
+	testassert.DeepEq(t, all, []string{bareOld})
 
 	_, err = f.client.Project(info.ID).Rebind(t.Context(), client.NewKey(), api.ProjectBindingUpdate{ExpectedRemote: bareOld, Remote: bareNew})
 	testassert.NoErr(t, err)

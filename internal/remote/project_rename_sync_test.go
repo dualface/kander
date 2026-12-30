@@ -18,6 +18,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -27,14 +28,15 @@ import (
 )
 
 type renameSyncJSONResult struct {
-	ProjectID    string   `json:"project_id"`
-	OldName      string   `json:"old_name"`
-	NewName      string   `json:"new_name"`
-	ServerURL    string   `json:"server_url"`
-	Unchanged    bool     `json:"unchanged"`
-	LocalSynced  bool     `json:"local_synced"`
-	UpdatedFiles []string `json:"updated_files"`
-	SkippedDirs  []string `json:"skipped_directories"`
+	ProjectID    string           `json:"project_id"`
+	OldName      string           `json:"old_name"`
+	NewName      string           `json:"new_name"`
+	ServerURL    string           `json:"server_url"`
+	Unchanged    bool             `json:"unchanged"`
+	LocalSynced  bool             `json:"local_synced"`
+	UpdatedFiles []string         `json:"updated_files"`
+	SkippedDirs  []string         `json:"skipped_directories"`
+	Notices      []command.Notice `json:"notices"`
 }
 
 type recordedHTTPRequest struct {
@@ -694,4 +696,116 @@ func TestCheckRegistrationRenamedGuidanceWithAndWithoutID(t *testing.T) {
 	testkit.WriteFile(t, overlay, `{"server":{"url":"`+h.url+`"},"project":{"name":"golf"}}`)
 	err = remote.CheckRegistration(t.Context(), admin, reg, host.home)
 	testassert.ErrContains(t, err, "kander init --project tennis")
+}
+
+func TestProjectRenameSyncOldNameAndUpdatedFilesMatrix(t *testing.T) {
+	h := newSyncTestHarness(t)
+	hostA := newSyncTestHost(t)
+	hostB := newSyncTestHost(t)
+
+	const origin = "https://example.invalid/matrix-app.git"
+	repoA := hostA.initCheckout(h.url, "golf", origin)
+	repoB := hostB.initCheckout(h.url, "golf", origin)
+	origID := hostA.loadConfig(repoA).Project.ID
+
+	code, _, errOut := hostA.runProject(repoA, "rename", "tennis", "--yes", "--json")
+	testassert.Eq(t, code, 0, errOut)
+
+	overlayB := filepath.Join(repoB, config.OverlayFilename)
+	hostPathB := filepath.Join(hostB.home, remote.HostRecordName)
+
+	hasNotice := func(notices []command.Notice, code string) bool {
+		return slices.ContainsFunc(notices, func(n command.Notice) bool { return n.Code == code })
+	}
+
+	t.Run("only host registration stale JSON and text", func(t *testing.T) {
+		testkit.WriteFile(t, overlayB, `{"server":{"url":"`+h.url+`"},"project":{"name":"tennis","id":"`+origID+`"}}`)
+		testassert.NoErr(t, remote.UpdateHostRecord(hostB.home, func(r *remote.HostRecord) error {
+			r.Projects = []remote.ProjectRegistration{
+				{ServerURL: h.url, ProjectID: origID, Project: "golf", Root: repoB, RegisteredAt: time.Now().UTC()},
+			}
+			return nil
+		}))
+
+		code, out, errOut := hostB.runProject(repoB, "rename", "--sync", "--yes", "--json")
+		testassert.Eq(t, code, 0, "%s %s", out, errOut)
+		res := testkit.UnmarshalJSON[renameSyncJSONResult](t, []byte(out))
+		testassert.Eq(t, res.OldName, "golf")
+		testassert.Eq(t, res.NewName, "tennis")
+		testassert.False(t, res.Unchanged)
+		testassert.True(t, res.LocalSynced)
+		testassert.DeepEq(t, res.UpdatedFiles, []string{hostPathB})
+		testassert.False(t, hasNotice(res.Notices, "project_rename_followup"), "notices=%+v", res.Notices)
+		previewFound := slices.ContainsFunc(res.Notices, func(n command.Notice) bool {
+			return n.Code == "project_rename" && strings.Contains(n.Message, "golf -> tennis")
+		})
+		testassert.True(t, previewFound, "expected preview old name golf -> tennis, notices=%+v", res.Notices)
+
+		testassert.NoErr(t, remote.UpdateHostRecord(hostB.home, func(r *remote.HostRecord) error {
+			r.Projects = []remote.ProjectRegistration{
+				{ServerURL: h.url, ProjectID: origID, Project: "golf", Root: repoB, RegisteredAt: time.Now().UTC()},
+			}
+			return nil
+		}))
+		code, out, errOut = hostB.runProject(repoB, "rename", "--sync", "--yes")
+		testassert.Eq(t, code, 0, "%s %s", out, errOut)
+		testassert.Contains(t, errOut, "golf -> tennis")
+		testassert.Contains(t, out, "Synced local project records for tennis")
+		testassert.NotContains(t, out, "Renamed ")
+		testassert.NotContains(t, errOut, "Other checkouts and hosts still use the old name")
+	})
+
+	t.Run("another registered checkout overlay stale", func(t *testing.T) {
+		otherCheckout := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "other-checkout")), testkit.WithInitialCommit())
+		otherOverlay := filepath.Join(otherCheckout, config.OverlayFilename)
+		testkit.WriteFile(t, otherOverlay, `{"server":{"url":"`+h.url+`"},"project":{"name":"golf","id":"`+origID+`"}}`)
+		testkit.WriteFile(t, overlayB, `{"server":{"url":"`+h.url+`"},"project":{"name":"tennis","id":"`+origID+`"}}`)
+		testassert.NoErr(t, remote.UpdateHostRecord(hostB.home, func(r *remote.HostRecord) error {
+			r.Projects = []remote.ProjectRegistration{
+				{ServerURL: h.url, ProjectID: origID, Project: "tennis", Root: otherCheckout, RegisteredAt: time.Now().UTC()},
+			}
+			return nil
+		}))
+
+		code, out, errOut := hostB.runProject(repoB, "rename", "--sync", "--yes", "--json")
+		testassert.Eq(t, code, 0, "%s %s", out, errOut)
+		res := testkit.UnmarshalJSON[renameSyncJSONResult](t, []byte(out))
+		testassert.Eq(t, res.OldName, "golf")
+		testassert.Eq(t, res.NewName, "tennis")
+		testassert.False(t, res.Unchanged)
+		testassert.True(t, res.LocalSynced)
+		testassert.DeepEq(t, res.UpdatedFiles, []string{otherOverlay})
+		testassert.False(t, hasNotice(res.Notices, "project_rename_followup"), "notices=%+v", res.Notices)
+		testassert.Eq(t, hostB.loadConfig(otherCheckout).Project.Name, "tennis")
+	})
+
+	t.Run("current checkout overlay stale and already aligned", func(t *testing.T) {
+		testkit.WriteFile(t, overlayB, `{"server":{"url":"`+h.url+`"},"project":{"name":"golf","id":"`+origID+`"}}`)
+		testassert.NoErr(t, remote.UpdateHostRecord(hostB.home, func(r *remote.HostRecord) error {
+			r.Projects = []remote.ProjectRegistration{
+				{ServerURL: h.url, ProjectID: origID, Project: "tennis", Root: repoB, RegisteredAt: time.Now().UTC()},
+			}
+			return nil
+		}))
+
+		code, out, errOut := hostB.runProject(repoB, "rename", "--sync", "--yes", "--json")
+		testassert.Eq(t, code, 0, "%s %s", out, errOut)
+		res := testkit.UnmarshalJSON[renameSyncJSONResult](t, []byte(out))
+		testassert.Eq(t, res.OldName, "golf")
+		testassert.Eq(t, res.NewName, "tennis")
+		testassert.False(t, res.Unchanged)
+		testassert.True(t, res.LocalSynced)
+		testassert.DeepEq(t, res.UpdatedFiles, []string{overlayB})
+		testassert.True(t, hasNotice(res.Notices, "project_rename_followup"), "notices=%+v", res.Notices)
+
+		code, out, errOut = hostB.runProject(repoB, "rename", "--sync", "--json")
+		testassert.Eq(t, code, 0, "%s %s", out, errOut)
+		resAligned := testkit.UnmarshalJSON[renameSyncJSONResult](t, []byte(out))
+		testassert.Eq(t, resAligned.OldName, "tennis")
+		testassert.Eq(t, resAligned.NewName, "tennis")
+		testassert.True(t, resAligned.Unchanged)
+		testassert.False(t, resAligned.LocalSynced)
+		testassert.Len(t, resAligned.UpdatedFiles, 0)
+		testassert.NotContains(t, out, `"updated_files"`)
+	})
 }
