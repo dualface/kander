@@ -195,6 +195,7 @@ func gitProcess(ctx context.Context, args ...string) *exec.Cmd {
 	}
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = process.Environ()
+	process.HideWindow(cmd)
 	return cmd
 }
 

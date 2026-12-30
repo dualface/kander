@@ -8,6 +8,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 // CodeRulesReferenceMissing is the error code of a start refused because the start base lacks
@@ -109,6 +110,7 @@ func commitTreeReader(ctx context.Context, dir, commit string) install.TreeReade
 // rules file is never a pattern.
 func gitTreeOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--literal-pathspecs", "-C", dir}, args...)...)
+	process.HideWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok && len(exit.Stderr) > 0 {

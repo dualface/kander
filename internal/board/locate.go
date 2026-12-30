@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 type notFoundError struct{ inner *Error }
@@ -99,6 +100,7 @@ func gitMainWorktree(directory string) string {
 		return ""
 	}
 	cmd := exec.Command("git", "-C", abs, "worktree", "list", "--porcelain")
+	process.HideWindow(cmd)
 	output, err := cmd.Output()
 	if err != nil {
 		return ""

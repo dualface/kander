@@ -114,6 +114,7 @@ func gitCommand(args ...string) *exec.Cmd {
 	}
 	cmd := exec.Command(program, args...)
 	cmd.Env = gitSubprocessEnv()
+	process.HideWindow(cmd)
 	return cmd
 }
 
