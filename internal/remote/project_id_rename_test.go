@@ -169,14 +169,14 @@ func TestRenamedProjectIsRefusedInsteadOfRecreated(t *testing.T) {
 	for name, open := range opens {
 		err := open()
 		testassert.True(t, api.IsCode(err, api.CodeProjectMismatch), "%s: %v", name, err)
-		testassert.Contains(t, err.Error(), "kander init --project tennis", name)
+		testassert.Contains(t, err.Error(), "kander project rename --sync", name)
 	}
 	code, gcOut, gcErr := commandtest.Capture(func() int { return commandtest.Run(remote.NewGCCommand(nil), "--dry-run") })
 	testassert.Eq(t, code, 1, gcOut)
-	testassert.Contains(t, gcErr, "kander init --project tennis")
+	testassert.Contains(t, gcErr, "kander project rename --sync")
 	code, out := f.init()
 	testassert.Eq(t, code, 1, out)
-	testassert.Contains(t, out, "kander init --project tennis")
+	testassert.Contains(t, out, "kander project rename --sync")
 	testassert.DeepEq(t, f.names(), []string{"tennis"}, "a project was registered under the old name")
 
 	code, out = f.init("--project", "tennis")

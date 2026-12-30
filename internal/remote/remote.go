@@ -378,6 +378,10 @@ func projectRenamedError(oldName string, info api.Project) error {
 	return &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("remote.project_renamed", oldName, info.ID, info.Name)}
 }
 
+func projectRenamedNoIDError(oldName string, info api.Project) error {
+	return &api.Error{Code: api.CodeProjectMismatch, Message: config.Text("remote.project_renamed_no_id", oldName, info.ID, info.Name)}
+}
+
 type Credential struct {
 	SharedWorktreeID     string       `json:"shared_worktree_id,omitempty"`
 	AuthorityExecutionID string       `json:"authority_execution_id,omitempty"`

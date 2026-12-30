@@ -61,7 +61,7 @@ func TestProjectShowPrefersTheIDAndWorksUnbound(t *testing.T) {
 	for _, part := range []string{"tennis", id, "https://example.invalid/app.git"} {
 		testassert.Contains(t, out, part)
 	}
-	testassert.Contains(t, errOut, "kander init --project tennis")
+	testassert.Contains(t, errOut, "kander project rename --sync")
 
 	t.Chdir(t.TempDir())
 	code, _, errOut = runProject("show")
@@ -217,7 +217,7 @@ func TestProjectRenameReportsALocalFailureAfterTheServerRename(t *testing.T) {
 	f.setRenamed(func() { testkit.WriteFile(t, overlay, edited) })
 	code, out, errOut := runProject("rename", "tennis", "--yes", "--json")
 	testassert.False(t, code != 1 || out != "", "%d %s %s", code, out, errOut)
-	for _, part := range []string{"project_local_sync_failed", "already renamed the project to tennis", "kander init --project tennis"} {
+	for _, part := range []string{"project_local_sync_failed", "already renamed the project to tennis", "kander project rename --sync", "kander init --project tennis"} {
 		testassert.Contains(t, errOut, part)
 	}
 	testassert.Eq(t, testkit.ReadFile(t, overlay), edited, "a concurrent edit was overwritten")

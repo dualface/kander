@@ -450,7 +450,7 @@ func TestDoctorReportsARenamedProjectAndKeepsItsScan(t *testing.T) {
 	var healthy bool
 	stdout, stderr := captureProcessOutput(t, func() { healthy = reportHost() })
 	testassert.False(t, healthy, "a renamed project was healthy")
-	testassert.Contains(t, stdout+stderr, "kander init --project tennis")
+	testassert.Contains(t, stdout+stderr, "kander project rename --sync")
 	record, err := remote.ReadHostRecord(clientHome)
 	testassert.NoErr(t, err)
 	_, ok := record.ScanOf(hs.URL, id)
@@ -463,7 +463,7 @@ func TestDoctorReportsARenamedProjectAndKeepsItsScan(t *testing.T) {
 	hostsDenied = true
 	stdout, stderr = captureProcessOutput(t, func() { healthy = reportHost() })
 	testassert.False(t, healthy, "a denied host list hid the renamed project")
-	testassert.Contains(t, stdout+stderr, "kander init --project tennis")
+	testassert.Contains(t, stdout+stderr, "kander project rename --sync")
 	testassert.Contains(t, stdout+stderr, strings.TrimSpace(strings.Split(config.Text("host.hosts_unavailable", hs.URL, "\x00"), "\x00")[0]))
 	testassert.NotContains(t, stdout+stderr, config.Text("host.registrations_skipped", hs.URL))
 

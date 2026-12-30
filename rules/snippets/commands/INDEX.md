@@ -91,6 +91,7 @@ kander init [--server <URL>] [--project <name>] [--local] [project-path]
 kander project list [--server <URL> | --data <DIR>]
 kander project show [<name>] [--server <URL>]
 kander project rename <new-name> [--server <URL>] [--project <old-name>] [--yes]
+kander project rename --sync [--yes]
 kander project rebind [--server <URL>] [--project <name>] [--remote <URL> | --local] [--yes] [project-path]
 kander project policy show
 kander project policy init [--yes]
