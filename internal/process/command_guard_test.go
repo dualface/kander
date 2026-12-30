@@ -26,13 +26,13 @@ var allowedWindowsDirectExecCommands = map[execCommandAllowKey]bool{
 	{file: "internal/process/command_windows.go", owner: "CommandNoConsole"}: true,
 	{file: "internal/launch/exec.go", owner: "startProcess"}:                 true,
 	{file: "internal/install/handoff_windows.go", owner: "defaultHandoff"}:   true,
-	{file: "internal/install/update.go", owner: "runBrewUpdate"}:           true,
-	{file: "internal/menu/options_helpers.go", owner: "installTmux"}:       true,
-	{file: "internal/menu/path_kanders.go", owner: "execBrewUpgrade"}:      true,
-	{file: "internal/menu/terminal_tools.go", owner: "runHerdrInstaller"}:  true,
-	{file: "internal/remote/shared_writer.go", owner: "RunSharedWriter"}:   true,
-	{file: "internal/tui/issues.go", owner: "openExternalURL"}:             true,
-	{file: "internal/web/cmd.go", owner: "defaultBrowserCommand"}:          true,
+	{file: "internal/install/update.go", owner: "runBrewUpdate"}:             true,
+	{file: "internal/menu/options_helpers.go", owner: "installTmux"}:         true,
+	{file: "internal/menu/path_kanders.go", owner: "execBrewUpgrade"}:        true,
+	{file: "internal/menu/terminal_tools.go", owner: "runHerdrInstaller"}:    true,
+	{file: "internal/remote/shared_writer.go", owner: "RunSharedWriter"}:     true,
+	{file: "internal/tui/issues.go", owner: "openExternalURL"}:               true,
+	{file: "internal/web/cmd.go", owner: "defaultBrowserCommand"}:            true,
 }
 
 func TestWindowsProductionPackagesUseProcessCommand(t *testing.T) {
