@@ -15,6 +15,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const (
+	windowsRecheckLimit        = 500 * time.Millisecond
+	windowsRecheckPollInterval = 10 * time.Millisecond
+)
+
 type launchedProcess struct {
 	cmd         *exec.Cmd
 	job         windows.Handle
@@ -164,6 +169,20 @@ func stopProcessTree(lp *launchedProcess, recheck bool, record func(*processEvid
 	active, err := jobActiveProcesses(lp.job)
 	if err != nil {
 		return processCollection{}, newGate(2, "review.could_not_collect_the_windows_reviewer_process_tree", err.Error())
+	}
+	if recheck && active > 0 {
+		recheckDeadline := time.Now().Add(windowsRecheckLimit)
+		for active > 0 {
+			remaining := time.Until(recheckDeadline)
+			if remaining <= 0 {
+				break
+			}
+			time.Sleep(min(windowsRecheckPollInterval, remaining))
+			active, err = jobActiveProcesses(lp.job)
+			if err != nil {
+				return processCollection{}, newGate(2, "review.could_not_collect_the_windows_reviewer_process_tree", err.Error())
+			}
+		}
 	}
 	lingering := active > 0
 	if active > 0 {
