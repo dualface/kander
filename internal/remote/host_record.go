@@ -304,7 +304,7 @@ func recordRename(home string, rename ProjectRename) error {
 
 func UpdateProjectName(home, serverURL, projectID, project string) (updated bool, err error) {
 	err = UpdateHostRecord(home, func(r *HostRecord) error {
-		if updated = r.renameProject(serverURL, projectID, project); !updated {
+		if updated = r.renameProject(serverURL, projectID, project, time.Now()); !updated {
 			return errUnchanged
 		}
 		return nil
@@ -315,10 +315,21 @@ func UpdateProjectName(home, serverURL, projectID, project string) (updated bool
 	return updated, err
 }
 
-func (r *HostRecord) renameProject(serverURL, projectID, project string) (updated bool) {
+func (r *HostRecord) renameProject(serverURL, projectID, project string, now time.Time) (updated bool) {
+	stamped := now.UTC()
+	if !stamped.IsZero() {
+		for _, other := range r.Projects {
+			if sameServer(other.ServerURL, serverURL) && other.Project == project && other.EffectiveProjectID() != projectID && !stamped.After(other.RegisteredAt) {
+				stamped = other.RegisteredAt.Add(time.Nanosecond)
+			}
+		}
+	}
 	for i, p := range r.Projects {
 		if sameServer(p.ServerURL, serverURL) && p.EffectiveProjectID() == projectID && p.Project != project {
 			r.Projects[i].ProjectID, r.Projects[i].Project = projectID, project
+			if !stamped.IsZero() {
+				r.Projects[i].RegisteredAt = stamped
+			}
 			updated = true
 		}
 	}

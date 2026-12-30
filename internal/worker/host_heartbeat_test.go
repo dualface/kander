@@ -252,6 +252,46 @@ func TestHostHeartbeatDeduplicatesCollidingProjectNamesAndIDs(t *testing.T) {
 	testassert.Eq(t, res.Host.Projects[1].ProjectID, other.ID)
 }
 
+func TestHostHeartbeatPrefersRenamedProjectOverStaleNameCollision(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: logger})
+	testassert.NoErr(t, err)
+	defer srv.Close()
+	hs := httptest.NewServer(srv.Handler())
+	defer hs.Close()
+
+	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
+	testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
+	home := filepath.Join(t.TempDir(), "client")
+	id, err := remote.ClientID(home)
+	testassert.NoErr(t, err)
+	c, err := client.New(hs.URL, id)
+	testassert.NoErr(t, err)
+
+	projB, err := c.Register(t.Context(), "foo", "https://example.invalid/foo.git")
+	testassert.NoErr(t, err)
+	projA, err := c.Register(t.Context(), "golf", "https://example.invalid/golf.git")
+	testassert.NoErr(t, err)
+
+	t0 := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Minute)
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(home, hs.URL, projB.ID, "foo", filepath.Join(t.TempDir(), "foo"), t0)))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(home, hs.URL, projA.ID, "golf", filepath.Join(t.TempDir(), "golf"), t1)))
+
+	testassert.NoErr(t, testassert.ErrOf(c.Project(projA.ID).Rename(t.Context(), client.NewKey(), api.ProjectRename{ExpectedName: "golf", NewName: "tennis"})))
+	testassert.NoErr(t, testassert.ErrOf(c.Project(projB.ID).Rename(t.Context(), client.NewKey(), api.ProjectRename{ExpectedName: "foo", NewName: "golf"})))
+	updated, err := remote.UpdateProjectName(home, hs.URL, projB.ID, "golf")
+	testassert.NoErr(t, err)
+	testassert.True(t, updated, "UpdateProjectName did not update B")
+
+	agent := newTestHostAgent(home, logger)
+	res, _, err := agent.beat(t.Context(), hs.URL)
+	testassert.NoErr(t, err)
+	testassert.Len(t, res.Host.Projects, 1)
+	testassert.Eq(t, res.Host.Projects[0].ProjectID, projB.ID)
+	testassert.Eq(t, res.Host.Projects[0].Project, "golf")
+}
+
 func TestHostOrderExecutionValidAndInvalidRegistrations(t *testing.T) {
 	setup := func(t *testing.T, localMode bool) (
 		hs *httptest.Server,

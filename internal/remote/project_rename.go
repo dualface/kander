@@ -482,7 +482,7 @@ func collectRenameTargetsWith(home, serverURL, dir, projectID, oldName, newName 
 			out.stale = append(out.stale, target.path)
 		}
 	}
-	if record.renameProject(serverURL, projectID, newName) {
+	if record.renameProject(serverURL, projectID, newName, time.Time{}) {
 		out.hostStale = true
 		out.stale = append(out.stale, filepath.Join(home, HostRecordName))
 	}
