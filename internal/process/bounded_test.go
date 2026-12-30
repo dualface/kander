@@ -164,11 +164,99 @@ func TestRunBoundedTimeoutAndParentDeadline(t *testing.T) {
 	}
 }
 
+func assertUniqueEnvKeys(t *testing.T, env []string) {
+	t.Helper()
+	seen := make(map[string]string, len(env))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(key)
+		if prev, exists := seen[upper]; exists {
+			t.Fatalf("duplicate env key %q: %q and %q in %v", upper, prev, kv, env)
+		}
+		seen[upper] = kv
+	}
+}
+
+func TestNonInteractiveGitEnv(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"git_terminal_prompt=1",
+		"Gcm_Interactive=always",
+		"gcm_gui_prompt=true",
+		"Git_AskPass=/bin/ask",
+		"ssh_askpass=/bin/ssh-ask",
+		"Ssh_AskPass_Require=force",
+		"custom_var=old",
+	}
+	orig := slices.Clone(base)
+
+	got := NonInteractiveGitEnv(base, "CUSTOM_VAR=new")
+	if !slices.Equal(base, orig) {
+		t.Fatalf("base mutated: got %v, want %v", base, orig)
+	}
+	assertUniqueEnvKeys(t, got)
+	for _, forbidden := range []string{
+		"git_terminal_prompt=1",
+		"Gcm_Interactive=always",
+		"gcm_gui_prompt=true",
+		"Git_AskPass=/bin/ask",
+		"ssh_askpass=/bin/ssh-ask",
+		"Ssh_AskPass_Require=force",
+		"custom_var=old",
+	} {
+		if slices.Contains(got, forbidden) {
+			t.Fatalf("stripped entry still present: %q in %v", forbidden, got)
+		}
+	}
+	for _, want := range []string{
+		"PATH=/usr/bin",
+		"GIT_TERMINAL_PROMPT=0",
+		"GCM_INTERACTIVE=never",
+		"GCM_GUI_PROMPT=false",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+		"SSH_ASKPASS_REQUIRE=never",
+		"CUSTOM_VAR=new",
+	} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("missing %q in %v", want, got)
+		}
+	}
+
+	overridden := NonInteractiveGitEnv(base, "GCM_INTERACTIVE=auto", "git_askpass=/custom/ask")
+	if !slices.Equal(base, orig) {
+		t.Fatalf("base mutated on override: got %v, want %v", base, orig)
+	}
+	assertUniqueEnvKeys(t, overridden)
+	for _, want := range []string{
+		"GCM_INTERACTIVE=auto",
+		"git_askpass=/custom/ask",
+		"GIT_TERMINAL_PROMPT=0",
+		"GCM_GUI_PROMPT=false",
+		"SSH_ASKPASS=",
+		"SSH_ASKPASS_REQUIRE=never",
+	} {
+		if !slices.Contains(overridden, want) {
+			t.Fatalf("override missing %q in %v", want, overridden)
+		}
+	}
+	for _, forbidden := range []string{"GCM_INTERACTIVE=never", "GIT_ASKPASS="} {
+		if slices.Contains(overridden, forbidden) {
+			t.Fatalf("overridden default %q still present in %v", forbidden, overridden)
+		}
+	}
+}
+
 func TestGitDeterministicEnv(t *testing.T) {
 	base := []string{
 		"PATH=/usr/bin",
 		"git_optional_locks=1",
 		"GIT_TERMINAL_PROMPT=1",
+		"Gcm_Interactive=always",
+		"gcm_gui_prompt=true",
+		"Git_AskPass=/bin/ask",
+		"ssh_askpass=/bin/ssh-ask",
+		"Ssh_AskPass_Require=force",
 		"git_no_lazy_fetch=0",
 		"lc_all=zh_CN.UTF-8",
 		"lang=zh_CN.UTF-8",
@@ -176,11 +264,21 @@ func TestGitDeterministicEnv(t *testing.T) {
 		"Language=zh_CN",
 		"git_attr_nosystem=0",
 	}
+	orig := slices.Clone(base)
 
 	got := GitDeterministicEnv(base, "GIT_ATTR_NOSYSTEM=1")
+	if !slices.Equal(base, orig) {
+		t.Fatalf("base mutated: got %v, want %v", base, orig)
+	}
+	assertUniqueEnvKeys(t, got)
 	for _, forbidden := range []string{
 		"git_optional_locks=1",
 		"GIT_TERMINAL_PROMPT=1",
+		"Gcm_Interactive=always",
+		"gcm_gui_prompt=true",
+		"Git_AskPass=/bin/ask",
+		"ssh_askpass=/bin/ssh-ask",
+		"Ssh_AskPass_Require=force",
 		"git_no_lazy_fetch=0",
 		"lc_all=zh_CN.UTF-8",
 		"lang=zh_CN.UTF-8",
@@ -196,6 +294,11 @@ func TestGitDeterministicEnv(t *testing.T) {
 		"PATH=/usr/bin",
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_TERMINAL_PROMPT=0",
+		"GCM_INTERACTIVE=never",
+		"GCM_GUI_PROMPT=false",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+		"SSH_ASKPASS_REQUIRE=never",
 		"GIT_NO_LAZY_FETCH=1",
 		"LC_ALL=C",
 		"LANG=C",
@@ -214,6 +317,7 @@ func TestGitDeterministicEnv(t *testing.T) {
 	}
 
 	overridden := GitDeterministicEnv(base, "LC_MESSAGES=C", "LANGUAGE=", "LANG=C.UTF-8")
+	assertUniqueEnvKeys(t, overridden)
 	if !slices.Contains(overridden, "LC_MESSAGES=C") || !slices.Contains(overridden, "LANGUAGE=") || !slices.Contains(overridden, "LANG=C.UTF-8") {
 		t.Fatalf("overrides missing in %v", overridden)
 	}

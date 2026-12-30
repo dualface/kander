@@ -22,12 +22,22 @@ func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd 
 	return cmd
 }
 
-func applyNoWindow(cmd *exec.Cmd) {
+func CommandNoConsole(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	applyNoConsole(cmd)
+	return cmd
+}
+
+func applyNoConsole(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr.HideWindow = true
 	if cmd.SysProcAttr.CreationFlags&(windows.DETACHED_PROCESS|windows.CREATE_NEW_CONSOLE) == 0 {
 		cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 	}
+}
+
+func applyNoWindow(cmd *exec.Cmd) {
+	applyNoConsole(cmd)
+	cmd.SysProcAttr.HideWindow = true
 }

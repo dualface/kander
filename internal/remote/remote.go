@@ -194,7 +194,7 @@ func gitProcess(ctx context.Context, args ...string) *exec.Cmd {
 		program = "git"
 	}
 	cmd := process.CommandContext(ctx, program, args...)
-	cmd.Env = process.Environ()
+	cmd.Env = process.NonInteractiveGitEnv(process.Environ())
 	return cmd
 }
 

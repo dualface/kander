@@ -13,6 +13,11 @@ func TestCommandAndCommandContext(t *testing.T) {
 		t.Fatalf("Command args = %v", cmd.Args)
 	}
 
+	noConsoleCmd := CommandNoConsole("example-tool", "--flag", "value")
+	if !slices.Equal(noConsoleCmd.Args, []string{"example-tool", "--flag", "value"}) {
+		t.Fatalf("CommandNoConsole args = %v", noConsoleCmd.Args)
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	exe, err := os.Executable()
