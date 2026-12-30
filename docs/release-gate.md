@@ -1,6 +1,6 @@
 # Release gate shards
 
-`release-gate.yml` runs the full v2 test suite before a release; `scripts/release.sh` tags a commit only when a run of it succeeded on that commit (see the "Releases" section of `AGENTS.md`). This page describes how the gate splits the native tests into jobs so that a run finishes in about 15 minutes.
+`release-gate.yml` runs the full v2 test suite before a release; `scripts/release.sh` tags a commit only when a run of it succeeded on that commit (see the [release process](development/releases.md)). This page describes how the gate splits the native tests into jobs so that a run finishes in about 15 minutes.
 
 ## Terms
 

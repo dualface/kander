@@ -1,6 +1,6 @@
 # Notarizing macOS releases
 
-This workflow applies to new stable releases and prereleases. Do not use it to change assets, tags or formulas for v2.0.1 or earlier. Those releases have no notarization guarantee. See [release order](../AGENTS.md#releases) for the GitHub gate and publication steps.
+This workflow applies to new stable releases and prereleases. Do not use it to change assets, tags or formulas for v2.0.1 or earlier. Those releases have no notarization guarantee. See [release order](development/releases.md) for the GitHub gate and publication steps.
 
 ## Prepare lab3
 
@@ -31,4 +31,4 @@ Only run `scripts/release.sh --skip-tap <tag>` for an authorized release after t
 
 The desktop session allows three minutes for preflight and one hour for both packages. Each submission allows 20 minutes for Apple's decision and 25 minutes including upload. A timeout can leave a request processing at Apple. A failed request, invalid response, rejection or failed ticket check stops the run before any draft changes. Use the architecture and submission ID, when available, to inspect the result privately on the desktop with `xcrun notarytool log <id> --keychain-profile kander-notary`. Keep raw diagnostics off shared logs.
 
-After correcting the cause, restore the exports above and run `scripts/release.sh --resume --skip-tap <tag>` for the already pushed tag. An unpublished release starts from the original workflow artifact, signs and submits both architectures again and replaces draft assets only after verification. If the artifact expired, rerun the original build as described in [Releases](../AGENTS.md#releases). For a published release, resume only compares the six packages with the published checksums. It requires no signing host or profile and makes no changes. Never bypass a failed check by removing quarantine or disabling Gatekeeper.
+After correcting the cause, restore the exports above and run `scripts/release.sh --resume --skip-tap <tag>` for the already pushed tag. An unpublished release starts from the original workflow artifact, signs and submits both architectures again and replaces draft assets only after verification. If the artifact expired, rerun the original build as described in [Releases](development/releases.md). For a published release, resume only compares the six packages with the published checksums. It requires no signing host or profile and makes no changes. Never bypass a failed check by removing quarantine or disabling Gatekeeper.
