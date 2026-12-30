@@ -50,9 +50,9 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `policy_unsupported` | 1 | `project policy`: the server keeps no project policies |
 | `policy_already_set` | 1 | `project policy init`: the project already has a policy; use `project policy set` |
 | `project_policy_unset` | 1 | `project policy set`: the project has no policy yet; use `project policy init` |
-| `project_id_required` | 1 | `project rebind --update-origin`: the checkout configuration lacks a persisted valid `project.id`; run `kander init` first |
-| `project_change_drifted` | 1 | `project rebind --update-origin`: project binding, checkout configuration, or local Git `origin` changed after confirmation; external edits were preserved |
-| `project_local_sync_failed` | 1 | `project rename` or `project rebind`: the server accepted the change (or local origin write failed), and local Git `origin`, a local file, or the host registration was not updated; the message names what failed and the recovery command |
+| `project_id_required` | 1 | `project rename --sync` or `project rebind --update-origin`: the checkout configuration has no persisted valid `project.id`; never falls back to name lookup |
+| `project_change_drifted` | 1 | `project rename --sync` or `project rebind --update-origin`: the server project name/binding, local checkout configuration, or local Git `origin` changed between confirmation and write; external edits were preserved |
+| `project_local_sync_failed` | 1 | `project rename`, `project rename --sync`, or `project rebind`: local Git `origin`, local files, or host registration could not all be updated; the message names what succeeded or failed and the recovery command |
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
 | `section_not_found` | 1 | `show --section`: one or more requested card sections were not found |
 | `timeout` | 3 | `event tail`: `--timeout` expired before `--limit` matching events were received |
@@ -66,7 +66,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `service_startup_disabled_by_user`, `service_startup_disabled_by_policy`, `service_startup_enforced_by_policy`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_local_sync_failed`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `service_startup_disabled_by_user`, `service_startup_disabled_by_policy`, `service_startup_enforced_by_policy`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_id_required`, `project_change_drifted`, `project_local_sync_failed`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -97,9 +97,9 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `binding_sync_missing`, `binding_sync_unchecked` | `project rebind` | A mainline branch lacks commits in the stated direction, or comparison is unavailable; warnings do not block a confirmed change |
 | `binding_origin_followup` | `project rebind --update-origin` | After a server binding change, explains how other hosts and checkouts align their local `origin` with `kander project rebind --update-origin` |
 | `host_registration_change` | `project rebind` | Preview of the checkout directory registration change in `host.json` before confirmation |
-| `project_rename` | `project rename` | The old and new name, the project ID and the server of the requested change |
-| `project_rename_followup` | `project rename` | What other checkouts, hosts and event hooks need after the rename |
-| `project_rename_directory_skipped` | `project rename` | The registered checkout cannot be read, so its overlay was not updated |
+| `project_rename` | `project rename`, `project rename --sync` | The old and new name, the project ID, the server, and (for local sync) the local file scope of the requested change |
+| `project_rename_followup` | `project rename`, `project rename --sync` | What other checkouts, hosts and event hooks need after the rename |
+| `project_rename_directory_skipped` | `project rename`, `project rename --sync` | The registered checkout cannot be read, so its overlay was not updated |
 | `project_renamed` | `project show` | The configured project ID has another name on the server |
 | `project_policy_init_failed` | `init` | The policy step of `init` failed; the binding stands |
 | `project_rules_commit` | `init` | `init` wrote project rules files (listed in `rules_files`); commit them to the start branch; push only for an origin binding |

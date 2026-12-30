@@ -10,6 +10,7 @@ Lists, shows, renames, and rebinds server projects, and manages the project poli
 kander project list [--server <URL> | --data <DIR>]
 kander project show [<name>] [--server <URL>]
 kander project rename <new-name> [--server <URL>] [--project <old-name>] [--yes]
+kander project rename --sync [--yes]
 kander project rebind [--server <URL>] [--project <name>] [--remote <URL>|--local] [--update-origin] [--yes] [project-path]
 kander project policy show
 kander project policy init [--yes]
@@ -22,6 +23,7 @@ kander project policy set <key> <value>
 - `--data <DIR>`: `list` only: read the registry in a server data directory on this host without contacting a server.
 - `<name>`: `show` only: the current name of the project to show; default is the project this checkout is bound to.
 - `<new-name>`: the new project name: an ASCII letter, then up to 127 ASCII letters, digits, `_`, or `-`.
+- `--sync`: `rename` only: read the current project name from the configured server by this checkout's persisted `project.id` and update only local files (`--sync` cannot be combined with `<new-name>`, `--project`, or `--server`).
 - `--project <name>`: the project to rename or rebind; default is the project of the configuration.
 - `--remote <URL>`: `rebind` only: the new trusted Git remote, one credential-free URL. Without `--update-origin`, default is the `origin` of `project-path`. With `--update-origin`, rebinds the server project to `<URL>` and then aligns the selected repository's local Git `origin` to `<URL>`.
 - `--local`: `rebind` only: bind to the local repository of `project-path`, a non-bare Git checkout on this host. Mutually exclusive with `--remote` and `--update-origin`.
@@ -45,6 +47,9 @@ kander project show
 # Rename the project of this checkout
 kander project rename new-name
 
+# Sync this checkout and local host records after the project was renamed elsewhere
+kander project rename --sync
+
 # Trust the new origin of this checkout after the repository moved (does not edit Git config)
 kander project rebind
 
@@ -66,7 +71,7 @@ kander project policy set review_stages.large.Security required
 
 ## Preconditions
 
-- `list` and `show <name>` work without a project binding. `show` without a name, `rename` and `rebind` without `--project`, and every `policy` form need a checkout bound to a project (`kander init`).
+- `list` and `show <name>` work without a project binding. `show` without a name, `rename` without `--project`, `rename --sync`, `rebind` without `--project`, and every `policy` form need a checkout bound to a project (`kander init`). `rename --sync` also requires a persisted `project.id` in the checkout's configuration.
 - A reachable compatible server, except for `list --data`. An unreachable loopback server is started under the rules of `snippets/commands/init.md` "Binding fields".
 - `policy` needs a server that keeps project policies. A server without them (its project answer has no `policy` field) is refused with `policy_unsupported`: upgrade the server.
 
@@ -80,9 +85,11 @@ kander project policy set review_stages.large.Security required
 ### Rename
 
 - Changes the project's name for every client. The project ID, the board, and the server data directory stay the same. The old name becomes free for a new project.
-- After the server accepted, writes the new name and the project ID into `.kander-config.json` of this checkout and of the checkout registered for the project on this host, when they are bound to this project, and updates `host.json`. Commits nothing. In every other checkout and on every other host, run `kander init --project <new-name>`; until then their commands fail with the new name in the message. An event hook whose `match.projects` names the project needs the new name.
+- After the server accepted, writes the new name and the project ID into `.kander-config.json` of this checkout and of the checkout registered for the project on this host, when they are bound to this project, and updates `host.json`. Commits nothing. In every other checkout and on every other host, run `kander project rename --sync` in the main worktree (or `kander init --project <new-name>` when an older checkout has no saved project ID); until then their commands fail with the new name in the message. An event hook whose `match.projects` names the project needs the new name.
+- `kander project rename --sync [--yes]` sends only read-only server lookups by the configured server URL and persisted `project.id` (never falls back to name lookup, never registers, renames, writes policy, or changes Git configuration). When the project was renamed multiple times or its old name is now used by another project, `--sync` still resolves the original project's latest name by ID.
+- When local files still need updates, `--sync` shows the old name, new name, project ID, server URL, and local file scope, asks for confirmation unless `--yes` is given, rechecks the server name and local baselines immediately before writing, and updates only matching `.kander-config.json` overlays (strictly matching server and project ID) and matching `host.json` project, scan, and import records while preserving unrelated keys, other projects, and Git config. When local files and `host.json` already match, `--sync` writes nothing and needs no `--yes`.
 - Before the server write, records the project ID and both names in `host.json`, so that the same command finds the project again. Running it again after an interruption is safe: when the project already has the new name, no write is sent and the local files are completed; that sync needs the confirmation or `--yes` too.
-- A local file that somebody else changed meanwhile is never overwritten. When a local file could not be written, the command fails with `project_local_sync_failed`, says that the server already renamed the project, and names each file with the command that finishes the sync.
+- A local file that somebody else changed meanwhile is never overwritten. When a local file could not be written, `rename <new-name>` fails with `project_local_sync_failed`, says that the server already renamed the project, and names each file with the command that finishes the sync. For `--sync`, concurrent server or local changes before writing fail with `project_change_drifted` without overwriting; partial or full local write failure fails with `project_local_sync_failed` listing updated and failed files, and rerunning `kander project rename --sync` converges the remaining files.
 
 ### Rebind
 
@@ -107,7 +114,7 @@ kander project policy set review_stages.large.Security required
 
 - `list`: name, ID, repository, creation time, and board path of every project. With `--json`: `projects`, an array of project objects. `board_path` is a path on the server host. Projects the server could not open are missing from its answer; the `--data` form lists every registered project, without `policy`.
 - `show`: name, ID, full repository binding (origin URL, local identity, or unbound), board path when reported, and the policy. With `--json`: the project object (`id`, `name`, `remote` when bound, `created_at`, `board_path` when reported, `policy`). When the configured ID now has another name, the current project is shown with a `project_renamed` remark.
-- `rename`: the old and new name and the ID. With `--json`: `project_id`, `old_name`, `new_name`, `server_url`, `unchanged` (the server already had the name), and `local_synced` (false when no local file is bound to this project). `project_rename`, `project_rename_followup`, and `project_rename_directory_skipped` are remarks.
+- `rename`: the old and new name and the ID. With `--json`: `project_id`, `old_name`, `new_name`, `server_url`, `unchanged` (for `rename <new-name>`, the server already had the name; for `rename --sync`, all local files already matched and nothing was written), `local_synced` (for `rename <new-name>`, false when no local file is bound to this project; for `rename --sync`, true when local files were written), `updated_files` (`--sync` only, omitted when nothing was written), and `skipped_directories` (omitted when none). `project_rename`, `project_rename_followup`, and `project_rename_directory_skipped` are remarks.
 - `rebind`: the project and its repository binding; with `--update-origin`, also reports whether the server binding and local Git `origin` changed or were already aligned. With `--json`: `project_id`, `project_name`, `server_url`, `old_remote`, `remote`, `binding` (`origin` or `local`), `unchanged`, and `registration` (`root` and `replaced`, or `skipped` with the reason; omitted when no registration was requested). With `--update-origin`, also includes `server_changed` (bool), `origin_changed` (bool), and `origin_sync` (`directory`, `old_origin`, `origin`, `updated`, `unchanged`). `binding_change`, `binding_sync_missing`, `binding_sync_unchecked`, `host_registration_change`, and `binding_origin_followup` are remarks.
 - `policy show`: the revision and epoch, the last submitter and time, and one `<path> = <value>` line per value; a project without a policy prints that it has none. With `--json`: the policy object of `GET /api/v1/projects/{project}/policy`: `revision`, and when it is above 0 also `epoch`, `values`, `updated_at`, and `updated_by`.
 - `policy init` and `policy set`: the new revision and epoch. With `--json`: the policy object the write produced.
@@ -115,9 +122,10 @@ kander project policy set review_stages.large.Security required
 
 ## Rejections
 
-- An unknown subcommand, a wrong number of arguments, an unknown option, an invalid name, `--data` with `--server`, an empty `--data`, `--remote` with `--local`, `--update-origin` with `--local`, `--project`, or `--server`, a `--remote` that is not one credential-free Git remote without control characters, or a `policy set` key outside the list above is a usage error, exit 2.
-- `rename`, `rebind`, or `policy init` without `--yes` when the call is not from a terminal (including every `--json` call) fails with `interactive_required` (exit 2) before anything is written.
+- An unknown subcommand, a wrong number of arguments, an unknown option, an invalid name, `--sync` combined with `<new-name>`, `--project`, or `--server`, `--data` with `--server`, an empty `--data`, `--remote` with `--local`, `--update-origin` with `--local`, `--project`, or `--server`, a `--remote` that is not one credential-free Git remote without control characters, or a `policy set` key outside the list above is a usage error, exit 2.
+- `rename`, `rename --sync` (when local writes are needed), `rebind`, or `policy init` without `--yes` when the call is not from a terminal (including every `--json` call) fails with `interactive_required` (exit 2) before anything is written.
 - `rename` to a name another project has fails with `project_exists`. A configured old name that no longer matches the project fails with `project_mismatch` and gives the current name.
+- `rename --sync` without a persisted valid `project.id` fails with `project_id_required`. A missing project ID on the server fails with `not_found`; an unreachable server fails with `unreachable`; an incompatible server fails with `protocol_incompatible`; none falls back to name lookup. A concurrent server rename or local configuration edit detected before writing fails with `project_change_drifted` without overwriting; a local write failure fails with `project_local_sync_failed`.
 - `rebind` without `--remote`, `--local`, or `--update-origin` in a checkout without a safe `origin` fails with exit 1. With `--update-origin`, a missing persisted `project.id` fails with `project_id_required`; non-Git directories, bare repositories, missing/multiple/non-local `remote.origin.url`, separate `remote.origin.pushurl`, target-changing `insteadOf`/`pushInsteadOf` rewrites, unsafe URLs, or unbound/local-bound server projects (in standalone `--update-origin`) fail with exit 1 before writing. A concurrent change after confirmation fails with `project_change_drifted` and preserves external edits. A local Git `origin` or host registration update that fails after the server accepted gives `project_local_sync_failed` with the recovery command; run it again to finish without re-sending the server rebind.
 - `policy init` when the policy already has a revision above 0 fails with `policy_already_set`; use `policy set`. `policy set` while the project has no policy fails with `project_policy_unset`; use `policy init`.
 - A policy write whose revision is no longer the current one fails with `policy_revision_conflict` (HTTP 409) and changes nothing; read the policy again and repeat the change.

@@ -6,17 +6,21 @@ changes in `internal/remote`.
 
 ## Current Commands vs. Internal Integration Points
 
-- **Currently available CLI commands:** `kander project rename` and `kander project rebind`
+- **Currently available CLI commands:** `kander project rename <new-name>` and `kander project rebind`
   (without `--update-origin`) keep their existing CLI syntax, output formats, legacy name-based
   lookup fallback when `project.id` is unset, unchanged-result behavior, and non-modification of
-  local Git `origin` configuration. `kander project rebind [--remote <URL>] --update-origin [--yes] [project-path]`
+  local Git `origin` configuration. Both commands reuse the shared by-ID lookup (`fetchProjectByID`)
+  and confirmation gate (`confirmProjectAction`) in `internal/remote/project_change_guard.go`, while
+  retaining their existing server-write kernels (`clientrename` and `clientrebind`).
+  `kander project rename --sync [--yes]` uses `LookupProjectByIDReadOnly` and `ProjectChangeGuard`
+  (`ModeLocalSync`) to sync a renamed project's latest server name by persisted `project.id` with
+  zero server writes. `kander project rebind [--remote <URL>] --update-origin [--yes] [project-path]`
   uses `LookupProjectByIDReadOnly` and `ProjectChangeGuard` (`ModeServerThenLocal` / `ModeLocalSync`)
   in `internal/remote/project_rebind_origin.go` to explicitly update the server binding and/or local
   Git `origin` with preflight, pre-write drift rechecks, and post-write verification.
-- **Internal Go entry points for follow-up CLI cards:** `LookupProjectByIDReadOnly`,
-  `ProbeCrossServerContinuity`, `EvaluateCrossServerContinuity`, and `ProjectChangeGuard` are
-  internal `internal/remote` APIs ready for the remaining follow-up consumers (syncing a renamed
-  project name by ID and changing project-level `server.url`).
+- **Internal Go entry points for follow-up CLI cards:** `ProbeCrossServerContinuity`,
+  `EvaluateCrossServerContinuity`, and `ProjectChangeGuard` remain ready for the remaining
+  follow-up consumer (changing project-level `server.url`).
 
 ## Shared Go Interface (`internal/remote/project_change_guard.go`)
 
@@ -131,18 +135,22 @@ via `ExecuteLocalWrites` and report partial outcomes verbatim via `PartialLocalS
 
 ## Consumer Integration Guides
 
-### 1. Sync Renamed Project Name by ID (`20261230-project-rename-sync-task`)
+### 1. Sync Renamed Project Name by ID (`kander project rename --sync`, `20261230-project-rename-sync-task`)
+
+Implemented in `internal/remote/project_rename.go`:
 
 1. Read configured binding (`server.url`, `project.id`, `project.name`); require persisted valid `project.id`.
 2. Call `LookupProjectByIDReadOnly(ctx, home, serverURL, projectID)`.
 3. Run `guard.Inspect(clientprojectchange.ModeLocalSync, projectID, lookup)`.
 4. Run `guard.VerifySameServer(known, lookup.Project, lookup.ServerURL, true, false)` so a renamed
    project on the same server is accepted by persisted ID.
-5. Collect stale local overlay and `host.json` targets. If none, call `guard.MarkUnchanged(true)`
-   and return unchanged without confirmation.
-6. Otherwise call `guard.Authorize(ctx, prompt)` and `guard.ExecuteLocalWrites(ctx, recheck, targets)`
-   where `recheck` confirms the overlay baseline and persisted ID have not drifted before writing
-   via `config.SaveOverlayIfUnchanged` and `UpdateProjectName`.
+5. Collect stale local overlay (strictly matching server and project ID) and `host.json` targets
+   (`projects`, `scan.projects`, `v1_imports`). If none, call `guard.MarkUnchanged(true)` and return
+   unchanged without confirmation.
+6. Otherwise call `guard.Authorize(ctx, prompt)` (showing old name, new name, project ID, server URL,
+   and local file scope) and `guard.ExecuteLocalWrites(ctx, recheck, targets)` where `recheck`
+   confirms the server project name and local overlay/`host.json` baselines have not drifted before
+   writing via `config.SaveOverlayIfUnchanged` and `UpdateProjectName`.
 
 ### 2. Explicitly Sync Local Git `origin` (`20261230-project-rebind-origin-task`)
 
