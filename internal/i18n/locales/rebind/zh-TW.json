@@ -45,6 +45,7 @@
   "remote.rebind_origin_all_unchanged": "專案 {{.V0}}（{{.V1}}）的伺服器綁定與 {{.V2}} 的本機 Git origin 均已一致，未作變更。",
   "remote.rebind_origin_followup": "其他主機與檢出目錄仍保留舊的 Git origin；請在對應目錄執行 kander project rebind --update-origin 將本機 origin 對齊到伺服器。",
   "remote.rebind_origin_registration_failed": "專案 {{.V0}} 的伺服器綁定與本機 Git origin 已更新為 {{.V1}}，但本機登記沒有更新：{{.V2}}\n請重新執行 {{.V3}} 完成登記。",
+  "remote.rebind_origin_local_recheck_failed": "無法複核伺服器的儲存庫綁定，本機 Git origin 未作修改。{{.V0}}\n請重新執行 {{.V1}} 同步本機 Git origin。",
   "remote.rebind_origin_recheck_failed_aligned": "伺服器已將專案 {{.V0}} 綁定到 {{.V1}}，但改綁後的複核未能完成（本機 Git origin 原本已相符且未作修改）：{{.V2}}\n請執行 {{.V3}} 確認雙方已一致。",
   "remote.rebind_origin_recheck_failed": "伺服器已將專案 {{.V0}} 綁定到 {{.V1}}，但寫入本機 Git origin 前的複核未能完成，本機 Git origin 未作修改：{{.V2}}\n請執行 {{.V3}} 複核伺服器綁定並完成本機 Git origin 對齊。"
 }

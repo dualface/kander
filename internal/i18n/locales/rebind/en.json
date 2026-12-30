@@ -45,6 +45,7 @@
   "remote.rebind_origin_all_unchanged": "Project {{.V0}} ({{.V1}}) server binding and local Git origin in {{.V2}} are already aligned; nothing was changed.",
   "remote.rebind_origin_followup": "Other hosts and checkouts still keep their previous Git origin; run kander project rebind --update-origin there to align local origin with the server.",
   "remote.rebind_origin_registration_failed": "The server binding and local Git origin of project {{.V0}} are now {{.V1}}, but this host's registration was not updated: {{.V2}}\nRun {{.V3}} again to finish.",
+  "remote.rebind_origin_local_recheck_failed": "Could not verify the server binding. The local Git origin was not modified. {{.V0}}\nRun {{.V1}} to retry syncing local Git origin.",
   "remote.rebind_origin_recheck_failed_aligned": "The server has already bound project {{.V0}} to {{.V1}}, but post-rebind verification could not be completed (local Git origin was already aligned and was not modified): {{.V2}}\nRun {{.V3}} to verify that both sides are aligned.",
   "remote.rebind_origin_recheck_failed": "The server has already bound project {{.V0}} to {{.V1}}, but pre-write verification could not be completed and local Git origin was not modified: {{.V2}}\nRun {{.V3}} to verify the server binding and finish aligning local Git origin."
 }

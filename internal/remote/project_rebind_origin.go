@@ -708,19 +708,17 @@ func executeRebindUpdateOrigin(ctx context.Context, home string, cfg *config.Con
 			return rebindResult{}, command.Coded(CodeProjectChangeDrifted, errors.New(config.Text("remote.rebind_origin_drifted")))
 		}
 		if !writeAttempted {
-			if serverChanged {
-				recheckCode, detail := describeRecheckFailure(err)
-				key := "remote.rebind_origin_recheck_failed"
-				if !originNeedsWrite {
-					key = "remote.rebind_origin_recheck_failed_aligned"
-				}
-				return rebindResult{}, &command.Failure{
-					Code:    recheckCode,
-					Message: config.Text(key, info.Name, target, detail, recoveryCmd),
-					Err:     err,
-				}
+			recheckCode, detail := describeRecheckFailure(err)
+			var message string
+			switch {
+			case !serverChanged:
+				message = config.Text("remote.rebind_origin_local_recheck_failed", detail, recoveryCmd)
+			case !originNeedsWrite:
+				message = config.Text("remote.rebind_origin_recheck_failed_aligned", info.Name, target, detail, recoveryCmd)
+			default:
+				message = config.Text("remote.rebind_origin_recheck_failed", info.Name, target, detail, recoveryCmd)
 			}
-			return rebindResult{}, err
+			return rebindResult{}, &command.Failure{Code: recheckCode, Message: message, Err: err}
 		}
 		detail := cmp.Or(err.Error(), config.Text("remote.git_unverified"))
 		if writeErrDetail != nil {

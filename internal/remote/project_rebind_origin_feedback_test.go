@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -155,6 +157,61 @@ func TestRebindUpdateOriginPostRebindRecheck503(t *testing.T) {
 			testassert.Eq(t, fetch, bareNew)
 			testassert.Eq(t, push, bareNew)
 		})
+	}
+}
+
+func TestRebindUpdateOriginLocalRecheck503(t *testing.T) {
+	f := newRebindOriginFixture(t)
+	oldRemote, newRemote := f.newBare("old"), f.newBare("new")
+	repo := f.newCheckout(oldRemote, "golf")
+	info := f.bindCheckout(repo, "golf")
+	t.Chdir(repo)
+
+	var reads atomic.Int32
+	f.setPostBindGet(func(w http.ResponseWriter, _ *http.Request) bool {
+		if reads.Add(1) == 1 {
+			return false
+		}
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return true
+	})
+	_, err := f.client.Project(info.ID).Rebind(t.Context(), client.NewKey(), api.ProjectBindingUpdate{ExpectedRemote: oldRemote, Remote: newRemote})
+	testassert.NoErr(t, err)
+	f.resetRequests()
+
+	for _, jsonMode := range []bool{false, true} {
+		reads.Store(0)
+		args := []string{"--update-origin", "--yes"}
+		if jsonMode {
+			args = append(args, "--json")
+		}
+		code, out, msg := runRebindCmd(args...)
+		testassert.Eq(t, code, 1, "out=%s err=%s", out, msg)
+		testassert.Eq(t, out, "")
+		if jsonMode {
+			env := testkit.UnmarshalJSON[struct {
+				Error command.Notice `json:"error"`
+			}](t, []byte(msg))
+			testassert.Eq(t, env.Error.Code, api.CodeInternal)
+			msg = env.Error.Message
+		}
+		testassert.Contains(t, msg, "service unavailable")
+		testassert.Contains(t, msg, "local Git origin was not modified")
+		testassert.Contains(t, msg, "kander project rebind --update-origin")
+		testassert.NotContains(t, msg, "already bound project")
+		fetch, push, _ := gitOriginURLs(t, repo)
+		testassert.Eq(t, fetch, oldRemote)
+		testassert.Eq(t, push, oldRemote)
+	}
+
+	f.setPostBindGet(nil)
+	code, _, errOut := runRebindCmd("--update-origin", "--yes")
+	testassert.Eq(t, code, 0, errOut)
+	fetch, push, _ := gitOriginURLs(t, repo)
+	testassert.Eq(t, fetch, newRemote)
+	testassert.Eq(t, push, newRemote)
+	for _, req := range f.snapshotRequests() {
+		testassert.False(t, strings.HasPrefix(req, "POST "), "unexpected server write: %s", req)
 	}
 }
 

@@ -45,6 +45,7 @@
   "remote.rebind_origin_all_unchanged": "プロジェクト {{.V0}}（{{.V1}}）のサーバー設定と {{.V2}} のローカル Git origin はすでに一致しています。変更はありません。",
   "remote.rebind_origin_followup": "他のホストやチェックアウトには以前の Git origin が残っています。各ディレクトリで kander project rebind --update-origin を実行してローカル origin をサーバーに揃えてください。",
   "remote.rebind_origin_registration_failed": "プロジェクト {{.V0}} のサーバー設定とローカル Git origin は {{.V1}} に更新されましたが、このホストの登録を更新できませんでした: {{.V2}}\n{{.V3}} を再実行して完了してください。",
+  "remote.rebind_origin_local_recheck_failed": "サーバーのリポジトリ設定を再確認できませんでした。ローカルの Git origin は変更していません。{{.V0}}\n{{.V1}} を実行してローカルの Git origin の同期を再試行してください。",
   "remote.rebind_origin_recheck_failed_aligned": "サーバーはプロジェクト {{.V0}} をすでに {{.V1}} に設定しましたが、再バインド後の再確認を完了できませんでした（ローカル Git origin はすでに一致しており変更していません）: {{.V2}}\n{{.V3}} を実行して双方の一致を確認してください。",
   "remote.rebind_origin_recheck_failed": "サーバーはプロジェクト {{.V0}} をすでに {{.V1}} に設定しましたが、ローカル Git origin 書き込み前の再確認を完了できず、ローカル Git origin は変更していません: {{.V2}}\n{{.V3}} を実行してサーバー設定を確認し、ローカル Git origin の同期を完了してください。"
 }
