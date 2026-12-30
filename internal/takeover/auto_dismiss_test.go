@@ -47,7 +47,6 @@ func TestAutoDismissReportWait(t *testing.T) {
 						p.output = "Earlier message: done (this-task)"
 					}
 					if mode == "busy-process" {
-						p.output = "done (this-task)"
 						p.facts.AgentStatus = "working"
 					}
 				case "idle-with-question":
@@ -55,7 +54,6 @@ func TestAutoDismissReportWait(t *testing.T) {
 					p.output = "Close the GitHub issue?"
 				case "blocked":
 					p.facts.AgentStatus = "blocked"
-					p.output = "done (this-task)"
 				case "failed":
 					p.err = errors.New("probe failed")
 				case "mismatch":
@@ -70,6 +68,10 @@ func TestAutoDismissReportWait(t *testing.T) {
 					}
 					return
 				}
+				busy := mode == "status" || mode == "busy-process" || mode == "blocked"
+				if busy {
+					p.output += "\ndone (this-task)"
+				}
 				time.Sleep(5 * time.Second)
 				synctest.Wait()
 				select {
@@ -83,8 +85,11 @@ func TestAutoDismissReportWait(t *testing.T) {
 					}
 					return
 				}
-				p.facts.AgentStatus = "idle"
-				p.output += "\ndone (this-\ntask)"
+				if busy {
+					p.facts.AgentStatus = "idle"
+				} else {
+					p.output += "\ndone (this-\ntask)"
+				}
 				if err := <-done; err != nil {
 					t.Fatal(err)
 				}
