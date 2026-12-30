@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.0.7 — 2026-12-30
+
+- Git paths — Kander resolves relative Git paths from the checkout where Git ran. This fixes errors on older Git versions that returned `--path-format=absolute` as part of the path. On Git 2.31 and later, Kander keeps canonical paths for Windows junctions and mapped drives.
+- Git compatibility — Installation, diagnostics, project initialization and board startup now warn when Git is missing, its version is unknown or it is older than 2.38. The warning also appears when you return from the 1.x import wizard without running diagnostics. It does not block startup or change exit codes. `kander init --json` reports the notice as `git_version_warning`.
+
 ## v2.0.6 — 2026-12-29
 
 - Windows — If Windows refuses to create a scheduled task and Kander confirms no task exists, the server and worker can run in the background and start at sign-in through the current user's Run key. Failed registration leaves existing processes running. Restart checks the executable before stopping the server, and service uninstall can clean up a definition left after its sign-in entry was removed.
