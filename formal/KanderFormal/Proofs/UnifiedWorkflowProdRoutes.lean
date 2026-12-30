@@ -86,7 +86,7 @@ def shellOwner : Shell → ProdWriteEntry
   | .clientReviewRuntime | .clientReviewPair => .postReviewsRuntimeAction
   | .clientPublicationRoute | .clientPublicationChecks => .postPublications
   | .reviewFindings | .reviewMechanical => .postReviewsBatchAggregate
-  | .clientRebind => .postProjectBinding
+  | .clientRebind | .clientProjectChange => .postProjectBinding
   | .clientRename => .postProjectRename
   | .clientGCAdmission => .loopClientGC
   | .clientLaunchReceipt | .clientLaunchControl | .clientWorktree | .clientContinuation

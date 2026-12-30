@@ -20,6 +20,7 @@ inductive Shell where
   | clientEvidence
   | clientRebind
   | clientRename
+  | clientProjectChange
   | clientDelivery
   | clientLaunchReceipt
   | clientLaunchControl
@@ -45,6 +46,7 @@ def Shell.machine : Shell → Machine
   | .clientEvidence => Machines.ClientTransport.evidence
   | .clientRebind => Machines.ClientTransport.rebind
   | .clientRename => Machines.ClientTransport.rename
+  | .clientProjectChange => Machines.ClientProjectChange.clientProjectChangeMachine
   | .clientDelivery => Machines.ClientTransport.delivery
   | .clientLaunchReceipt => Machines.ClientLaunchReceipt.receipt
   | .clientLaunchControl => Machines.ClientLaunchReceipt.control
@@ -69,6 +71,7 @@ def Shell.all : List Shell := [
   .clientEvidence,
   .clientRebind,
   .clientRename,
+  .clientProjectChange,
   .clientDelivery,
   .clientLaunchReceipt,
   .clientLaunchControl,
@@ -96,6 +99,7 @@ theorem Shell.typed (k : Shell) : k.machine.wellTyped = true := by
   | clientEvidence => exact ClientTransport.Evidence.wellTyped
   | clientRebind => exact ClientTransport.Rebind.wellTyped
   | clientRename => exact ClientTransport.Rename.wellTyped
+  | clientProjectChange => exact ClientProjectChange.wellTyped
   | clientDelivery => exact ClientTransport.Delivery.wellTyped
   | clientLaunchReceipt => exact ClientLaunchReceipt.wellTyped
   | clientLaunchControl => exact ClientLaunchReceipt.controlWellTyped
