@@ -114,7 +114,7 @@ func spawnWithEnv(ctx context.Context, program string, args, env []string) (prob
 	if bounded && time.Until(deadline) <= 0 {
 		return probe.Result{}, fmt.Errorf("%s: %w", program, context.DeadlineExceeded)
 	}
-	cmd := exec.Command(program, args...)
+	cmd := process.CommandNoConsole(program, args...)
 	cmd.Env = env
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout

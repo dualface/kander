@@ -21,11 +21,11 @@ type execCommandAllowKey struct {
 }
 
 var allowedWindowsDirectExecCommands = map[execCommandAllowKey]bool{
-	{file: "internal/process/command_windows.go", owner: "Command"}:        true,
-	{file: "internal/process/command_windows.go", owner: "CommandContext"}: true,
-	{file: "internal/launch/exec.go", owner: "startProcess"}:               true,
-	{file: "internal/terminal/run.go", owner: "spawnWithEnv"}:              true,
-	{file: "internal/install/handoff_windows.go", owner: "defaultHandoff"}: true,
+	{file: "internal/process/command_windows.go", owner: "Command"}:          true,
+	{file: "internal/process/command_windows.go", owner: "CommandContext"}:   true,
+	{file: "internal/process/command_windows.go", owner: "CommandNoConsole"}: true,
+	{file: "internal/launch/exec.go", owner: "startProcess"}:                 true,
+	{file: "internal/install/handoff_windows.go", owner: "defaultHandoff"}:   true,
 	{file: "internal/install/update.go", owner: "runBrewUpdate"}:           true,
 	{file: "internal/menu/options_helpers.go", owner: "installTmux"}:       true,
 	{file: "internal/menu/path_kanders.go", owner: "execBrewUpgrade"}:      true,
@@ -114,7 +114,7 @@ func TestWindowsProductionPackagesUseProcessCommand(t *testing.T) {
 	slices.Sort(stale)
 
 	if len(violations) > 0 {
-		t.Fatalf("unauthorized direct os/exec.Command calls in Windows production packages (use process.Command or process.CommandContext):\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("unauthorized direct os/exec.Command calls in Windows production packages (use process.Command, process.CommandContext, or process.CommandNoConsole):\n%s", strings.Join(violations, "\n"))
 	}
 	if len(stale) > 0 {
 		t.Fatalf("stale entries in allowedWindowsDirectExecCommands:\n%s", strings.Join(stale, "\n"))

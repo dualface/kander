@@ -36,6 +36,26 @@ func TestCommandSetsNoWindowFlagsOnWindows(t *testing.T) {
 	}
 }
 
+func TestCommandNoConsoleSetsCreateNoWindowWithoutHideWindow(t *testing.T) {
+	cmd := CommandNoConsole("herdr-core", "list")
+	if cmd.SysProcAttr == nil {
+		t.Fatal("SysProcAttr is nil")
+	}
+	if cmd.SysProcAttr.HideWindow {
+		t.Fatal("HideWindow = true, want false")
+	}
+	flags := cmd.SysProcAttr.CreationFlags
+	if flags&windows.CREATE_NO_WINDOW == 0 {
+		t.Fatalf("CreationFlags = %#x, missing CREATE_NO_WINDOW", flags)
+	}
+	if flags&(windows.DETACHED_PROCESS|windows.CREATE_NEW_CONSOLE) != 0 {
+		t.Fatalf("CreationFlags = %#x, unexpectedly contains DETACHED_PROCESS or CREATE_NEW_CONSOLE", flags)
+	}
+	if flags != windows.CREATE_NO_WINDOW {
+		t.Fatalf("CreationFlags = %#x, want %#x", flags, uint32(windows.CREATE_NO_WINDOW))
+	}
+}
+
 func TestDetachUsesNoWindowAndPreservesExistingSysProcAttr(t *testing.T) {
 	t.Run("fresh command", func(t *testing.T) {
 		cmd := exec.Command("kander", "worker")
