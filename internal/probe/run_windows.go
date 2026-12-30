@@ -29,7 +29,7 @@ func newProcessTree(cmd *exec.Cmd) (*processTree, error) {
 		return nil, errors.Join(err, windows.CloseHandle(job))
 	}
 	// Assign the suspended child before any of its code can spawn descendants.
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_SUSPENDED}
 	return &processTree{cmd: cmd, job: job}, nil
 }
 
