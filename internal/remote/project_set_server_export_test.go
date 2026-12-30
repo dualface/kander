@@ -71,3 +71,24 @@ func SetServerSignalContextForTest(fn func() (context.Context, context.CancelFun
 		setServerSignalContext = prev
 	}
 }
+
+func WrapStderrForTest(onWrite func([]byte)) func() {
+	prev := stderr
+	stderr = stderrObserverWriter{next: prev, onWrite: onWrite}
+	return func() {
+		stderr = prev
+	}
+}
+
+type stderrObserverWriter struct {
+	next    io.Writer
+	onWrite func([]byte)
+}
+
+func (w stderrObserverWriter) Write(p []byte) (int, error) {
+	n, err := w.next.Write(p)
+	if n > 0 && w.onWrite != nil {
+		w.onWrite(p[:n])
+	}
+	return n, err
+}

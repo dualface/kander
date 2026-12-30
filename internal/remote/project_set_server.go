@@ -234,8 +234,11 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 	}
 
 	targetLookup, ev := ProbeCrossServerContinuity(probeCtx, home, known, o.newServerURL, o.expectCreatedAt)
-	if err := probeCtx.Err(); err != nil {
+	if err := servicectl.CancelErr(probeCtx); err != nil {
 		return setServerResult{}, err
+	}
+	if err := probeCtx.Err(); err != nil {
+		return setServerResult{}, cmp.Or(targetLookup.Err, err)
 	}
 	releaseProbe()
 	guard := NewProjectChangeGuard()
@@ -343,21 +346,24 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 	}
 
 	latestPolicy := targetLookup.Project.Policy
-	recheck := func(ctx context.Context) (identityMatches, baselineMatches bool, err error) {
+	recheck := func(recheckCtx context.Context) (identityMatches, baselineMatches bool, err error) {
 		if err := writeStepErr(); err != nil {
 			return false, false, err
 		}
-		reTarget, reEv := ProbeCrossServerContinuity(ctx, home, known, o.newServerURL, o.expectCreatedAt)
-		if err := writeStepErr(); err != nil {
+		reTarget, reEv := ProbeCrossServerContinuity(recheckCtx, home, known, o.newServerURL, o.expectCreatedAt)
+		if err := servicectl.CancelErr(ctx); err != nil {
 			return false, false, err
+		}
+		if err := writeStepErr(); err != nil {
+			return false, false, cmp.Or(reTarget.Err, err)
 		}
 		if reTarget.Status != ProjectLookupReadable || reTarget.Protocol < api.MinProtocolVersion {
-			if reTarget.Status == ProjectLookupCancelled || reTarget.Status == ProjectLookupOffline || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return false, false, cmp.Or(reTarget.Err, ctx.Err())
+			if reTarget.Status == ProjectLookupCancelled || reTarget.Status == ProjectLookupOffline || errors.Is(recheckCtx.Err(), context.DeadlineExceeded) {
+				return false, false, cmp.Or(reTarget.Err, recheckCtx.Err())
 			}
 			return false, true, nil
 		}
-		reRepo, reRepoErr := ResolveRepositoryBinding(ctx, home, mainRoot, true)
+		reRepo, reRepoErr := ResolveRepositoryBinding(recheckCtx, home, mainRoot, true)
 		if reRepoErr != nil && !errors.Is(reRepoErr, ErrUnsafeOrigin) {
 			return false, false, reRepoErr
 		}
@@ -666,7 +672,7 @@ func formatSetServerWriteError(err error, outcome LocalSyncOutcome) error {
 		return err
 	}
 	if len(outcome.Succeeded) == 0 && len(outcome.Failed) > 0 {
-		if errors.Is(outcome.Failed[0].Err, context.Canceled) || errors.Is(outcome.Failed[0].Err, context.DeadlineExceeded) {
+		if errors.Is(outcome.Failed[0].Err, context.Canceled) {
 			return outcome.Failed[0].Err
 		}
 		firstCode, _ := command.Describe(outcome.Failed[0].Err)

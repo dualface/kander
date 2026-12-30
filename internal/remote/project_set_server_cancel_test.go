@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,14 +78,11 @@ func TestProjectSetServerCancelDuringConfirmPromptWithoutEnter(t *testing.T) {
 	_, err = f.clA.Project(info.ID).PutPolicy(t.Context(), client.NewKey(), api.PolicyWrite{ExpectedRevision: 0, Values: vals, Submitter: "dualface"})
 	testassert.NoErr(t, err)
 
-	firstGetDone := make(chan struct{})
 	var projectGets atomic.Int32
 	hsTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.srv.Handler().ServeHTTP(w, r)
 		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+info.ID {
-			if projectGets.Add(1) == 1 {
-				close(firstGetDone)
-			}
+			projectGets.Add(1)
 		}
 	}))
 	t.Cleanup(hsTarget.Close)
@@ -92,6 +91,20 @@ func TestProjectSetServerCancelDuringConfirmPromptWithoutEnter(t *testing.T) {
 	testassert.NoErr(t, err)
 	t.Cleanup(func() { _ = pr.Close(); _ = pw.Close() })
 	t.Cleanup(remote.SetPolicyPromptForTest(func() bool { return true }, pr))
+
+	promptShown := make(chan struct{})
+	var promptOnce sync.Once
+	var stderrMu sync.Mutex
+	var stderrBuf strings.Builder
+	t.Cleanup(remote.WrapStderrForTest(func(chunk []byte) {
+		stderrMu.Lock()
+		stderrBuf.Write(chunk)
+		seen := strings.Contains(stderrBuf.String(), "[y/N]")
+		stderrMu.Unlock()
+		if seen {
+			promptOnce.Do(func() { close(promptShown) })
+		}
+	}))
 
 	sigCtx, cancelSig := context.WithCancel(t.Context())
 	defer cancelSig()
@@ -114,18 +127,18 @@ func TestProjectSetServerCancelDuringConfirmPromptWithoutEnter(t *testing.T) {
 	}()
 
 	select {
-	case <-firstGetDone:
+	case <-promptShown:
 	case res := <-doneCh:
-		t.Fatalf("set-server exited before first GET: code=%d out=%s err=%s", res.code, res.out, res.errOut)
+		t.Fatalf("set-server exited before prompt appeared: code=%d out=%s err=%s", res.code, res.out, res.errOut)
 	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for first target GET")
+		t.Fatal("timed out waiting for confirmation prompt")
 	}
-	time.Sleep(40 * time.Millisecond)
 	cancelSig()
 
 	select {
 	case res := <-doneCh:
 		testassert.NotEq(t, res.code, 0, "out=%s err=%s", res.out, res.errOut)
+		testassert.Contains(t, res.errOut, "[y/N]")
 	case <-time.After(3 * time.Second):
 		t.Fatal("set-server did not exit after cancel during [y/N] wait without Enter")
 	}
@@ -362,11 +375,65 @@ func TestProjectSetServerCompletesAfterLongPromptWaitAndEnforcesFiniteWriteBudge
 		select {
 		case runErr := <-errCh:
 			testassert.True(t, runErr != nil)
+			code, _ := command.Describe(runErr)
+			testassert.Eq(t, code, remote.CodeUnreachable, "err=%v", runErr)
 			testassert.ErrIs(t, runErr, context.DeadlineExceeded)
 		case <-time.After(3 * time.Second):
 			t.Fatal("recheck did not respect finite write budget")
 		}
 		assertSetServerLocalSnapshotUnchanged(t, before)
+	})
+}
+
+func TestProjectSetServerDeadlinePreservesErrorCodes(t *testing.T) {
+	t.Run("initial probe timeout returns unreachable", func(t *testing.T) {
+		f := newSetServerFixture(t)
+		repo, info := f.bindOriginRepo("golf", "https://example.invalid/golf.git")
+
+		hangingTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/version" {
+				_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "2.0.0"})
+				return
+			}
+			<-r.Context().Done()
+		}))
+		t.Cleanup(hangingTarget.Close)
+
+		t.Cleanup(remote.SetServerPhaseTimeoutsForTest(250*time.Millisecond, 5*time.Second))
+		before := captureSetServerLocalSnapshot(t, repo, f.home, hangingTarget.URL, info.ID)
+
+		_, err := remote.ExecuteProjectSetServerForTest(t.Context(), remote.SetServerTestOptions{NewServerURL: hangingTarget.URL, Yes: true}, remote.SetServerTestHooks{})
+		testassert.True(t, err != nil)
+		code, _ := command.Describe(err)
+		testassert.Eq(t, code, remote.CodeUnreachable, "err=%v", err)
+		testassert.ErrIs(t, err, context.DeadlineExceeded)
+		assertSetServerLocalSnapshotUnchanged(t, before)
+	})
+
+	t.Run("policy cache lock timeout returns project_local_sync_failed listing all steps", func(t *testing.T) {
+		f := newSetServerFixture(t)
+		repo, info := f.bindOriginRepo("golf", "https://example.invalid/golf.git")
+		vals, err := json.Marshal(config.PolicyValuesOf(config.DefaultConfig()))
+		testassert.NoErr(t, err)
+		_, err = f.clA.Project(info.ID).PutPolicy(t.Context(), client.NewKey(), api.PolicyWrite{ExpectedRevision: 0, Values: vals, Submitter: "dualface"})
+		testassert.NoErr(t, err)
+
+		heldLock, err := config.BeginPolicyRefresh(t.Context(), f.home, f.hsB.URL, info.ID)
+		testassert.NoErr(t, err)
+		t.Cleanup(heldLock.End)
+
+		t.Cleanup(remote.SetServerPhaseTimeoutsForTest(5*time.Second, 10*time.Second))
+		before := captureSetServerLocalSnapshot(t, repo, f.home, f.hsB.URL, info.ID)
+
+		_, runErr := remote.ExecuteProjectSetServerForTest(t.Context(), remote.SetServerTestOptions{NewServerURL: f.hsB.URL, Yes: true}, remote.SetServerTestHooks{})
+		testassert.True(t, runErr != nil)
+		code, msg := command.Describe(runErr)
+		testassert.Eq(t, code, remote.CodeProjectLocalSyncFailed, "err=%v", runErr)
+		testassert.Contains(t, msg, "policy_cache")
+		testassert.Contains(t, msg, "host_registration")
+		testassert.Contains(t, msg, "project_overlay")
+		assertFileStateUnchanged(t, before.host)
+		assertFileStateUnchanged(t, before.overlay)
 	})
 }
 
