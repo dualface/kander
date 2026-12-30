@@ -149,6 +149,7 @@ type Config struct {
 	Agents          map[string]AgentHostSettings `json:"agents,omitempty"`
 
 	ExtendedLaunchTimeouts bool `json:"extended_launch_timeouts"`
+	AutoDismiss            bool `json:"auto_dismiss"`
 
 	Ignored []Ignored `json:"-"`
 
@@ -248,6 +249,7 @@ func DefaultConfig() *Config {
 		KanbanAgents:    agents,
 		ChatAgent:       agent,
 		Launcher:        DefaultLauncher(),
+		AutoDismiss:     true,
 		Reviewers:       DefaultReviewers(),
 		ReviewStages:    DefaultReviewStages(),
 		ReviewMode:      DefaultReviewMode(),
@@ -267,14 +269,14 @@ func LaunchTimeout(extended bool, base time.Duration) time.Duration {
 	return base
 }
 
-func validateExtendedLaunchTimeouts(obj map[string]any) (bool, error) {
-	raw, exists := obj["extended_launch_timeouts"]
+func launchSwitch(obj map[string]any, key string, fallback bool, message string) (bool, error) {
+	raw, exists := obj[key]
 	if !exists {
-		return false, nil
+		return fallback, nil
 	}
 	value, ok := raw.(bool)
 	if !ok {
-		return false, configErrorf("config.extended_launch_timeouts_must_be_a_boolean")
+		return false, configErrorf(message)
 	}
 	return value, nil
 }
@@ -687,7 +689,11 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	if err != nil {
 		return nil, err
 	}
-	extendedTimeouts, err := validateExtendedLaunchTimeouts(obj)
+	extendedTimeouts, err := launchSwitch(obj, "extended_launch_timeouts", false, "config.extended_launch_timeouts_must_be_a_boolean")
+	if err != nil {
+		return nil, err
+	}
+	autoDismiss, err := launchSwitch(obj, "auto_dismiss", true, "config.auto_dismiss_must_be_a_boolean")
 	if err != nil {
 		return nil, err
 	}
@@ -774,6 +780,7 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		AgentLanguage:          agentLanguage,
 		Agents:                 hostSettings,
 		ExtendedLaunchTimeouts: extendedTimeouts,
+		AutoDismiss:            autoDismiss,
 	}
 	cfg.Ignored = scanIgnored(obj)
 	applyChatFallbacks(cfg, obj)

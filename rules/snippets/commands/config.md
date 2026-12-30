@@ -35,6 +35,10 @@ kander config
 
 - Read-only.
 
+## Task sessions
+
+`auto_dismiss` is a boolean. It defaults to `true` and accepts a project override. The execution host applies it when launching a task agent. Set it to `false` to keep newly launched task sessions open after completion. Changing it leaves existing sessions unchanged. See `snippets/commands/dismiss.md`.
+
 ## Combined review settings
 
 `combined_review.large` and `combined_review.small` hold independent `agent`, `model`, and `effort` settings for the `PMQA+Security` invocation. A configured group needs an Agent. Empty or omitted models and efforts inherit the selected Agent's review values. A project overlay can inherit or override the group. Changing its Agent drops inherited model and effort values bound to the previous Agent. The first switch to Combined in Options saves the displayed selection as independent settings. An absent combined group leaves legacy combined invocations on the separate Agents and the PMQA model and effort. See `snippets/review-run.md` "Combined Review".

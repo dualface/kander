@@ -200,6 +200,15 @@ export function makeFullOptionsCatalog(scope: OptionScope = "project", overrides
       overridden: false,
     },
     {
+      id: "auto_dismiss",
+      section: "execution",
+      type: "bool",
+      value: true,
+      source: baseSource,
+      policy_backed: false,
+      overridden: false,
+    },
+    {
       id: "extended_launch_timeouts",
       section: "execution",
       type: "bool",

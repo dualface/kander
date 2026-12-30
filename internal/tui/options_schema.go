@@ -79,6 +79,7 @@ type customModel struct {
 
 const (
 	modelIndent           = "  "
+	autoDismissFocusKey   = "auto_dismiss"
 	gitBranchModeFocusKey = "git:branch_mode"
 	issueResultFocusKey   = "issue:result_on_done"
 )
@@ -662,6 +663,13 @@ func (p *optionsPanel) buildExecutionRows() []optionRow {
 			t("tui.extended_launch_timeouts_tip"), cfg.ExtendedLaunchTimeouts, func(val bool) {
 				if session.Config.ExtendedLaunchTimeouts != val {
 					p.editOverlayAware(launchTimeoutsFocusKey(), []string{"extended_launch_timeouts"}, func() { session.SetExtendedLaunchTimeouts(val) })
+				}
+			}),
+		optBlank(),
+		optToggleRow(autoDismissFocusKey, p.inheritTitle(t("config.auto_dismiss"), formatBool(cfg.AutoDismiss), autoDismissFocusKey),
+			t("tui.auto_dismiss_tip"), cfg.AutoDismiss, func(val bool) {
+				if session.Config.AutoDismiss != val {
+					p.editOverlayAware(autoDismissFocusKey, []string{autoDismissFocusKey}, func() { session.SetAutoDismiss(val) })
 				}
 			}),
 	)

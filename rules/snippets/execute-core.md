@@ -43,6 +43,7 @@ Read the rows marked `both` and the rows of the card's kind: `reviewed` when a r
 - Handle findings with `kander review dispose` and one JSON file per run.
 - After delivery, complete the card in this order: tick the met acceptance criteria (leave an unmet one `- [ ]` with the reason in the completion document), write `SUMMARY` or `report.md`, record residuals (`kander residual record <task-id> --file <JSON>` or `--none`), satisfy the review gate (a sealed closed plan or `kander review skip`), run `kander move <task-id> done --result completed` and `kander check <task-id>`, and report from the printed template.
 - On failure or pause, keep the actual state and record the blocker and the unblocking condition; write `N/A` for inapplicable steps and never mark unexecuted checks passed.
+- Follow the launch instructions for automatic dismissal. Complete the checks and send the report before yielding. If the task file requests a completion signal, append the task ID in parentheses after `done` on the last report line only. Leave dismissal to Kander. When disabled, keep the session open.
 - A completed card remains closed. Create a new card for further work.
 
 ## Card Records

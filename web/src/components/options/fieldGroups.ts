@@ -9,7 +9,7 @@ export interface OptionFieldGroup {
 
 const TIER_ORDER = ["frontier", "hard", "standard", "routine"] as const;
 const SCALE_ORDER = ["large", "small"] as const;
-const LAUNCH_IDS = new Set(["launcher", "extended_launch_timeouts", "executor_code_mode"]);
+const LAUNCH_IDS = new Set(["launcher", "extended_launch_timeouts", "auto_dismiss", "executor_code_mode"]);
 const INTERFACE_IDS = new Set(["language", "agent_language"]);
 const WORKFLOW_IDS = new Set(["git.branch_mode", "issue.result_on_done"]);
 

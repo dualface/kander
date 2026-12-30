@@ -36,6 +36,7 @@ var v1PreservedTopKeys = map[string]struct{}{
 	"project":                  {},
 	"host":                     {},
 	"extended_launch_timeouts": {},
+	"auto_dismiss":             {},
 }
 
 func InspectV1ConfigMigration() (V1ConfigSummary, error) {

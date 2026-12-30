@@ -345,6 +345,15 @@ delivery does not start a second process. To restart a stopped executor,
 use [resume](#resume) or the authorized [takeover](#takeover-resume---agent)
 path, which records the new execution and its location.
 
+## Automatic dismissal
+
+In **Execution & Models**, turn off **Auto-dismiss task agents on completion** to keep new task sessions open. The equivalent entry in the global `config.json` or the project's `.kander-config.json` is `"auto_dismiss": false`. The project value takes precedence. Missing values default to on. Manual `kander dismiss <task-id>` remains available.
+
+- The execution host reads the setting when it launches a standalone task agent, including a new process started by resume or takeover. Sending a message to a running agent leaves its setting unchanged. Existing sessions without a launch setting keep their previous behavior.
+- For a container with an agent exit command, the launcher binds `KANDER_AUTO_DISMISS` to the execution ID when enabled and clears it when disabled. Only the matching executor's first successful `kander move <task-id> done --result completed` starts the detached dismissal. A manual claim, a chat, a reviewer, a shared checkout and a foreground or console launch are outside this flow.
+- The helper waits up to five minutes before attempting the [normal dismissal](#dismiss). It samples the recorded pane twice at least two seconds apart. For agents with status reporting it waits for `idle` or `done`. On process-only terminals such as tmux and for agents without program status on herdr-core, the launch instructions ask the executor to end its final report line with `done (<task-id>)`, using the actual ID. The helper must see that signal in the pane. Missing evidence, a timeout or a failed identity check leaves the session for manual inspection.
+- The helper keeps the execution binding, runs from the main checkout when available, and shares the manual command's lock, exit receipt and cleanup checks. It writes its output to the client home's `worker.log`. A failure to start the helper produces a notice on the move. Dismissal cannot reverse completion. Worktrees stay in place while the existing executor probe cannot confirm the agent has stopped.
+
 ## Dismiss
 
 - `dismiss` (`internal/takeover/dismiss_remote.go`) accepts only `done/` or `archived/` cards and changes neither body nor state; `--timeout` must be greater than 60 seconds, default 120.

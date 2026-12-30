@@ -190,6 +190,8 @@
   "web.opt_lbl_effort": "推論強度",
   "web.opt_lbl_launcher": "ランチャー",
   "web.opt_desc_launcher": "実行エージェントとチャットの起動に使うターミナル環境。",
+  "web.opt_lbl_auto_dismiss": "タスク完了時にエージェントを自動終了",
+  "web.opt_desc_auto_dismiss": "新たに起動するタスクにのみ適用されます。オフにするとセッションを保持します。",
   "web.opt_lbl_extended_launch_timeouts": "起動タイムアウトを延長",
   "web.opt_desc_extended_launch_timeouts": "有効にすると、起動の各待機時間が最低 120 秒になります。",
   "web.opt_lbl_executor_code_mode": "Claude Code モード",

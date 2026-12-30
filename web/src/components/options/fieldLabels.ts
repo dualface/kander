@@ -67,6 +67,8 @@ export function resolveFieldLabel(field: Pick<OptionField, "id" | "target">): Fi
         descriptionKey: "web.opt_desc_extended_launch_timeouts",
         configKey: id,
       };
+    case "auto_dismiss":
+      return { known: true, labelKey: "web.opt_lbl_auto_dismiss", descriptionKey: "web.opt_desc_auto_dismiss", configKey: id };
     case "executor_code_mode":
       return {
         known: true,

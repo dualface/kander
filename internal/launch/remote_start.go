@@ -356,6 +356,15 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 	}
 	body += localRepositoryPrompt(session.Info.Remote)
+	autoDismiss := cfg.AutoDismiss && caps.Container && agentDef.ExitCommand != ""
+	if autoDismiss {
+		body += "\n\nKander will automatically dismiss this task session after completion. Finish all checks and send the completion report. Do not run kander dismiss yourself."
+		if _, reports := config.ProgramStatusApp(agentDef); !caps.AgentIdentity || caps.ProgramStatus && !reports {
+			body += " This terminal needs a completion signal. End the final card state line of the successful completion report with plain text done followed by a space and the exact task ID in parentheses. Do not print this signal earlier."
+		}
+	} else if caps.Container {
+		body += "\n\nKeep this task session open after the completion report. Do not dismiss it automatically."
+	}
 	taskFile, err := createTaskFile(body, "kander-"+task.TaskID+"-"+verb+"-", taskFileTrailer(paths))
 	if err != nil {
 		return result, err
@@ -697,7 +706,12 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		}
 	}()
 	launchFacts.PromptFile = prepared.PromptFile
-	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
+	env := agentStartEnvironment(execution, input.StartOrder, agentName, codeMode)
+	env[process.EnvAutoDismiss] = ""
+	if autoDismiss {
+		env[process.EnvAutoDismiss] = execution
+	}
+	inv = withInvocationEnvironment(plan, inv, env)
 	if err := saveLaunchTransition(journal, receipt.EnterLaunching{}, true); err != nil {
 		return result, err
 	}

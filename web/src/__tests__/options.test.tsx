@@ -339,8 +339,11 @@ describe("options and workflow flow view", () => {
     await user.click(within(nav).getByRole("button", { name: "Execution & Models" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
-    await user.click(await screen.findByRole("switch", { name: "Extended launch timeouts" }));
-    expect(screen.getByText("2 unsaved")).toBeInTheDocument();
+    const autoDismiss = await screen.findByRole("switch", { name: "Auto-dismiss task agents on completion" });
+    expect(autoDismiss).toHaveAttribute("aria-checked", "true");
+    await user.click(autoDismiss);
+    await user.click(screen.getByRole("switch", { name: "Extended launch timeouts" }));
+    expect(screen.getByText("3 unsaved")).toBeInTheDocument();
 
     await user.click(within(nav).getByRole("button", { name: "Appearance & Language" }));
     expect(await screen.findByRole("combobox", { name: "CLI & terminal language" })).toHaveTextContent("简体中文");
@@ -362,6 +365,7 @@ describe("options and workflow flow view", () => {
       project: PROJECT,
       changes: [
         { id: "language", value: "cn" },
+        { id: "auto_dismiss", value: false },
         { id: "extended_launch_timeouts", value: true },
       ],
     });

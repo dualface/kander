@@ -522,6 +522,11 @@ func runMove(task, state string, o moveOptions) error {
 				remark("evidence_cleanup", warning)
 			}
 		}
+		if shouldAutoDismiss(t, s.Client.ClientID()) {
+			if err := startAutoDismiss(s.Home, t); err != nil {
+				remark("auto_dismiss_failed", config.Text("remote.auto_dismiss_failed", t.TaskID, command.Escape(err.Error())))
+			}
+		}
 		if command.JSON() {
 			return emitResult(moveResult{taskRef: newTaskRef(s, t), Replayed: replayed, CompletionReport: report})
 		}

@@ -577,6 +577,17 @@ func TestEnvironmentCheckEndsAfterThePanelClosed(t *testing.T) {
 	testassert.Nil(t, app.applyWork(msg.(workMsg).payload), "a closed panel kept waiting for doctor lines")
 }
 
+func TestAutoDismissSwitchSavesDisabled(t *testing.T) {
+	_, panel := openPanel(t)
+	pumpPanel(panel, panel.openSection(sectionExecution))
+	testassert.True(t, panel.session.Config.AutoDismiss)
+	setFieldBool(t, panel, autoDismissFocusKey, false)
+	testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
+	saved, err := config.ValidateJSON([]byte(testkit.ReadFile(t, os.Getenv(config.EnvConfig))))
+	testassert.NoErr(t, err)
+	testassert.False(t, saved.AutoDismiss)
+}
+
 func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
 	app, panel := openPanel(t)
 	app.Height = 80

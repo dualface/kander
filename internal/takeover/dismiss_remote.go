@@ -11,6 +11,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/statemachine/clientlocalguards"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -26,9 +27,14 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	automatic := strings.HasPrefix(os.Getenv(process.EnvAutoDismiss), "wait/")
+	budget := 30 * time.Second
+	if automatic {
+		budget += reportWait
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	service, err := remote.Open(ctx, cfg, cwd)
+	service, err := remote.OpenWith(ctx, cfg, cwd, remote.OpenOptions{SkipWorkerStart: automatic})
 	if err != nil {
 		return err
 	}
@@ -49,9 +55,6 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 		return err
 	}
 	cardSession, cardWindow := board.MetadataFrom(card.Text, board.FieldSession), board.MetadataFrom(card.Text, board.FieldWindow)
-	// recordedSession is what the card and the execution record must hold:
-	// the retained session, or only its agent for an execution started before
-	// remote starts confirmed the discovered session to the server.
 	recordedSession := local.Session
 	switch evalDismissScenePreRPC(true, local.Window == cardWindow, local.Session == cardSession, agentOnlySession(cardSession, local.Session)) {
 	case clientlocalguards.DismissPreVerdictOkAgentOnly:
@@ -80,13 +83,19 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 		return remote.LocalExecutionRefused(remote.RefusalSessionInvalid, local.Session)
 	}
 	session := launch.AgentSession{Agent: agent, Reference: reference}
+	if automatic {
+		if card.State != "done" || card.Claim == nil || card.Claim.Status != api.ClaimReleased || local.ExecutionID != os.Getenv(remote.EnvExecutionID) || os.Getenv(process.EnvAutoDismiss) != "wait/"+local.ExecutionID {
+			return remote.LocalExecutionRefused(remote.RefusalBoundExecution, remote.RefusalValue(os.Getenv(remote.EnvExecutionID)), local.ExecutionID)
+		}
+		if err := waitForReport(ctx, backend, address, session, card.TaskID); err != nil {
+			return err
+		}
+	}
 	journal, fresh, err := service.BeginAction("dismiss", local)
 	if err != nil {
 		return err
 	}
 	defer journal.Close()
-	// Every successful outcome removes the card's task worktrees once the
-	// executor is gone. Dismiss accepts only terminal cards.
 	dismissed := func(text, outcome string) {
 		reportDismiss(text, card.TaskID, outcome)
 		reclaimDismissed(ctx, cfg, service, card, cwd)
@@ -127,10 +136,6 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	if changed := taskChanges(card, current, local); evalDismissPreSend(changed != "", false, false) == clientlocalguards.DismissSendVerdictTaskChanged {
 		return remote.LocalExecutionRefused(remote.RefusalTaskChanged, card.TaskID, changed)
 	}
-	// The exit intent is recorded only once every pre-send check passed. A
-	// check that fails sends nothing and leaves the receipt prepared, so the
-	// dismiss can run again once the pane accepts delivery; from the first
-	// send on the receipt stays exiting.
 	var exit paneExit
 	if backend.Capabilities().AgentIdentity {
 		exit, err = checkAgentPaneAt(backend, address, true, toLive(session), false)
@@ -153,8 +158,6 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	return nil
 }
 
-// saveDismiss records intent before a send and completion after a send or
-// an observed disappearance. A rejected transition never touches the receipt.
 func saveDismiss(journal *remote.ActionJournal, send, gone bool) error {
 	p := clientlocalguards.Params{}
 	_, ok := clientlocalguards.Step(clientlocalguards.Initial(p), clientlocalguards.DismissWrite{
@@ -172,18 +175,11 @@ func saveDismiss(journal *remote.ActionJournal, send, gone bool) error {
 	return journal.SaveDurable()
 }
 
-// agentOnlySession reports whether the card session is only the agent of the
-// retained session, which carries a reference. A remote start recorded that
-// pair for a session it discovered without confirming it to the server; the
-// retained session then identifies the executor, and the pane must still prove
-// it before anything is sent.
 func agentOnlySession(card, retained string) bool {
 	agent, reference, _ := strings.Cut(retained, " ")
 	return card != "" && card == agent && reference != ""
 }
 
-// recordMismatch names each field in which the execution record differs from
-// the card or the retained execution, with both values; empty means they agree.
 func recordMismatch(record board.ExecutionRecord, owner, session string) string {
 	var fields []string
 	if record.Owner != owner {
@@ -195,9 +191,6 @@ func recordMismatch(record board.ExecutionRecord, owner, session string) string 
 	return strings.Join(fields, "; ")
 }
 
-// taskChanges names what changed on the server between the first read of the
-// card and the read before the exit, with the values before and after; empty
-// means nothing changed.
 func taskChanges(before, after api.Task, local remote.RetainedExecution) string {
 	var changes []string
 	if after.Revision != before.Revision {

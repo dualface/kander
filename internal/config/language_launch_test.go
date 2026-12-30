@@ -251,6 +251,27 @@ func TestLaunchTimeoutOnlyRaises(t *testing.T) {
 	}
 }
 
+func TestAutoDismiss(t *testing.T) {
+	setupHome(t)
+	raw := mustDocument(t, DefaultConfig())
+	testassert.Eq[any](t, raw["auto_dismiss"], true)
+	delete(raw, "auto_dismiss")
+	testassert.True(t, mustValidate(t, raw).AutoDismiss)
+	repaired, err := repairValues(raw)
+	testassert.NoErr(t, err)
+	testassert.True(t, repaired.AutoDismiss)
+	raw["auto_dismiss"] = "false"
+	testassert.ErrContains(t, testassert.ErrOf(Validate(raw)), "auto_dismiss")
+	raw["auto_dismiss"] = false
+	repaired, err = repairValues(raw)
+	testassert.NoErr(t, err)
+	testassert.False(t, repaired.AutoDismiss)
+	merged, err := MergeScopeAndOverlay(completeDefaultConfig(), map[string]any{"auto_dismiss": false})
+	testassert.NoErr(t, err)
+	testassert.False(t, merged.AutoDismiss)
+	testassert.Contains(t, mustFormatLines(t, merged), Text("config.auto_dismiss")+": "+Text("config.switch_off"))
+}
+
 func TestExtendedLaunchTimeouts(t *testing.T) {
 	t.Run("schema", func(t *testing.T) {
 		raw := mustDocument(t, DefaultConfig())

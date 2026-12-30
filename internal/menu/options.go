@@ -419,6 +419,11 @@ func (s *Session) SetLauncher(launcher string) {
 	s.noteOverride([]string{"launcher"}, launcher)
 }
 
+func (s *Session) SetAutoDismiss(on bool) {
+	s.Config.AutoDismiss = on
+	s.noteOverride([]string{"auto_dismiss"}, on)
+}
+
 func (s *Session) SetExtendedLaunchTimeouts(on bool) {
 	s.Config.ExtendedLaunchTimeouts = on
 	s.noteOverride([]string{"extended_launch_timeouts"}, on)
@@ -733,6 +738,7 @@ func cloneSessionConfig(existing *config.Config) *config.Config {
 	copyScopeSections(cfg, existing)
 	cfg.Launcher = existing.Launcher
 	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts
+	cfg.AutoDismiss = existing.AutoDismiss
 	cfg.TUI = existing.TUI
 	cfg.Language = existing.Language
 	cfg.AgentLanguage = existing.AgentLanguage

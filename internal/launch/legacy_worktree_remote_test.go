@@ -447,6 +447,7 @@ const (
 	freshSessionSentence   = "this is a fresh session without its context."
 	serverReadPrefix       = "Read the current task from the configured server before writing. The embedded card is a pre-handoff snapshot. Reconcile existing receipts and pending external effects before continuing; never repeat an already accepted or completed action blindly.\n\n"
 	generationNote         = "\n\nThe current directory is the worktree and branch prepared for this execution generation. Use this worktree for implementation and keep all predecessor worktrees intact. Task documents and execution authority belong to the configured server project; do not create a local kanban directory.\n"
+	tmuxDismissNote        = "\n\nKander will automatically dismiss this task session after completion. Finish all checks and send the completion report. Do not run kander dismiss yourself. This terminal needs a completion signal. End the final card state line of the successful completion report with plain text done followed by a space and the exact task ID in parentheses. Do not print this signal earlier."
 	earlierGenerationNote  = "Your earlier context may name the worktree and branch of an earlier generation; keep them intact and work only in the current directory."
 )
 
@@ -506,7 +507,7 @@ func TestTakeoverKeepsTheTakeoverTaskFile(t *testing.T) {
 	body, _ := captureTaskFile(t)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g2"))
 	testassert.Eq(t, RunResumeRemote([]string{card.TaskID, "--agent", "claude", "--decision", "Take over the stopped executor", "--message", "Continue after the stop"}), 0, "takeover exit")
-	if want := serverReadPrefix + rendered + generationNote; *body != want {
+	if want := serverReadPrefix + rendered + generationNote + tmuxDismissNote; *body != want {
 		t.Fatalf("takeover task file:\n%s\nwant:\n%s", *body, want)
 	}
 	testassert.NotContains(t, requireLaunchPrompt(t, card.TaskID, false), "--resume", "the takeover resumes a session")

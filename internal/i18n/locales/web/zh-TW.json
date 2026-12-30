@@ -190,6 +190,8 @@
   "web.opt_lbl_effort": "推理強度",
   "web.opt_lbl_launcher": "啟動器",
   "web.opt_desc_launcher": "用於啟動執行 Agent 與對話工作階段的終端機環境。",
+  "web.opt_lbl_auto_dismiss": "任務完成後自動遣散 Agent",
+  "web.opt_desc_auto_dismiss": "僅影響新啟動的任務。關閉後保留 Agent 工作階段。",
   "web.opt_lbl_extended_launch_timeouts": "延長啟動等待",
   "web.opt_desc_extended_launch_timeouts": "啟用後，啟動階段的每一項等待至少為 120 秒。",
   "web.opt_lbl_executor_code_mode": "Claude Code 模式",

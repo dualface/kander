@@ -27,13 +27,19 @@ kander dismiss --timeout 180 20261118-example-task
 
 ## Preconditions
 
-- Confirm dismissal with the user before closing the container.
+- For manual dismissal, confirm with the user before closing the container. Automatic dismissal uses the launch setting described below.
 - `dismiss` accepts only `done/` or `archived/` cards (a `handed_off/` card is refused; wait for tail completion). It locates the pane by the card `WINDOW` (or a unique session reverse lookup). It requires the agent and session to match, the agent to be idle, and the container to hold only that pane. The agent definition must declare an `exit_command`.
 
 ## Effects
 
 - Changes no card body or state. Sends the `exit_command` declared on the agent definition and closes the tab or window only after the agent process has exited.
 - A successful dismiss, a replayed one or one that found the terminal gone included, then removes the card's task worktrees and local task branches (`snippets/commands/gc.md` "Automatic Removal"). A current directory that is a checkout of the card's repository protects the worktree it is inside. Each entry that stays and each failure is one notice on standard error; the output and exit code of the dismissal are unchanged.
+
+## Automatic dismissal
+
+When `auto_dismiss` was enabled at launch (the default), the standalone executor's first successful move to `done/` starts a separate dismissal for its own interactive task container. It waits up to five minutes for the agent to finish reporting, then uses the same identity checks and exit receipt as manual dismissal. Follow the task file's report instructions. Do not issue a second dismissal. If the session stays open, inspect `worker.log` in the client home and use manual dismissal as needed.
+
+Turning the option off keeps newly launched sessions open. Starting a new executor with resume or takeover reads the current setting. Sending a message to a live session preserves its original setting. Manual claims, agents without an exit command, direct foreground or console execution, and supervised handoffs have no such automatic action.
 
 ## Distributed cleanup
 

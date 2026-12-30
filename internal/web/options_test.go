@@ -305,6 +305,7 @@ func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 			{"id": "language", "value": "cn"},
 			{"id": "launcher", "value": "` + wantLauncher + `"},
 			{"id": "extended_launch_timeouts", "value": true},
+			{"id": "auto_dismiss", "value": false},
 			{"id": "executor_code_mode", "value": true},
 			{"id": "execution.agent.hard", "value": "codex"},
 			{"id": "execution.model.hard", "value": "gpt-5.4"},
@@ -332,7 +333,7 @@ func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 	if err := json.Unmarshal(rawGlobal, &diskGlobal); err != nil {
 		t.Fatal(err)
 	}
-	if diskGlobal["language"] != "cn" || diskGlobal["launcher"] != wantLauncher || diskGlobal["extended_launch_timeouts"] != true {
+	if diskGlobal["language"] != "cn" || diskGlobal["launcher"] != wantLauncher || diskGlobal["extended_launch_timeouts"] != true || diskGlobal["auto_dismiss"] != false {
 		t.Fatalf("disk global did not save updates: %v", diskGlobal)
 	}
 	future, ok := diskGlobal["future_feature"].(map[string]any)
@@ -344,7 +345,7 @@ func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 	if got := getJSON(t, env.harness, "/api/options?scope=project&project=demo", &inherited); got.StatusCode != http.StatusOK {
 		t.Fatalf("GET project status = %d", got.StatusCode)
 	}
-	changes := map[string]string{"review_stages.small.PMQA": "self", "git.branch_mode": "main-only", "agent_language": "ja", "issue.result_on_done": "off"}
+	changes := map[string]any{"auto_dismiss": true, "review_stages.small.PMQA": "self", "git.branch_mode": "main-only", "agent_language": "ja", "issue.result_on_done": "off"}
 	for id := range changes {
 		if field, ok := findField(t, inherited, id); !ok || field.Source != "inherited" || field.PolicyBacked || field.Overridden {
 			t.Fatalf("inherited %s = %+v", id, field)
@@ -356,6 +357,7 @@ func TestOptionsPutGlobalProjectAndForwardCompat(t *testing.T) {
 		"changes": [
 			{"id": "launcher", "value": "foreground"},
 			{"id": "extended_launch_timeouts", "value": false},
+			{"id": "auto_dismiss", "value": true},
             {"id": "review_stages.small.PMQA", "value": "self"},
             {"id": "git.branch_mode", "value": "main-only"},
             {"id": "agent_language", "value": "ja"},

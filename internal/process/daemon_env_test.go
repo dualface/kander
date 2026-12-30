@@ -6,7 +6,7 @@ import (
 )
 
 func TestDaemonEnvironmentDropsOnlyTheExecutionAndManagedVariables(t *testing.T) {
-	env := []string{"PATH=/bin", EnvExecutionID + "=exec-1", "KANDER_CLIENT_HOME=/home/c", EnvCoordinatorExecutionID + "=exec-2", EnvStartOrder + "=so-1", EnvStartAuth + "=sa-1", EnvManaged + "=1", EnvMSIXOwner + "=Kander.LocalTest_abc", "EMPTY=", "kander_execution_id=lower", "kander_start_auth=lower-sa", "kander_msix_owner=lower-owner"}
+	env := []string{"PATH=/bin", EnvExecutionID + "=exec-1", EnvAutoDismiss + "=exec-1", "KANDER_CLIENT_HOME=/home/c", EnvCoordinatorExecutionID + "=exec-2", EnvStartOrder + "=so-1", EnvStartAuth + "=sa-1", EnvManaged + "=1", EnvMSIXOwner + "=Kander.LocalTest_abc", "EMPTY=", "kander_execution_id=lower", "kander_start_auth=lower-sa", "kander_msix_owner=lower-owner"}
 	got := daemonEnvironment(env, false, []string{"KANDER_CLIENT_HOME=/other"})
 	want := []string{"PATH=/bin", "KANDER_CLIENT_HOME=/home/c", "EMPTY=", "kander_execution_id=lower", "kander_start_auth=lower-sa", "kander_msix_owner=lower-owner", "KANDER_CLIENT_HOME=/other"}
 	if !slices.Equal(got, want) {

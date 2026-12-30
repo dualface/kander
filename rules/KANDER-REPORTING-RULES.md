@@ -6,6 +6,7 @@ Write N/A for steps that do not apply.
 
 ## Completion Report
 
+- If the launch instructions request a completion signal, append a space and the task ID in parentheses to the final plain text `done` value. Use this signal only at the end of the successful report.
 - When a task card enters `done/`, `archived/`, or `trash/`, or stays blocked in `working/` or `review/` and is handed back to the user, report once with the template below. Never report while work is in progress, and never as free-form text or a one-line done/blocked message.
 - Keep all 8 fields, in order, with `None` or `N/A` where there is no content. `Unresolved issues` lists one item per sub-line; each item follows "Report Wording". `Summary` carries two sub-lines, `Code branch` and `Final card state`; the last line is `Final card state`: `done`, `archived (<result>)`, `trash`, `working (blocked)`, or `review (blocked)`.
 - `Task` links the card's service location as `kander show` prints it, never a file path. A blocked report lists under `Unresolved issues`, item by item, the remaining work, the blocking reason, and the unblocking condition, and states that the branch and worktree are preserved. A termination report adds the user-authorized conclusion (`cancelled`, `duplicate`, `wontfix`) and the reason; `duplicate` points to the replacement card.

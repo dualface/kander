@@ -243,5 +243,6 @@
     "branch_mode": "main-develop"
   },
   "language": "en",
-  "agent_language": "en"
+  "agent_language": "en",
+  "auto_dismiss": true
 }

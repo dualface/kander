@@ -190,6 +190,8 @@
   "web.opt_lbl_effort": "Reasoning effort",
   "web.opt_lbl_launcher": "Launcher",
   "web.opt_desc_launcher": "Terminal environment used to launch executing agents and chat.",
+  "web.opt_lbl_auto_dismiss": "Auto-dismiss task agents on completion",
+  "web.opt_desc_auto_dismiss": "Applies to new launches only. Turn off to keep agent sessions open.",
   "web.opt_lbl_extended_launch_timeouts": "Extended launch timeouts",
   "web.opt_desc_extended_launch_timeouts": "When enabled, each launch-stage wait uses at least 120 seconds.",
   "web.opt_lbl_executor_code_mode": "Claude Code mode",
