@@ -53,7 +53,7 @@ Kander 2.0 adds the `server` and `project` sections and the client-server runtim
 - An unknown key inside `server` (known: `url`) or `project` (known: `name`, `id`) is ignored, reported by its JSON path (`server.token`), and kept on save, in the scope `config.json` and in the project overlay. A section that holds nothing but unknown keys loads like an absent section and is written back with its keys.
 - The known values stay strict: a `server.url` that is not an `http` or `https` URL, a `project.name` that breaks the project name rule, and a non-empty `project.id` that does not match `^p-[0-9a-f]{16}$` (`config.project_id_invalid`) fail the load as before.
 - `Repair` keeps a valid `server.url`, `project.name`, and `project.id` of the scope `config.json` and drops only an invalid value, so `kander doctor` never removes a binding written there.
-- `kander init` writes `server.url` (when supplied), `project.name`, and `project.id` into the project overlay through the same sparse write as Options (and `kander project rename` updates `project.name` and `project.id` the same way), so the unknown keys of the overlay stay in the file.
+- `kander init` writes `server.url` (when supplied), `project.name`, and `project.id` into the project overlay through the same sparse write as Options (`kander project rename` updates `project.name` and `project.id`, and `kander project set-server` updates `server.url` the same way), so the unknown keys of the overlay stay in the file.
 - The `overlayAllowedKeys` list of v2 is gone: an unknown overlay key no longer fails the merge (`config.overlay_has_unknown_keys`), as in version 1. The overlay keys it forbids still fail.
 
 ### Notices with `--json`

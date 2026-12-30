@@ -13,7 +13,7 @@ func TestProjectCommandsStartupRules(t *testing.T) {
 	project, policy := &cobra.Command{Use: "project"}, &cobra.Command{Use: "policy"}
 	root.AddCommand(project)
 	leaves := map[string]*cobra.Command{}
-	for _, name := range []string{"list", "show", "rename", "rebind"} {
+	for _, name := range []string{"list", "show", "rename", "rebind", "set-server"} {
 		leaves[name] = &cobra.Command{Use: name}
 		project.AddCommand(leaves[name])
 	}

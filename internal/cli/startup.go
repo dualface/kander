@@ -42,7 +42,7 @@ func skipsVersionRefresh(c *cobra.Command) bool {
 		return true
 	case "project":
 		switch c.Name() {
-		case "rename", "rebind", "init", "set":
+		case "rename", "rebind", "set-server", "init", "set":
 			return true
 		case "list":
 			return c.Flags().Changed("data")

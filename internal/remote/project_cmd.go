@@ -25,6 +25,7 @@ func NewProjectCommand(listOffline func(dataDir string) ([]api.Project, error)) 
 		newProjectShowCommand(),
 		newProjectRenameCommand(),
 		newProjectRebindCommand(),
+		newProjectSetServerCommand(),
 		newPolicyCommand(),
 	)
 }

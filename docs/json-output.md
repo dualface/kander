@@ -50,7 +50,14 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 | `policy_unsupported` | 1 | `project policy`: the server keeps no project policies |
 | `policy_already_set` | 1 | `project policy init`: the project already has a policy; use `project policy set` |
 | `project_policy_unset` | 1 | `project policy set`: the project has no policy yet; use `project policy init` |
-| `project_local_sync_failed` | 1 | `project rename` or `project rebind`: the server accepted the change, but a local file or the host registration was not updated; the message names each file and how to finish |
+| `project_local_sync_failed` | 1 | `project rename`, `project rebind`, or `project set-server`: a local file, host registration, or policy cache write did not finish; the message names completed and remaining items and how to finish |
+| `project_id_required` | 1 | `project set-server`: `.kander-config.json` lacks a valid persisted `project.id` |
+| `project_old_server_refused` | 1 | `project set-server`: the old server explicitly refused continuity inspection (never downgraded to offline matching) |
+| `project_evidence_conflict` | 1 | `project set-server`: creation time or trusted policy epoch conflicts with the target project (`--yes` cannot bypass) |
+| `project_evidence_missing` | 1 | `project set-server`: no independent continuity evidence is available (when the old server is offline, pass `--expect-created-at <RFC3339>`) |
+| `project_registration_conflict` | 1 | `project set-server`: the target server already registers the same project ID to another directory on this host |
+| `project_local_busy` | 1 | `project set-server`: active local execution credentials, integration credentials, or pending scheduled handoff/finish records block switching |
+| `project_change_drifted` | 1 | `project set-server`: target identity, local overlay, or host registration changed concurrently after confirmation |
 | `integration_target_checkout_blocked` | 1 | Local target advancement is blocked by its checked-out worktree; preserve changes and resolve the obstruction before retrying the same integration operation |
 | `section_not_found` | 1 | `show --section`: one or more requested card sections were not found |
 | `timeout` | 3 | `event tail`: `--timeout` expired before `--limit` matching events were received |
@@ -64,7 +71,7 @@ A failed remote `start` or takeover `resume` adds notice `launch_diagnostics` wi
 
 The code of a failure is the first of these that applies:
 
-1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `service_startup_disabled_by_user`, `service_startup_disabled_by_policy`, `service_startup_enforced_by_policy`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_local_sync_failed`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
+1. The code the command gave it: `usage`, `interactive_required`, `launch_unresolved`, `rules_reference_missing`, `main_worktree_missing`, `start_order_unsupported`, `check_<kind>`, `review_failed`, `server_not_running`, `server_reachable`, `server_configured`, `server_in_use`, `service_foreign_definition`, `service_startup_disabled_by_user`, `service_startup_disabled_by_policy`, `service_startup_enforced_by_policy`, `policy_unsupported`, `policy_already_set`, `project_policy_unset`, `project_local_sync_failed`, `project_id_required`, `project_old_server_refused`, `project_evidence_conflict`, `project_evidence_missing`, `project_registration_conflict`, `project_local_busy`, `project_change_drifted`, `cancelled`, `gc_timeout`, `integration_target_checkout_blocked`, `section_not_found`, `timeout`.
 2. A service error: the board code when the service reports one, otherwise the service code. The message of a service error that carries a board code is the text the service sent; its language is decided by the service, not by `--lang`. Any other service error has a message of the client (`--lang`) followed by the service text.
 3. An unreachable service: `unreachable`.
 4. A checkout without a binding: `not_configured`.
@@ -98,6 +105,8 @@ The repository rebinding route uses `revision_conflict` (HTTP 409) when `expecte
 | `project_rename_followup` | `project rename` | What other checkouts, hosts and event hooks need after the rename |
 | `project_rename_directory_skipped` | `project rename` | The registered checkout cannot be read, so its overlay was not updated |
 | `project_renamed` | `project show` | The configured project ID has another name on the server |
+| `project_set_server` | `project set-server` | Preview of the project, old and new server URLs, and local files before confirmation |
+| `host_registration_check_failed` | `project set-server` | Post-update registration check against the new server reported a mismatch |
 | `project_policy_init_failed` | `init` | The policy step of `init` failed; the binding stands |
 | `project_rules_commit` | `init` | `init` wrote project rules files (listed in `rules_files`); commit them to the start branch; push only for an origin binding |
 | `project_rules_not_written` | `init` | A project rules file could not be written: an error; the binding stands |
@@ -160,6 +169,7 @@ A form that needs an answer in a terminal, or hands the terminal to an agent, is
 | `migrate` without `--guide` | The v1 -> v2 migration wizard asks questions (`--guide --json` prints the localized `{title, sections}` guide object without a terminal) |
 | `project rebind` without `--yes`, when the target differs or a checkout must be registered | Confirms changing the trusted repository or the registration on this host; `--yes` only confirms this change and leaves policy initialization independent |
 | `project rename` without `--yes`, when the name differs or a local file still has the old name | Confirms renaming the project for every client or updating the local files |
+| `project set-server` without `--yes`, when local configuration, host registration, or policy cache must change | Confirms switching the current checkout's project server URL and updating local files |
 | `project policy init` without `--yes` | Confirms uploading the initial project policy |
 | `agent migrate` without `--yes` or `--dry-run` | Confirms migrating legacy `config.json` agent definitions into Schema v2 files |
 | `gc` and `server gc` without `--yes` or `--dry-run` | Confirms reclaiming storage |
