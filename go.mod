@@ -1,6 +1,6 @@
 module github.com/dualface/kander/v2
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/charmbracelet/bubbles v0.21.1-0.20250623103423-23b8fd6302d7
@@ -15,10 +15,10 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/yuin/goldmark v1.7.13
-	golang.org/x/net v0.38.0
-	golang.org/x/sys v0.47.0
-	golang.org/x/term v0.37.0
-	golang.org/x/text v0.32.0
+	golang.org/x/net v0.64.0
+	golang.org/x/sys v0.50.0
+	golang.org/x/term v0.48.0
+	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.59.0
 )
 
