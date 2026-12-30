@@ -11,12 +11,14 @@ changes in `internal/remote`.
   is unset, unchanged-result behavior, and non-modification of local Git `origin` configuration.
   Both commands reuse the shared by-ID lookup (`fetchProjectByID`) and confirmation gate
   (`confirmProjectAction`) in `internal/remote/project_change_guard.go`, while retaining their
-  existing server-write kernels (`clientrename` and `clientrebind`).
-- **Internal Go entry points for follow-up CLI cards:** `LookupProjectByIDReadOnly`,
-  `ProbeCrossServerContinuity`, `EvaluateCrossServerContinuity`, and `ProjectChangeGuard` are
-  internal `internal/remote` APIs ready for the three follow-up consumers (syncing a renamed
-  project name by ID, explicitly syncing Git `origin`, and changing project-level `server.url`).
-  No new CLI flags or subcommands are exposed by this layer alone.
+  existing server-write kernels (`clientrename` and `clientrebind`). `kander project set-server`
+  (`internal/remote/project_set_server.go`, `internal/remote/project_set_server_local.go`) uses
+  `LookupProjectByIDReadOnly`, `EvaluateCrossServerContinuity`, and `ProjectChangeGuard` to
+  safely update project-level `server.url`, `host.json`, and target policy cache.
+- **Internal Go entry points for remaining follow-up CLI cards:** `LookupProjectByIDReadOnly`,
+  `ProbeCrossServerContinuity`, `EvaluateCrossServerContinuity`, and `ProjectChangeGuard` remain
+  ready for the remaining follow-up consumers (syncing a renamed project name by ID and explicitly
+  syncing Git `origin`).
 
 ## Shared Go Interface (`internal/remote/project_change_guard.go`)
 

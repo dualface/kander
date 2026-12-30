@@ -47,3 +47,11 @@ func SetPolicyPromptForTest(isTerminal func() bool, in io.Reader) func() {
 func ProjectNamespaceForTest(serverURL, projectID string) string {
 	return projectNamespace(serverURL, projectID)
 }
+
+func SetOldProbeTimeoutForTest(d time.Duration) func() {
+	prev := setServerOldProbeTimeout
+	setServerOldProbeTimeout = d
+	return func() {
+		setServerOldProbeTimeout = prev
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/clientprojectchange"
 )
 
@@ -65,7 +66,41 @@ type setServerHooks struct {
 	writeOverlay     func(path string, overlay, baseline map[string]any) (string, error)
 }
 
-var errSetServerStepSkipped = errors.New("skipped after prior write failure")
+var (
+	errSetServerStepSkipped  = errors.New("skipped after prior write failure")
+	setServerOldProbeTimeout = 5 * time.Second
+)
+
+func probeSetServerContinuity(
+	ctx context.Context,
+	home string,
+	known KnownProjectBinding,
+	targetServerURL string,
+	knownCreatedAt *time.Time,
+) (ProjectLookupResult, CrossServerEvidenceInput) {
+	target := LookupProjectByIDReadOnly(ctx, home, targetServerURL, known.ProjectID)
+	var ev CrossServerEvidenceInput
+	if knownCreatedAt != nil {
+		ev.KnownCreatedAt = *knownCreatedAt
+		ev.KnownCreatedAtGiven = true
+	}
+	if sameServer(known.ServerURL, targetServerURL) {
+		return target, ev
+	}
+	oldCtx, oldCancel := context.WithTimeout(ctx, setServerOldProbeTimeout)
+	old := LookupProjectByIDReadOnly(oldCtx, home, known.ServerURL, known.ProjectID)
+	oldCancel()
+	if cancelled(ctx) {
+		old.Status = ProjectLookupCancelled
+		old.Err = ctx.Err()
+	}
+	ev.OldLookup = &old
+	if home != "" && api.ValidProjectID(known.ProjectID) && strings.TrimSpace(known.ServerURL) != "" {
+		cache := config.ReadPolicyCache(home, known.ServerURL, known.ProjectID)
+		ev.OldPolicyCache = &cache
+	}
+	return target, ev
+}
 
 func newProjectSetServerCommand() *cobra.Command {
 	var rawCreatedAt string
@@ -224,7 +259,7 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		Repository:  repository,
 	}
 
-	targetLookup, ev := ProbeCrossServerContinuity(ctx, home, known, o.newServerURL, o.expectCreatedAt)
+	targetLookup, ev := probeSetServerContinuity(ctx, home, known, o.newServerURL, o.expectCreatedAt)
 	guard := NewProjectChangeGuard()
 	if err := guard.Inspect(clientprojectchange.ModeLocalSync, projectID, targetLookup); err != nil {
 		return setServerResult{}, err
@@ -262,15 +297,6 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 	}
 
 	sourceServerURLs := collectSourceServerURLs(hostRecord, oldServerURL, o.newServerURL, projectID, mainRoot)
-	blockerURLs := append(slices.Clone(sourceServerURLs), o.newServerURL)
-	blockers, err := inspectProjectLocalBlockers(home, blockerURLs, projectID)
-	if err != nil {
-		return setServerResult{}, err
-	}
-	if len(blockers) > 0 {
-		return setServerResult{}, command.Coded(CodeProjectLocalBusy, errors.New(config.Text("project.set_server_local_busy", cfg.Project.Name, projectID, formatSetServerBlockers(blockers))))
-	}
-
 	hostSnapshot := captureHostServerSnapshot(hostRecord, sourceServerURLs, o.newServerURL, projectID, cfg.Project.Name, mainRoot)
 	needPolicyCache := targetLookup.Project.Policy != nil && config.ReadPolicyCache(home, o.newServerURL, projectID).Accepts(PolicySnapshot(*targetLookup.Project.Policy))
 	needHostRecord := hostRecordNeedsServerSwitch(hostRecord, sourceServerURLs, o.newServerURL, projectID, cfg.Project.Name, mainRoot)
@@ -300,6 +326,15 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		return result, nil
 	}
 
+	blockerURLs := append(slices.Clone(sourceServerURLs), o.newServerURL)
+	blockers, err := inspectProjectLocalBlockers(home, blockerURLs, projectID)
+	if err != nil {
+		return setServerResult{}, err
+	}
+	if len(blockers) > 0 {
+		return setServerResult{}, command.Coded(CodeProjectLocalBusy, errors.New(config.Text("project.set_server_local_busy", cfg.Project.Name, projectID, formatSetServerBlockers(blockers))))
+	}
+
 	if err := guard.Authorize(ctx, ProjectChangePrompt{
 		Yes:              o.yes,
 		NeedsYesText:     config.Text("project.set_server_needs_yes"),
@@ -311,6 +346,9 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		return setServerResult{}, err
 	}
 
+	writeCtx, releaseWriteBudget := servicectl.FreshTimeoutContext(ctx, 2*time.Minute)
+	defer releaseWriteBudget()
+
 	if hooks.afterConfirm != nil {
 		if err := hooks.afterConfirm(); err != nil {
 			return setServerResult{}, err
@@ -319,10 +357,10 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 
 	latestPolicy := targetLookup.Project.Policy
 	recheck := func(ctx context.Context) (identityMatches, baselineMatches bool, err error) {
-		reTarget, reEv := ProbeCrossServerContinuity(ctx, home, known, o.newServerURL, o.expectCreatedAt)
+		reTarget, reEv := probeSetServerContinuity(ctx, home, known, o.newServerURL, o.expectCreatedAt)
 		if reTarget.Status != ProjectLookupReadable || reTarget.Protocol < api.MinProtocolVersion {
-			if reTarget.Status == ProjectLookupCancelled {
-				return false, false, reTarget.Err
+			if reTarget.Status == ProjectLookupCancelled || reTarget.Status == ProjectLookupOffline || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return false, false, cmp.Or(reTarget.Err, ctx.Err())
 			}
 			return false, true, nil
 		}
@@ -399,7 +437,7 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 					return nil
 				}
 				snapshot := PolicySnapshot(*latestPolicy)
-				if err := writePolicy(ctx, home, o.newServerURL, projectID, snapshot); err != nil {
+				if err := writePolicy(writeCtx, home, o.newServerURL, projectID, snapshot); err != nil {
 					priorErr = err
 					return err
 				}
@@ -455,12 +493,12 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		})
 	}
 
-	outcome, err := guard.ExecuteLocalWrites(ctx, recheck, targets)
+	outcome, err := guard.ExecuteLocalWrites(writeCtx, recheck, targets)
 	if err != nil {
 		return setServerResult{}, formatSetServerWriteError(err, outcome)
 	}
 
-	verifyPostWriteRegistration(ctx, home, o.newServerURL, projectID, cfg.Project.Name, mainRoot)
+	verifyPostWriteRegistration(writeCtx, home, o.newServerURL, projectID, cfg.Project.Name, mainRoot)
 	return result, nil
 }
 

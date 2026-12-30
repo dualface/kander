@@ -705,3 +705,100 @@ func TestProjectSetServerCancelledContextWritesNothing(t *testing.T) {
 	testassert.True(t, err != nil)
 	testassert.Eq(t, testkit.ReadFile(t, overlayPath), beforeOverlay)
 }
+
+func TestProjectSetServerHangingOldServerTimeoutAndRecheckUnreachable(t *testing.T) {
+	restoreTimeout := remote.SetOldProbeTimeoutForTest(150 * time.Millisecond)
+	t.Cleanup(restoreTimeout)
+
+	f := newSetServerFixture(t)
+	const origin = "https://example.invalid/golf.git"
+	repo, info := f.bindOriginRepo("golf", origin)
+	vals, err := json.Marshal(config.PolicyValuesOf(config.DefaultConfig()))
+	testassert.NoErr(t, err)
+	pol, err := f.clA.Project(info.ID).PutPolicy(t.Context(), client.NewKey(), api.PolicyWrite{ExpectedRevision: 0, Values: vals, Submitter: "dualface"})
+	testassert.NoErr(t, err)
+
+	hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(hanging.Close)
+
+	overlayPath := filepath.Join(repo, config.OverlayFilename)
+	testkit.WriteFile(t, overlayPath, `{"server":{"url":"`+hanging.URL+`"},"project":{"name":"golf","id":"`+info.ID+`"}}`)
+	testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+		r.Projects = []remote.ProjectRegistration{{ServerURL: hanging.URL, ProjectID: info.ID, Project: "golf", Root: repo, RegisteredAt: time.Now().UTC()}}
+		return nil
+	}))
+	testassert.NoErr(t, testassert.ErrOf(config.StorePolicy(f.home, hanging.URL, info.ID, remote.PolicySnapshot(pol))))
+
+	code, out, errOut := runProject("set-server", f.hsB.URL, "--yes", "--json")
+	testassert.Eq(t, code, 0, "hanging old server with matching policy epoch must switch: %s %s", out, errOut)
+	res := testkit.UnmarshalJSON[remote.SetServerTestResult](t, []byte(out))
+	testassert.Eq(t, res.OldServerStatus, "offline")
+	testassert.Eq(t, res.ContinuityProof, "policy_epoch")
+	loaded, err := config.Load(false)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, config.ServerURL(loaded), f.hsB.URL)
+
+	testkit.WriteFile(t, overlayPath, `{"server":{"url":"`+hanging.URL+`"},"project":{"name":"golf","id":"`+info.ID+`"}}`)
+	testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+		r.Projects = []remote.ProjectRegistration{{ServerURL: hanging.URL, ProjectID: info.ID, Project: "golf", Root: repo, RegisteredAt: time.Now().UTC()}}
+		return nil
+	}))
+	testassert.NoErr(t, os.Remove(config.PolicyCachePath(f.home, hanging.URL, info.ID)))
+
+	code, out, errOut = runProject("set-server", f.hsB.URL, "--expect-created-at", info.CreatedAt.UTC().Format(time.RFC3339Nano), "--yes", "--json")
+	testassert.Eq(t, code, 0, "hanging old server with matching created_at must switch: %s %s", out, errOut)
+	res = testkit.UnmarshalJSON[remote.SetServerTestResult](t, []byte(out))
+	testassert.Eq(t, res.OldServerStatus, "offline")
+	testassert.Eq(t, res.ContinuityProof, "created_at")
+
+	testkit.WriteFile(t, overlayPath, `{"server":{"url":"`+hanging.URL+`"},"project":{"name":"golf","id":"`+info.ID+`"}}`)
+	hsTemp := httptest.NewServer(f.srv.Handler())
+	t.Cleanup(hsTemp.Close)
+	_, err = remote.ExecuteProjectSetServerForTest(t.Context(), remote.SetServerTestOptions{
+		NewServerURL:    hsTemp.URL,
+		ExpectCreatedAt: &info.CreatedAt,
+		Yes:             true,
+	}, remote.SetServerTestHooks{
+		AfterConfirm: func() error {
+			hsTemp.Close()
+			return nil
+		},
+	})
+	recheckCode, _ := command.Describe(err)
+	testassert.Eq(t, recheckCode, remote.CodeUnreachable, "unreachable target during recheck must not report drift: %v", err)
+}
+
+func TestProjectSetServerIdempotentWithActiveExecution(t *testing.T) {
+	f := newSetServerFixture(t)
+	repo, info := f.bindOriginRepo("golf", "https://example.invalid/golf.git")
+	vals, err := json.Marshal(config.PolicyValuesOf(config.DefaultConfig()))
+	testassert.NoErr(t, err)
+	_, err = f.clA.Project(info.ID).PutPolicy(t.Context(), client.NewKey(), api.PolicyWrite{ExpectedRevision: 0, Values: vals, Submitter: "dualface"})
+	testassert.NoErr(t, err)
+
+	code, out, errOut := runProject("set-server", f.hsB.URL, "--yes", "--json")
+	testassert.Eq(t, code, 0, "%s %s", out, errOut)
+
+	overlayPath := filepath.Join(repo, config.OverlayFilename)
+	hostPath := filepath.Join(f.home, remote.HostRecordName)
+	beforeOverlay := testkit.ReadFile(t, overlayPath)
+	beforeHost := testkit.ReadFile(t, hostPath)
+
+	activeCred := remote.Credential{
+		ServerURL: f.hsB.URL, ClientID: "c-test", ProjectID: info.ID,
+		TaskID: "20261230-active-task", ExecutionID: "x-running-1", Generation: 1, Token: "tok-active",
+	}
+	testassert.NoErr(t, remote.WriteCredential(f.home, activeCred))
+
+	code, out, errOut = runProject("set-server", f.hsB.URL, "--json")
+	testassert.Eq(t, code, 0, "idempotent set-server with active execution must succeed: %s %s", out, errOut)
+	res := testkit.UnmarshalJSON[remote.SetServerTestResult](t, []byte(out))
+	testassert.Eq(t, res.Unchanged, true)
+	testassert.Eq(t, res.OverlayUpdated, false)
+	testassert.Eq(t, res.HostUpdated, false)
+	testassert.Eq(t, res.PolicySynced, false)
+	testassert.Eq(t, testkit.ReadFile(t, overlayPath), beforeOverlay)
+	testassert.Eq(t, testkit.ReadFile(t, hostPath), beforeHost)
+}

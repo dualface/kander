@@ -138,6 +138,8 @@ Old evidence refs remain in the previous repository. After confirming they are n
 - Old origin: list with `git ls-remote <old-origin-url> 'refs/heads/kander/<project-id>/*'`. Delete each confirmed obsolete ref with `git push <old-origin-url> --delete <full-ref>`. Substitute the old URL explicitly if origin now names another repository.
 - Old local checkout: run `git -C <old-checkout> for-each-ref refs/kander/evidence/<project-id>/`, then `git -C <old-checkout> update-ref -d <full-ref> <observed-sha>` for each confirmed obsolete ref.
 
+Do not remove refs still needed by another project or unfinished work. Rebinding never attempts this cleanup: the old repository may be inaccessible and cleanup failure must not make the binding result uncertain.
+
 ### Changing the project server URL
 
 `kander project set-server <URL> [--expect-created-at <RFC3339>] [--yes]` updates the current bound main worktree to reach the same existing project at a new `http` or `https` server URL (for example after changing a host/port or relocating the server data directory). Unlike temporary `--server` overrides on query commands (which are never persisted) or `kander init --server` (which clears `project.id` and registers a project if absent), `project set-server` preserves the persisted `project.id`, refuses when the target project does not exist, and never starts a local server or writes to any server.
@@ -148,8 +150,6 @@ Because independent Kander servers derive the same initial project ID from a pro
 - When the old server is unreachable (`io-failure`), switching succeeds if the local policy cache for the old server holds a valid matching policy `epoch` or if the operator passes `--expect-created-at <RFC3339>` with the `created_at` timestamp previously saved from `kander project show --json` on the original server. A damaged old policy cache is never treated as valid evidence, any contradicting evidence fails with `project_evidence_conflict`, and `--yes` never bypasses verification.
 
 Before confirming, the command refuses if the target server already registers the same `project.id` to a different directory (`project_registration_conflict`), or if either server has active local execution credentials, integration credentials, damaged credentials in the project namespace, or pending scheduled handoffs/finishes (`project_local_busy`). After confirmation and a fresh pre-write recheck of target identity, blockers, `host.json`, and `.kander-config.json`, it persists in repeatable order: refreshing the target policy cache, updating only this directory's registration, matching scan entry, and matching `v1_imports` inside `host.json.lock`, and updating `.kander-config.json` via `SaveOverlayIfUnchanged`, then re-checking registration compatibility via `CheckRegistration`. Global `config.json`, Git remotes, worktrees, other projects, other directories' registrations, and old-namespace credentials/history stay untouched. If interrupted or partially failed (`project_local_sync_failed`), rerunning the same command re-verifies and converges without overwriting concurrent edits.
-
-Do not remove refs still needed by another project or unfinished work. Rebinding never attempts this cleanup: the old repository may be inaccessible and cleanup failure must not make the binding result uncertain.
 
 ## Task decision records
 
