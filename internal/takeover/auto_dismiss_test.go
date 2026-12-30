@@ -34,15 +34,18 @@ func (p *reportPane) ReadOutput(context.Context, terminal.Conn, string) (string,
 
 func TestAutoDismissReportWait(t *testing.T) {
 	session := launch.AgentSession{Agent: "claude", Reference: "session-1"}
-	for _, mode := range []string{"status", "idle-with-question", "process", "busy-process", "blocked", "failed", "mismatch"} {
+	for _, mode := range []string{"status", "idle-with-question", "process", "stale-report", "busy-process", "blocked", "failed", "mismatch"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := &reportPane{facts: terminal.PaneFacts{Agent: "claude", AgentSession: "session-1", AgentStatus: "working"}}
 				switch mode {
-				case "process", "busy-process":
+				case "process", "stale-report", "busy-process":
 					p.processOnly = true
 					p.facts = terminal.PaneFacts{Dead: "0", InMode: "0", Command: "claude", SessionMarker: "session-1"}
 					p.output = "done (other-task)"
+					if mode == "stale-report" {
+						p.output = "Earlier message: done (this-task)"
+					}
 					if mode == "busy-process" {
 						p.output = "done (this-task)"
 						p.facts.AgentStatus = "working"
@@ -81,7 +84,7 @@ func TestAutoDismissReportWait(t *testing.T) {
 					return
 				}
 				p.facts.AgentStatus = "idle"
-				p.output = "done (this-\ntask)"
+				p.output += "\ndone (this-\ntask)"
 				if err := <-done; err != nil {
 					t.Fatal(err)
 				}

@@ -90,6 +90,10 @@ if [ "$1" = "agent" ] && [ "$2" = "prompt" ]; then
   exit 0
 fi
 if [ "$1" = "pane" ] && [ "$2" = "read" ]; then
+  if [ ! -f "$log.read" ]; then
+    touch "$log.read"
+    exit 0
+  fi
   printf '%s\n' "$KANBAN_HERDR_AGENT_OUTPUT"
   exit 0
 fi
