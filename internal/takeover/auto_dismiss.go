@@ -32,7 +32,10 @@ func waitForReport(ctx context.Context, backend terminal.Backend, address termin
 			return err
 		}
 		idle := pane.AgentStatus == "idle" || pane.AgentStatus == "done"
-		if (idle || pane.AgentStatus == "") && (!backend.Capabilities().AgentIdentity || pane.MatchAgent(session.Agent) == terminal.AgentUnreported) {
+		if pane.AgentStatus == "" {
+			idle = !backend.Capabilities().AgentIdentity || pane.MatchAgent(session.Agent) == terminal.AgentUnreported
+		}
+		if idle {
 			output, readErr := backend.ReadOutput(check, conn, address.Pane)
 			if readErr != nil {
 				finish()

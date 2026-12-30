@@ -34,7 +34,7 @@ func (p *reportPane) ReadOutput(context.Context, terminal.Conn, string) (string,
 
 func TestAutoDismissReportWait(t *testing.T) {
 	session := launch.AgentSession{Agent: "claude", Reference: "session-1"}
-	for _, mode := range []string{"status", "process", "busy-process", "blocked", "failed", "mismatch"} {
+	for _, mode := range []string{"status", "idle-with-question", "process", "busy-process", "blocked", "failed", "mismatch"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := &reportPane{facts: terminal.PaneFacts{Agent: "claude", AgentSession: "session-1", AgentStatus: "working"}}
@@ -47,8 +47,12 @@ func TestAutoDismissReportWait(t *testing.T) {
 						p.output = "done (this-task)"
 						p.facts.AgentStatus = "working"
 					}
+				case "idle-with-question":
+					p.facts.AgentStatus = "idle"
+					p.output = "Close the GitHub issue?"
 				case "blocked":
 					p.facts.AgentStatus = "blocked"
+					p.output = "done (this-task)"
 				case "failed":
 					p.err = errors.New("probe failed")
 				case "mismatch":
@@ -89,6 +93,7 @@ func TestAutoDismissReportWait(t *testing.T) {
 func TestAutoDismissUsesManualDismissReceipt(t *testing.T) {
 	d := newRemoteDismiss(t, "auto-dismiss")
 	d.retain(t, nil)
+	t.Setenv("KANBAN_HERDR_AGENT_OUTPUT", "done ("+d.task+")")
 	bindDismissProcess(t, dismissClaim, "")
 	t.Setenv(process.EnvAutoDismiss, "wait/"+dismissClaim)
 	if code, _, stderr := d.run(t); code != 0 || !d.terminalLog("close") || d.receiptPhase(t) != "complete" {

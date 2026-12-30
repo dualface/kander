@@ -89,6 +89,10 @@ if [ "$1" = "agent" ] && [ "$2" = "prompt" ]; then
   printf '%s\n' "$@" > "$log.prompt"
   exit 0
 fi
+if [ "$1" = "pane" ] && [ "$2" = "read" ]; then
+  printf '%s\n' "$KANBAN_HERDR_AGENT_OUTPUT"
+  exit 0
+fi
 if [ "$1" = "pane" ] && [ "$2" = "get" ]; then
   if [ -n "${KANBAN_HERDR_STALE_PANE:-}" ] && [ "$3" = "$KANBAN_HERDR_STALE_PANE" ]; then
     printf '%s\n' '{"error":{"code":"pane_not_found","message":"gone"}}' >&2

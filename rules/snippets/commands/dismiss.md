@@ -37,7 +37,7 @@ kander dismiss --timeout 180 20261118-example-task
 
 ## Automatic dismissal
 
-When `auto_dismiss` was enabled at launch (the default), the standalone executor's first successful move to `done/` starts a separate dismissal for its own interactive task container. It waits up to five minutes for the agent to finish reporting, then uses the same identity checks and exit receipt as manual dismissal. Follow the task file's report instructions. Do not issue a second dismissal. If the session stays open, inspect `worker.log` in the client home and use manual dismissal as needed.
+When `auto_dismiss` was enabled at launch (the default), the standalone executor's first successful move to `done/` starts a separate dismissal for its own interactive task container. It waits up to five minutes for the agent to finish reporting, then uses the same identity checks and exit receipt as manual dismissal. It requires the final report signal requested by the task file and, when available, an idle or done agent status. Do not issue a second dismissal. If the session stays open, inspect `worker.log` in the client home and use manual dismissal as needed.
 
 Turning the option off keeps newly launched sessions open. Starting a new executor with resume or takeover reads the current setting. Sending a message to a live session preserves its original setting. Manual claims, agents without an exit command, direct foreground or console execution, and supervised handoffs have no such automatic action.
 
