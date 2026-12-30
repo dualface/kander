@@ -82,7 +82,7 @@ Kander writes member records whenever it finds the group alive after the leader 
 
 Records never contain argv or a path, because both can hold credentials or private locations.
 
-Windows produces no member records. A job object reports only an active process count, so a Windows reviewer job with active processes at exit keeps rejecting at once, with no recheck.
+Windows produces no member records. A job object reports only an active process count: when the reviewer exits with status 0, Kander rechecks the job's active process count every 10 ms for up to 500 ms so transient hidden-console teardown finishes before rejecting leftovers; on timeout, interruption, or non-zero exit, Kander terminates the job immediately without recheck.
 
 ### Recovery From a Leftover Rejection
 
