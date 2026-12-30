@@ -67,40 +67,13 @@ type setServerHooks struct {
 }
 
 var (
-	errSetServerStepSkipped  = errors.New("skipped after prior write failure")
-	setServerOldProbeTimeout = 5 * time.Second
+	errSetServerStepSkipped = errors.New("skipped after prior write failure")
+	setServerProbeTimeout   = 2 * time.Minute
+	setServerWriteTimeout   = 2 * time.Minute
+	setServerSignalContext  = func() (context.Context, context.CancelFunc) {
+		return signal.NotifyContext(context.Background(), os.Interrupt)
+	}
 )
-
-func probeSetServerContinuity(
-	ctx context.Context,
-	home string,
-	known KnownProjectBinding,
-	targetServerURL string,
-	knownCreatedAt *time.Time,
-) (ProjectLookupResult, CrossServerEvidenceInput) {
-	target := LookupProjectByIDReadOnly(ctx, home, targetServerURL, known.ProjectID)
-	var ev CrossServerEvidenceInput
-	if knownCreatedAt != nil {
-		ev.KnownCreatedAt = *knownCreatedAt
-		ev.KnownCreatedAtGiven = true
-	}
-	if sameServer(known.ServerURL, targetServerURL) {
-		return target, ev
-	}
-	oldCtx, oldCancel := context.WithTimeout(ctx, setServerOldProbeTimeout)
-	old := LookupProjectByIDReadOnly(oldCtx, home, known.ServerURL, known.ProjectID)
-	oldCancel()
-	if cancelled(ctx) {
-		old.Status = ProjectLookupCancelled
-		old.Err = ctx.Err()
-	}
-	ev.OldLookup = &old
-	if home != "" && api.ValidProjectID(known.ProjectID) && strings.TrimSpace(known.ServerURL) != "" {
-		cache := config.ReadPolicyCache(home, known.ServerURL, known.ProjectID)
-		ev.OldPolicyCache = &cache
-	}
-	return target, ev
-}
 
 func newProjectSetServerCommand() *cobra.Command {
 	var rawCreatedAt string
@@ -179,9 +152,7 @@ func parseExpectCreatedAt(raw string) (time.Time, error) {
 }
 
 func runProjectSetServer(o setServerOptions) error {
-	baseCtx, cancel := commandContext()
-	defer cancel()
-	ctx, stop := signal.NotifyContext(baseCtx, os.Interrupt)
+	ctx, stop := setServerSignalContext()
 	defer stop()
 	result, err := executeProjectSetServer(ctx, o, setServerHooks{})
 	if err != nil {
@@ -212,11 +183,14 @@ func resolveSetServerMainWorktree(ctx context.Context, dir string) (string, erro
 }
 
 func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setServerHooks) (setServerResult, error) {
+	probeCtx, releaseProbe := context.WithTimeout(ctx, setServerProbeTimeout)
+	defer releaseProbe()
+
 	dir, err := os.Getwd()
 	if err != nil {
 		return setServerResult{}, err
 	}
-	mainRoot, err := resolveSetServerMainWorktree(ctx, dir)
+	mainRoot, err := resolveSetServerMainWorktree(probeCtx, dir)
 	if err != nil {
 		return setServerResult{}, err
 	}
@@ -248,7 +222,7 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		return setServerResult{}, err
 	}
 	oldServerURL := config.ServerURL(cfg)
-	repository, repoErr := ResolveRepositoryBinding(ctx, home, mainRoot, true)
+	repository, repoErr := ResolveRepositoryBinding(probeCtx, home, mainRoot, true)
 	if repoErr != nil && !errors.Is(repoErr, ErrUnsafeOrigin) {
 		return setServerResult{}, repoErr
 	}
@@ -259,7 +233,11 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		Repository:  repository,
 	}
 
-	targetLookup, ev := probeSetServerContinuity(ctx, home, known, o.newServerURL, o.expectCreatedAt)
+	targetLookup, ev := ProbeCrossServerContinuity(probeCtx, home, known, o.newServerURL, o.expectCreatedAt)
+	if err := probeCtx.Err(); err != nil {
+		return setServerResult{}, err
+	}
+	releaseProbe()
 	guard := NewProjectChangeGuard()
 	if err := guard.Inspect(clientprojectchange.ModeLocalSync, projectID, targetLookup); err != nil {
 		return setServerResult{}, err
@@ -335,19 +313,28 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		return setServerResult{}, command.Coded(CodeProjectLocalBusy, errors.New(config.Text("project.set_server_local_busy", cfg.Project.Name, projectID, formatSetServerBlockers(blockers))))
 	}
 
-	if err := guard.Authorize(ctx, ProjectChangePrompt{
+	authCtx, releaseAuth := servicectl.CancelOnlyContext(ctx)
+	authErr := guard.Authorize(authCtx, ProjectChangePrompt{
 		Yes:              o.yes,
 		NeedsYesText:     config.Text("project.set_server_needs_yes"),
 		PreviewCode:      "project_set_server",
 		PreviewText:      config.Text("project.set_server_preview", cfg.Project.Name, projectID, oldServerURL, o.newServerURL, location.Path, filepath.Join(home, HostRecordName)),
 		ConfirmText:      config.Text("project.set_server_confirm"),
 		EmitPreviewOnYes: true,
-	}); err != nil {
-		return setServerResult{}, err
+	})
+	releaseAuth()
+	if authErr != nil {
+		return setServerResult{}, authErr
 	}
 
-	writeCtx, releaseWriteBudget := servicectl.FreshTimeoutContext(ctx, 2*time.Minute)
+	writeCtx, releaseWriteBudget := freshSetServerWriteContext(ctx, setServerWriteTimeout)
 	defer releaseWriteBudget()
+	writeStepErr := func() error {
+		if err := servicectl.CancelErr(ctx); err != nil {
+			return err
+		}
+		return writeCtx.Err()
+	}
 
 	if hooks.afterConfirm != nil {
 		if err := hooks.afterConfirm(); err != nil {
@@ -357,7 +344,13 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 
 	latestPolicy := targetLookup.Project.Policy
 	recheck := func(ctx context.Context) (identityMatches, baselineMatches bool, err error) {
-		reTarget, reEv := probeSetServerContinuity(ctx, home, known, o.newServerURL, o.expectCreatedAt)
+		if err := writeStepErr(); err != nil {
+			return false, false, err
+		}
+		reTarget, reEv := ProbeCrossServerContinuity(ctx, home, known, o.newServerURL, o.expectCreatedAt)
+		if err := writeStepErr(); err != nil {
+			return false, false, err
+		}
 		if reTarget.Status != ProjectLookupReadable || reTarget.Protocol < api.MinProtocolVersion {
 			if reTarget.Status == ProjectLookupCancelled || reTarget.Status == ProjectLookupOffline || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return false, false, cmp.Or(reTarget.Err, ctx.Err())
@@ -411,6 +404,9 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		if !overlayMapsCanonicallyEqual(currentBaseline, baseline) {
 			return true, false, nil
 		}
+		if err := writeStepErr(); err != nil {
+			return false, false, err
+		}
 		return true, true, nil
 	}
 
@@ -433,6 +429,10 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 		targets = append(targets, LocalSyncTarget{
 			Label: "policy_cache",
 			Write: func() error {
+				if err := writeStepErr(); err != nil {
+					priorErr = err
+					return err
+				}
 				if latestPolicy == nil {
 					return nil
 				}
@@ -453,6 +453,10 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 			Write: func() error {
 				if priorErr != nil {
 					return errSetServerStepSkipped
+				}
+				if err := writeStepErr(); err != nil {
+					priorErr = err
+					return err
 				}
 				now := time.Now().UTC()
 				if err := writeHost(home, func(r *HostRecord) error {
@@ -483,6 +487,10 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 				if priorErr != nil {
 					return errSetServerStepSkipped
 				}
+				if err := writeStepErr(); err != nil {
+					priorErr = err
+					return err
+				}
 				if _, err := writeOverlay(location.Path, nextOverlay, baseline); err != nil {
 					priorErr = err
 					return err
@@ -500,6 +508,13 @@ func executeProjectSetServer(ctx context.Context, o setServerOptions, hooks setS
 
 	verifyPostWriteRegistration(writeCtx, home, o.newServerURL, projectID, cfg.Project.Name, mainRoot)
 	return result, nil
+}
+
+func freshSetServerWriteContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := parent.Deadline(); !hasDeadline {
+		return context.WithTimeout(parent, timeout)
+	}
+	return servicectl.FreshTimeoutContext(parent, timeout)
 }
 
 func storeTargetPolicyCache(ctx context.Context, home, serverURL, projectID string, snapshot config.PolicySnapshot) error {
@@ -651,6 +666,9 @@ func formatSetServerWriteError(err error, outcome LocalSyncOutcome) error {
 		return err
 	}
 	if len(outcome.Succeeded) == 0 && len(outcome.Failed) > 0 {
+		if errors.Is(outcome.Failed[0].Err, context.Canceled) || errors.Is(outcome.Failed[0].Err, context.DeadlineExceeded) {
+			return outcome.Failed[0].Err
+		}
 		firstCode, _ := command.Describe(outcome.Failed[0].Err)
 		if firstCode == CodeProjectChangeDrifted || firstCode == CodeProjectRegistrationConflict {
 			return outcome.Failed[0].Err

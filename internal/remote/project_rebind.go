@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/clientrebind"
 )
 
@@ -301,7 +304,7 @@ func (r rebindResult) report() error {
 }
 
 func refusedChange(ctx context.Context, confirmed bool) error {
-	if confirmed && ctx.Err() != nil {
+	if cancelled(ctx) || (confirmed && ctx.Err() != nil) {
 		return ctx.Err()
 	}
 	return errors.New(config.Text("project.cancelled"))
@@ -317,20 +320,103 @@ func ReadableBinding(remote string) string {
 	return remote
 }
 
-func confirmAnswer(reader io.Reader) bool {
+func isConfirmYes(line string) bool {
+	answer := strings.TrimSpace(line)
+	return answer == "y" || answer == "Y"
+}
+
+type readDeadlineSetter interface {
+	SetReadDeadline(time.Time) error
+}
+
+func confirmAnswer(ctx context.Context, reader io.Reader) bool {
+	waitCtx, stopWait := servicectl.CancelOnlyContext(ctx)
+	defer stopWait()
+	if waitCtx.Err() != nil {
+		return false
+	}
+	if f, ok := reader.(*os.File); ok {
+		if confirmed, handled := readConfirmLineFile(waitCtx, f); handled {
+			return confirmed
+		}
+	}
+	if dr, ok := reader.(readDeadlineSetter); ok {
+		if err := dr.SetReadDeadline(time.Time{}); err == nil {
+			return readConfirmLineDeadline(waitCtx, reader, dr)
+		}
+	}
+	return readConfirmLineBlocking(waitCtx, reader)
+}
+
+func readConfirmLineDeadline(waitCtx context.Context, reader io.Reader, dr readDeadlineSetter) bool {
+	done := make(chan struct{})
+	cancelDone := make(chan struct{})
+	stopCancel := context.AfterFunc(waitCtx, func() {
+		defer close(cancelDone)
+		for {
+			_ = dr.SetReadDeadline(time.Now())
+			select {
+			case <-done:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	})
+	defer func() {
+		close(done)
+		if !stopCancel() {
+			<-cancelDone
+		}
+		_ = dr.SetReadDeadline(time.Time{})
+	}()
+
 	var line strings.Builder
 	var b [1]byte
 	for line.Len() < 1024 {
-		if _, err := io.ReadFull(reader, b[:]); err != nil {
+		if waitCtx.Err() != nil {
+			return false
+		}
+		n, err := reader.Read(b[:])
+		if waitCtx.Err() != nil || err != nil || n != 1 {
 			return false
 		}
 		if b[0] == '\n' {
-			answer := strings.TrimSpace(line.String())
-			return answer == "y" || answer == "Y"
+			return isConfirmYes(line.String())
 		}
 		line.WriteByte(b[0])
 	}
 	return false
+}
+
+func readConfirmLineBlocking(waitCtx context.Context, reader io.Reader) bool {
+	resultCh := make(chan bool, 1)
+	go func() {
+		var line strings.Builder
+		var b [1]byte
+		for line.Len() < 1024 {
+			if waitCtx.Err() != nil {
+				resultCh <- false
+				return
+			}
+			n, err := reader.Read(b[:])
+			if waitCtx.Err() != nil || err != nil || n != 1 {
+				resultCh <- false
+				return
+			}
+			if b[0] == '\n' {
+				resultCh <- isConfirmYes(line.String())
+				return
+			}
+			line.WriteByte(b[0])
+		}
+		resultCh <- false
+	}()
+	select {
+	case ok := <-resultCh:
+		return ok
+	case <-waitCtx.Done():
+		return false
+	}
 }
 
 func rebindWarnings(ctx context.Context, dir, checkoutLocal, old, next, mode string) {

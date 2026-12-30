@@ -20,19 +20,20 @@ changes in `internal/remote`.
   Git `origin` with preflight, pre-write drift rechecks, and post-write verification.
   `kander project set-server <URL> [--expect-created-at <RFC3339>] [--yes]`
   (`internal/remote/project_set_server.go`, `internal/remote/project_set_server_local.go`) uses
-  `LookupProjectByIDReadOnly`, `EvaluateCrossServerContinuity`, and `ProjectChangeGuard`
-  (`ModeLocalSync`) to safely update project-level `server.url`, `host.json`, and target policy
-  cache while preserving persisted `project.id` and isolating old-server credentials.
+  `ProbeCrossServerContinuity`, `EvaluateCrossServerContinuity`, and `ProjectChangeGuard`
+  (`ModeLocalSync`) for both initial inspection and post-confirmation pre-write recheck to safely
+  update project-level `server.url`, `host.json`, and target policy cache while preserving
+  persisted `project.id` and isolating old-server credentials.
 
 ## Shared Go Interface (`internal/remote/project_change_guard.go`)
 
 | Symbol | Role |
 | --- | --- |
 | `LookupProjectByIDReadOnly(ctx, home, serverURL, projectID)` | Strict read-only `GET /api/v1/version` + `GET /api/v1/projects/{id}` lookup. Requires a valid persisted `projectID` (`api.ValidProjectID`), verifies protocol compatibility, and confirms returned `info.ID == projectID` and `api.ValidProjectName(info.Name)`. Never calls `OpenWith`, `Register`, `RegisterBinding`, `RefreshPolicy`, or `prepareServerWith`, and never creates client-home files. |
-| `ProbeCrossServerContinuity(ctx, home, known, targetServerURL, knownCreatedAt)` | Read-only probe of target and old server URLs plus read-only `config.ReadPolicyCache(home, oldURL, projectID)` for cross-server verification. |
+| `ProbeCrossServerContinuity(ctx, home, known, targetServerURL, knownCreatedAt)` | Single shared read-only probe used by `set-server` initial inspection, `set-server` pre-write recheck, and `project_change_guard_integration_test.go`. Queries the target server by ID, short-circuits on `sameServer`, probes the old server under a 5-second sub-query timeout (`crossServerOldProbeTimeout`), and reads `config.ReadPolicyCache(home, oldURL, projectID)`. Only a sub-query timeout or transport unreachability while the outer `ctx` remains active maps to `ProjectLookupOffline`; outer `ctx` cancellation or deadline expiration forces `ProjectLookupCancelled` / `ProjectLookupError`, and explicit old-server refusals never take the offline path. |
 | `EvaluateCrossServerContinuity(known, target, ev)` | Pure classifier computing `ContinuityVerdict` (`OldServerStatus`, `NameMatches`, `BindingMatches`, `CreatedEvidence`, `EpochEvidence`). |
 | `ProjectChangeGuard` | Wraps generated `internal/statemachine/clientprojectchange.State` with `Inspect`, `VerifySameServer`, `VerifyCrossServer`, `MarkUnchanged`, `Authorize`, `BeginServerWrite`, `CommitServerWrite`, `BeginLocalWrite`, `FinishLocalWrite`, `ResetAfterFailure`, `ExecuteLocalWrites`, and query wrappers (`CanWriteServer`, `CanWriteLocal`, `NeedsFreshSnapshot`, `IsSettled`). |
-| `ProjectChangePrompt` / `confirmProjectAction` | Shared confirmation gate reusing `policyInteractive`, `confirmChange`, and `cancelled(ctx)`. Refuses writes without `--yes` in non-terminal sessions or under `--json`, and stops on terminal decline or context cancellation. |
+| `ProjectChangePrompt` / `confirmProjectAction` | Shared confirmation gate reusing `policyInteractive`, `confirmChange`, `confirmAnswer`, and `cancelled(ctx)`. Refuses writes without `--yes` in non-terminal sessions or under `--json`, honors context cancellation immediately while blocked waiting for terminal or reader input without requiring Enter, and stops on terminal decline or context cancellation. |
 | `LocalSyncTarget` / `LocalSyncOutcome` / `PartialLocalSyncError` | Multi-target local write executor with mandatory pre-write recheck and explicit partial-success reporting (`CodeProjectLocalSyncFailed`). |
 
 ### Stable Error Codes
@@ -170,16 +171,28 @@ Implemented in `internal/remote/project_rename.go`:
 
 ### 3. Change Project-Level `server.url` (`20261230-project-set-server-task`)
 
-1. Read configured binding (`oldServerURL`, persisted valid `project.id`, `project.name`) and local
+1. Bind `os.Interrupt` to the full `runProjectSetServer` operation lifetime (`signal.NotifyContext`),
+   separate from the finite pre-confirmation probe timeout (`setServerProbeTimeout`, 2 minutes) and
+   the fresh post-confirmation recheck/write timeout (`setServerWriteTimeout`, 2 minutes), so waiting
+   at the confirmation prompt beyond the initial probe budget never drops interrupt handling.
+2. Read configured binding (`oldServerURL`, persisted valid `project.id`, `project.name`) and local
    repository binding (`ResolveRepositoryBinding(..., true)`).
-2. Call `ProbeCrossServerContinuity(ctx, home, known, newServerURL, knownCreatedAt)` — strictly
-   read-only, never calling `OpenWith`, `Register`, or local server auto-start.
-3. Run `guard.Inspect(clientprojectchange.ModeLocalSync, known.ProjectID, targetLookup)`.
-4. If `sameServer(known.ServerURL, newServerURL)`: run `VerifySameServer` and `MarkUnchanged(true)`.
-5. Otherwise run `guard.VerifyCrossServer(known, targetLookup.Project, ev)`. If rejected, surface
+3. Call `ProbeCrossServerContinuity(probeCtx, home, known, newServerURL, knownCreatedAt)` — strictly
+   read-only, never calling `OpenWith`, `Register`, or local server auto-start. When old and target
+   servers differ, the old-server sub-query is bounded by the 5-second timeout while outer
+   cancellation and explicit old-server refusals always fail closed.
+4. Run `guard.Inspect(clientprojectchange.ModeLocalSync, known.ProjectID, targetLookup)`.
+5. If `sameServer(known.ServerURL, newServerURL)`: run `VerifySameServer` and `MarkUnchanged(true)`
+   when policy cache, `host.json`, and overlay are already aligned.
+6. Otherwise run `guard.VerifyCrossServer(known, targetLookup.Project, ev)`. If rejected, surface
    the distinct reason (`project_old_server_refused`, `project_mismatch`,
    `project_evidence_conflict`, or `project_evidence_missing`) without allowing `--yes` bypass.
-6. Run `guard.Authorize(ctx, prompt)` and `guard.ExecuteLocalWrites(ctx, recheck, targets)` to
-   update only the project-level `server.url` overlay (and host registration if applicable) after
-   rechecking the overlay baseline and target identity. Never reuse or copy execution credentials
-   from the old server namespace to the new server namespace.
+7. Run `guard.Authorize(authCtx, prompt)` under a cancel-only view of the operation context so
+   `Ctrl+C` exits immediately without Enter and long prompt waits remain cancellable.
+8. Run `guard.ExecuteLocalWrites(writeCtx, recheck, targets)` under a fresh finite write budget:
+   `recheck` calls the same `ProbeCrossServerContinuity` implementation to verify target identity,
+   continuity evidence, `host.json` snapshot, blockers, and overlay baseline before any write, and
+   each local target (`policy_cache`, `host_registration`, `project_overlay`) checks `writeCtx.Err()`
+   before writing so cancellation between steps halts remaining writes and reports exact partial
+   progress for safe retry. Never reuse or copy execution credentials from the old server namespace
+   to the new server namespace.

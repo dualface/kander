@@ -147,7 +147,7 @@ func confirmProjectAction(
 	if prompt.PreviewText != "" && (!prompt.Yes || prompt.EmitPreviewOnYes) {
 		remark(prompt.PreviewCode, prompt.PreviewText)
 	}
-	confirmed := confirmChange(prompt.ConfirmText, prompt.Yes)
+	confirmed := confirmChange(ctx, prompt.ConfirmText, prompt.Yes)
 	if !confirm(confirmed, !cancelled(ctx)) {
 		return refusedChange(ctx, confirmed)
 	}
@@ -303,6 +303,8 @@ func evaluatePolicyEpochEvidence(oldProject *api.Project, target api.Project, ol
 	return clientprojectchange.EvidenceAbsent
 }
 
+var crossServerOldProbeTimeout = 5 * time.Second
+
 func ProbeCrossServerContinuity(
 	ctx context.Context,
 	home string,
@@ -319,8 +321,30 @@ func ProbeCrossServerContinuity(
 	if sameServer(known.ServerURL, targetServerURL) {
 		return target, ev
 	}
-	old := LookupProjectByIDReadOnly(ctx, home, known.ServerURL, known.ProjectID)
-	ev.OldLookup = &old
+	if err := ctx.Err(); err != nil {
+		status := ProjectLookupError
+		if errors.Is(err, context.Canceled) {
+			status = ProjectLookupCancelled
+		}
+		ev.OldLookup = &ProjectLookupResult{
+			Status:    status,
+			ServerURL: strings.TrimRight(strings.TrimSpace(known.ServerURL), "/"),
+			Err:       err,
+		}
+	} else {
+		oldCtx, oldCancel := context.WithTimeout(ctx, crossServerOldProbeTimeout)
+		old := LookupProjectByIDReadOnly(oldCtx, home, known.ServerURL, known.ProjectID)
+		oldCancel()
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.Canceled) {
+				old.Status = ProjectLookupCancelled
+			} else {
+				old.Status = ProjectLookupError
+			}
+			old.Err = err
+		}
+		ev.OldLookup = &old
+	}
 	if home != "" && api.ValidProjectID(known.ProjectID) && strings.TrimSpace(known.ServerURL) != "" {
 		cache := config.ReadPolicyCache(home, known.ServerURL, known.ProjectID)
 		ev.OldPolicyCache = &cache

@@ -49,9 +49,25 @@ func ProjectNamespaceForTest(serverURL, projectID string) string {
 }
 
 func SetOldProbeTimeoutForTest(d time.Duration) func() {
-	prev := setServerOldProbeTimeout
-	setServerOldProbeTimeout = d
+	prev := crossServerOldProbeTimeout
+	crossServerOldProbeTimeout = d
 	return func() {
-		setServerOldProbeTimeout = prev
+		crossServerOldProbeTimeout = prev
+	}
+}
+
+func SetServerPhaseTimeoutsForTest(probeTimeout, writeTimeout time.Duration) func() {
+	prevProbe, prevWrite := setServerProbeTimeout, setServerWriteTimeout
+	setServerProbeTimeout, setServerWriteTimeout = probeTimeout, writeTimeout
+	return func() {
+		setServerProbeTimeout, setServerWriteTimeout = prevProbe, prevWrite
+	}
+}
+
+func SetServerSignalContextForTest(fn func() (context.Context, context.CancelFunc)) func() {
+	prev := setServerSignalContext
+	setServerSignalContext = fn
+	return func() {
+		setServerSignalContext = prev
 	}
 }

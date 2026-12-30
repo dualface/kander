@@ -267,12 +267,15 @@ func projectDirectory(args []string) (string, error) {
 	return filepath.Abs(args[0])
 }
 
-func confirmChange(prompt string, yes bool) bool {
+func confirmChange(ctx context.Context, prompt string, yes bool) bool {
 	if yes {
 		return true
 	}
+	if cancelled(ctx) {
+		return false
+	}
 	fmt.Fprint(stderr, prompt)
-	return confirmAnswer(policyPromptIn)
+	return confirmAnswer(ctx, policyPromptIn)
 }
 
 func cancelled(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
