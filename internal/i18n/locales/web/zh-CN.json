@@ -192,6 +192,8 @@
   "web.opt_desc_launcher": "用于启动执行 Agent 与对话会话的终端环境。",
   "web.opt_lbl_extended_launch_timeouts": "延长启动等待",
   "web.opt_desc_extended_launch_timeouts": "打开后，启动阶段的每一项等待至少为 120 秒。",
+  "web.opt_lbl_auto_close_session_on_done": "完成后自动关闭会话",
+  "web.opt_desc_auto_close_session_on_done": "任务移到完成时自动关闭 agent 会话。",
   "web.opt_lbl_executor_code_mode": "Claude Code 模式",
   "web.opt_desc_executor_code_mode": "本机全局设置，控制执行任务时是否启用 Claude Code 模式。",
   "web.opt_lbl_review_mode": "审核模式",

@@ -149,6 +149,7 @@ type Config struct {
 	Agents          map[string]AgentHostSettings `json:"agents,omitempty"`
 
 	ExtendedLaunchTimeouts bool `json:"extended_launch_timeouts"`
+	AutoCloseSessionOnDone bool `json:"auto_close_session_on_done"`
 
 	Ignored []Ignored `json:"-"`
 
@@ -275,6 +276,18 @@ func validateExtendedLaunchTimeouts(obj map[string]any) (bool, error) {
 	value, ok := raw.(bool)
 	if !ok {
 		return false, configErrorf("config.extended_launch_timeouts_must_be_a_boolean")
+	}
+	return value, nil
+}
+
+func validateAutoCloseSessionOnDone(obj map[string]any) (bool, error) {
+	raw, exists := obj["auto_close_session_on_done"]
+	if !exists {
+		return false, nil
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return false, configErrorf("config.auto_close_session_on_done_must_be_a_boolean")
 	}
 	return value, nil
 }
@@ -691,6 +704,10 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	if err != nil {
 		return nil, err
 	}
+	autoCloseSessionOnDone, err := validateAutoCloseSessionOnDone(obj)
+	if err != nil {
+		return nil, err
+	}
 	reviewersRaw, ok := asObject(obj["reviewers"])
 	if !ok {
 		return nil, configErrorf("config.reviewers_must_be_a_json_object")
@@ -774,6 +791,7 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		AgentLanguage:          agentLanguage,
 		Agents:                 hostSettings,
 		ExtendedLaunchTimeouts: extendedTimeouts,
+		AutoCloseSessionOnDone: autoCloseSessionOnDone,
 	}
 	cfg.Ignored = scanIgnored(obj)
 	applyChatFallbacks(cfg, obj)

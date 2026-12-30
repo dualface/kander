@@ -93,6 +93,7 @@ func modelFocusKey(field menu.ModelField) string { return "model:" + field.Key()
 func reviewModeFocusKey(scale string) string     { return "review_mode:" + scale }
 func launchTimeoutsFocusKey() string             { return "extended_launch_timeouts" }
 func codeModeFocusKey() string                   { return "executor_code_mode" }
+func autoCloseSessionFocusKey() string           { return "auto_close_session_on_done" }
 
 func optionTitle(name string) string {
 	return strings.TrimRightFunc(name, func(r rune) bool { return unicode.IsSpace(r) || r == ':' || r == '：' }) + ":"
@@ -662,6 +663,13 @@ func (p *optionsPanel) buildExecutionRows() []optionRow {
 			t("tui.extended_launch_timeouts_tip"), cfg.ExtendedLaunchTimeouts, func(val bool) {
 				if session.Config.ExtendedLaunchTimeouts != val {
 					p.editOverlayAware(launchTimeoutsFocusKey(), []string{"extended_launch_timeouts"}, func() { session.SetExtendedLaunchTimeouts(val) })
+				}
+			}),
+		optBlank(),
+		optToggleRow(autoCloseSessionFocusKey(), p.inheritTitle(t("tui.auto_close_session_on_done"), formatBool(cfg.AutoCloseSessionOnDone), "auto_close_session_on_done"),
+			t("tui.auto_close_session_on_done_tip"), cfg.AutoCloseSessionOnDone, func(val bool) {
+				if session.Config.AutoCloseSessionOnDone != val {
+					p.editOverlayAware(autoCloseSessionFocusKey(), []string{"auto_close_session_on_done"}, func() { session.SetAutoCloseSessionOnDone(val) })
 				}
 			}),
 	)

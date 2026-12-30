@@ -192,6 +192,8 @@
   "web.opt_desc_launcher": "実行エージェントとチャットの起動に使うターミナル環境。",
   "web.opt_lbl_extended_launch_timeouts": "起動タイムアウトを延長",
   "web.opt_desc_extended_launch_timeouts": "有効にすると、起動の各待機時間が最低 120 秒になります。",
+  "web.opt_lbl_auto_close_session_on_done": "完了時にセッションを自動クローズ",
+  "web.opt_desc_auto_close_session_on_done": "タスクが完了に移動した時に agent セッションを閉じます。",
   "web.opt_lbl_executor_code_mode": "Claude Code モード",
   "web.opt_desc_executor_code_mode": "タスク実行で Claude Code モードを有効にするホスト固有設定。",
   "web.opt_lbl_review_mode": "レビューモード",

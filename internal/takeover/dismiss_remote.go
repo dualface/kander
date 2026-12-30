@@ -32,105 +32,110 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 	if err != nil {
 		return err
 	}
+	outcome, window, err := dismissCard(ctx, cfg, service, cwd, task, timeout)
+	if err != nil {
+		return err
+	}
+	reportDismiss(dismissOutcomeText(outcome, task, window), task, outcome)
+	return nil
+}
+
+func dismissOutcomeText(outcome, task, window string) string {
+	if outcome == "target_gone" {
+		return t("remote.execution_target_gone", task, window)
+	}
+	return t("remote.execution_dismissed", task)
+}
+
+func dismissCard(ctx context.Context, cfg *config.Config, service *remote.Session, cwd, task string, timeout float64) (string, string, error) {
 	operationCtx, finishOperation := service.OperationContext(ctx)
 	defer finishOperation()
 	ctx = operationCtx
 	card, err := service.Project.Show(ctx, task)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	stateDoneOrArchived := card.State == "done" || card.State == "archived"
 	if !stateDoneOrArchived {
 		evalDismissScenePreRPC(false, false, false, false)
-		return takeoverError("takeover.only_tasks_in_done_or_archived_can_be_dismissed", card.TaskID, card.State)
+		return "", "", takeoverError("takeover.only_tasks_in_done_or_archived_can_be_dismissed", card.TaskID, card.State)
 	}
 	local, err := service.RetainedForDismiss(card)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	cardSession, cardWindow := board.MetadataFrom(card.Text, board.FieldSession), board.MetadataFrom(card.Text, board.FieldWindow)
-	// recordedSession is what the card and the execution record must hold:
-	// the retained session, or only its agent for an execution started before
-	// remote starts confirmed the discovered session to the server.
 	recordedSession := local.Session
 	switch evalDismissScenePreRPC(true, local.Window == cardWindow, local.Session == cardSession, agentOnlySession(cardSession, local.Session)) {
 	case clientlocalguards.DismissPreVerdictOkAgentOnly:
 		recordedSession = cardSession
 	case clientlocalguards.DismissPreVerdictSceneMismatch:
-		return remote.LocalExecutionRefused(remote.RefusalSceneMismatch, remote.RefusalValue(local.Session), remote.RefusalValue(local.Window), remote.RefusalValue(cardSession), remote.RefusalValue(cardWindow))
+		return "", "", remote.LocalExecutionRefused(remote.RefusalSceneMismatch, remote.RefusalValue(local.Session), remote.RefusalValue(local.Window), remote.RefusalValue(cardSession), remote.RefusalValue(cardWindow))
 	}
 	record, err := service.Project.ExecutionRecord(ctx, card.TaskID)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	mismatch := recordMismatch(record, board.MetadataFrom(card.Text, board.FieldOwner), recordedSession)
 	switch evalDismissRecordPostRPC(record.SelfClaimed(), mismatch == "") {
 	case clientlocalguards.DismissPostVerdictSelfClaimed:
-		return remote.LocalExecutionRefused(remote.RefusalSelfClaimed, card.TaskID, record.Kind)
+		return "", "", remote.LocalExecutionRefused(remote.RefusalSelfClaimed, card.TaskID, record.Kind)
 	case clientlocalguards.DismissPostVerdictRecordMismatch:
-		return remote.LocalExecutionRefused(remote.RefusalRecordMismatch, mismatch)
+		return "", "", remote.LocalExecutionRefused(remote.RefusalRecordMismatch, mismatch)
 	}
 	backend, address, parsed := parseDismissWindow(local.Window)
 	containerSupported := parsed && backend.Capabilities().Container
 	agent, reference, _ := strings.Cut(local.Session, " ")
 	switch evalDismissTargetPostRPC(containerSupported, agent != "" && reference != "") {
 	case clientlocalguards.DismissTargetVerdictNoContainer:
-		return takeoverError("takeover.task_has_no_dismissible_terminal_container", local.Window)
+		return "", "", takeoverError("takeover.task_has_no_dismissible_terminal_container", local.Window)
 	case clientlocalguards.DismissTargetVerdictSessionInvalid:
-		return remote.LocalExecutionRefused(remote.RefusalSessionInvalid, local.Session)
+		return "", "", remote.LocalExecutionRefused(remote.RefusalSessionInvalid, local.Session)
 	}
 	session := launch.AgentSession{Agent: agent, Reference: reference}
 	journal, fresh, err := service.BeginAction("dismiss", local)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	defer journal.Close()
-	// Every successful outcome removes the card's task worktrees once the
-	// executor is gone. Dismiss accepts only terminal cards.
-	dismissed := func(text, outcome string) {
-		reportDismiss(text, card.TaskID, outcome)
+	dismissed := func(outcome string) (string, string, error) {
 		reclaimDismissed(ctx, cfg, service, card, cwd)
+		return outcome, local.Window, nil
 	}
 	if !fresh && journal.Value.Phase == "complete" {
-		dismissed(t("remote.execution_dismissed", card.TaskID), "dismissed")
-		return nil
+		return dismissed("dismissed")
 	}
 	program, err := lookPath(backend.Executable())
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	pane, err := backend.PaneFacts(ctx, probeConn(program), address.Pane)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if pane.Gone {
 		if err := saveDismiss(journal, false, true); err != nil {
-			return err
+			return "", "", err
 		}
-		dismissed(t("remote.execution_target_gone", card.TaskID, local.Window), "target_gone")
-		return nil
+		return dismissed("target_gone")
 	}
 	if !fresh && journal.Value.Phase != "prepared" {
-		return takeoverError("remote.launch_reconciliation_required", journal.Path)
+		return "", "", takeoverError("remote.launch_reconciliation_required", journal.Path)
 	}
 	if err := sameWorkerPane(ctx, backend, pane, session, nil); err != nil {
-		return err
+		return "", "", err
 	}
 	exitCommand, err := AgentExitCommand(agent)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	current, err := service.Project.Show(ctx, card.TaskID)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if changed := taskChanges(card, current, local); evalDismissPreSend(changed != "", false, false) == clientlocalguards.DismissSendVerdictTaskChanged {
-		return remote.LocalExecutionRefused(remote.RefusalTaskChanged, card.TaskID, changed)
+		return "", "", remote.LocalExecutionRefused(remote.RefusalTaskChanged, card.TaskID, changed)
 	}
-	// The exit intent is recorded only once every pre-send check passed. A
-	// check that fails sends nothing and leaves the receipt prepared, so the
-	// dismiss can run again once the pane accepts delivery; from the first
-	// send on the receipt stays exiting.
 	var exit paneExit
 	if backend.Capabilities().AgentIdentity {
 		exit, err = checkAgentPaneAt(backend, address, true, toLive(session), false)
@@ -138,19 +143,18 @@ func commandRemoteDismiss(cfg *config.Config, task string, timeout float64) erro
 		exit, err = checkProcessPaneAt(backend, address, toLive(session), false)
 	}
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if err := saveDismiss(journal, true, false); err != nil {
-		return err
+		return "", "", err
 	}
 	if err := exit.send(session, exitCommand, timeout); err != nil {
-		return err
+		return "", "", err
 	}
 	if err := saveDismiss(journal, false, false); err != nil {
-		return err
+		return "", "", err
 	}
-	dismissed(t("remote.execution_dismissed", card.TaskID), "dismissed")
-	return nil
+	return dismissed("dismissed")
 }
 
 // saveDismiss records intent before a send and completion after a send or

@@ -302,6 +302,16 @@ func (b optionBuilder) timeoutsField() optionField {
 	})
 }
 
+func (b optionBuilder) autoCloseField() optionField {
+	session := b.session
+	return b.boolField("auto_close_session_on_done", optionsSectionExecution, session.Config.AutoCloseSessionOnDone, []string{"auto_close_session_on_done"}, func(v bool) error {
+		if session.Config.AutoCloseSessionOnDone != v {
+			session.SetAutoCloseSessionOnDone(v)
+		}
+		return nil
+	})
+}
+
 func (b optionBuilder) codeModeField() optionField {
 	session := b.session
 	return b.boolField("executor_code_mode", optionsSectionExecution, config.ExecutorCodeMode(session.Config), []string{"agents", config.CodeModeAgent, "executor_code_mode"}, func(v bool) error {
@@ -409,7 +419,7 @@ func (b optionBuilder) sectionFields(section string) []optionField {
 			fields = append(fields, b.tierFields(tier)...)
 		}
 		fields = append(fields, b.chatFields()...)
-		fields = append(fields, b.launcherField(), b.timeoutsField())
+		fields = append(fields, b.launcherField(), b.timeoutsField(), b.autoCloseField())
 		if !b.project {
 			fields = append(fields, b.codeModeField())
 		}
@@ -442,6 +452,8 @@ func (b optionBuilder) resolve(id string) (optionField, bool) {
 		group = []optionField{b.launcherField()}
 	case id == "extended_launch_timeouts":
 		group = []optionField{b.timeoutsField()}
+	case id == "auto_close_session_on_done":
+		group = []optionField{b.autoCloseField()}
 	case id == "executor_code_mode" && !b.project:
 		group = []optionField{b.codeModeField()}
 	case id == "git.branch_mode":

@@ -271,6 +271,26 @@ func TestExtendedLaunchTimeouts(t *testing.T) {
 	})
 }
 
+func TestAutoCloseSessionOnDone(t *testing.T) {
+	t.Run("schema", func(t *testing.T) {
+		raw := mustDocument(t, DefaultConfig())
+		delete(raw, "auto_close_session_on_done")
+		testassert.False(t, mustValidate(t, raw).AutoCloseSessionOnDone, "missing key")
+		raw["auto_close_session_on_done"] = "yes"
+		testassert.ErrContains(t, testassert.ErrOf(Validate(raw)), "auto_close_session_on_done", "non-boolean accepted")
+		raw["auto_close_session_on_done"] = true
+		testassert.True(t, mustValidate(t, raw).AutoCloseSessionOnDone, "true")
+	})
+	t.Run("overlay and format", func(t *testing.T) {
+		setupHome(t)
+		merged, err := MergeScopeAndOverlay(completeDefaultConfig(), map[string]any{"auto_close_session_on_done": true})
+		testassert.NoErr(t, err)
+		testassert.True(t, merged.AutoCloseSessionOnDone)
+		want := Text("config.auto_close_session_on_done") + ": " + Text("config.switch_on")
+		testassert.Contains(t, mustFormatLines(t, merged), want)
+	})
+}
+
 func resetLauncherRegistry(t *testing.T) {
 	t.Helper()
 	launcherRegistry.Lock()

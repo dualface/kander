@@ -192,6 +192,8 @@
   "web.opt_desc_launcher": "Terminal environment used to launch executing agents and chat.",
   "web.opt_lbl_extended_launch_timeouts": "Extended launch timeouts",
   "web.opt_desc_extended_launch_timeouts": "When enabled, each launch-stage wait uses at least 120 seconds.",
+  "web.opt_lbl_auto_close_session_on_done": "Auto close session on done",
+  "web.opt_desc_auto_close_session_on_done": "Close the agent session after a task moves to done.",
   "web.opt_lbl_executor_code_mode": "Claude Code mode",
   "web.opt_desc_executor_code_mode": "Host-local setting enabling Claude Code mode for task execution.",
   "web.opt_lbl_review_mode": "Review mode",

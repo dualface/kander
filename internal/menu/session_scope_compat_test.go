@@ -35,6 +35,13 @@ func savedAgents(t *testing.T, path string) map[string]any {
 	return agents
 }
 
+func TestSessionClonePreservesAutoCloseSessionOnDone(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.AutoCloseSessionOnDone = true
+	session := mustSession(t, cfg)
+	testassert.True(t, session.Config.AutoCloseSessionOnDone, "session clone dropped auto_close_session_on_done")
+}
+
 func TestOptionsWriteOnlyTheCodeModeKeyOfAgents(t *testing.T) {
 	root := t.TempDir()
 	agents := map[string]any{

@@ -424,6 +424,11 @@ func (s *Session) SetExtendedLaunchTimeouts(on bool) {
 	s.noteOverride([]string{"extended_launch_timeouts"}, on)
 }
 
+func (s *Session) SetAutoCloseSessionOnDone(on bool) {
+	s.Config.AutoCloseSessionOnDone = on
+	s.noteOverride([]string{"auto_close_session_on_done"}, on)
+}
+
 func (s *Session) SetExecutorCodeMode(on bool) {
 	if s.EditingOverlay() {
 		return
@@ -733,6 +738,7 @@ func cloneSessionConfig(existing *config.Config) *config.Config {
 	copyScopeSections(cfg, existing)
 	cfg.Launcher = existing.Launcher
 	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts
+	cfg.AutoCloseSessionOnDone = existing.AutoCloseSessionOnDone
 	cfg.TUI = existing.TUI
 	cfg.Language = existing.Language
 	cfg.AgentLanguage = existing.AgentLanguage
