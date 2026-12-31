@@ -15,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/board/boardtest"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
@@ -33,6 +34,45 @@ func TestIncrementalReviewContinuesWithAdvance(t *testing.T) {
 	commandOK(t, "codex", "--task", ids[0], "--batch-id", "batch", "--run-id", "second", "--previous-run-id", "first", "--advance-file", advance, h.repo, h.base, target, "PMQA", "Frozen lineage goal")
 	run, err := boardtest.ReadReviewRun(root, "second")
 	testassert.False(t, err != nil || run.ExecutionStatus != "ok" || len(run.TaskIDs) != 1, "%+v %v", run, err)
+}
+
+func TestCombinedIncrementalKeepsExplicitFirstReviewer(t *testing.T) {
+	h, root, _ := archiveHarness(t)
+	t.Setenv("HOME", h.home)
+	t.Setenv("CLAUDE_REVIEW_BIN", filepath.Join(h.root, "unused-claude"))
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	gitRepo(t, h.repo, "switch", "-c", "task")
+	cfg, err := config.LoadScope(false)
+	testassert.NoErr(t, err)
+	cfg.ReviewMode["small"] = config.ReviewModeCombined
+	cfg.CombinedReview = map[string]map[string]string{"small": {"agent": "claude", "model": "other-model"}}
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+
+	id := incrementalPlan(t, h, root)[0]
+	item := board.ReviewFinding{ID: "PMQA-001", Tier: "medium", Text: "Fix the fixture", Evidence: "b.txt:1"}
+	report := board.ReviewFindings{Findings: []board.ReviewFinding{item}, NonBlocking: []board.ReviewFinding{}}
+	t.Setenv("FAKE_CODEX_REPORT", "```kander-findings\n"+string(testkit.MarshalJSON(t, report))+"\n```")
+	commandOK(t, "codex", "--task", id, "--batch-id", "batch", "--run-id", "first", "--card-context", h.repo, h.base, h.head, "PMQA")
+	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "first", BatchID: "batch", Author: "main", Basis: "fixture", Items: map[string][]string{item.ID: {id}}}))
+	first, err := boardtest.ReadReviewRun(root, "first")
+	testassert.NoErr(t, err)
+	target := commitFile(t, h.repo, "b.txt", "fixed", "fix")
+	card, err := boardtest.ReadSnapshot(root, id)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, boardtest.SubmitReviewDisposition(root, board.ReviewDisposition{
+		RecordID: "fix", RunID: "first", BatchID: "batch", TaskID: id, Author: "codex", ReportHash: first.Hashes["report.md"],
+		FindingID: item.ID, Original: item.Text, Status: "fixed", Basis: "fixture updated", FixCommit: target, Verification: "checked b.txt",
+	}, card.Revision))
+
+	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
+	commandOK(t, "--task", id, "--batch-id", "batch", "--run-id", "second", "--previous-run-id", "first", "--advance-reason", "fix", "--card-context", h.repo, h.base, target, "PMQA")
+	next, err := boardtest.ReadReviewRun(root, "second")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, next.Reviewer, "codex")
+	testassert.Eq(t, next.Role, "PMQA")
+	testassert.Eq(t, next.Model, first.Model)
+	testassert.Eq(t, next.ExecutionStatus, "ok")
 }
 
 func incrementalPlan(t *testing.T, h *reviewHarness, root string) []string {
@@ -63,7 +103,7 @@ func TestInterruptedIncrementalRunRecovers(t *testing.T) {
 	testassert.NoErr(t, err)
 	agent, rest, err := splitAgentArgs(remaining)
 	testassert.NoErr(t, err)
-	rest, err = hydrateIncremental(root, options, rest, false)
+	rest, _, err = hydrateIncremental(root, options, rest, false)
 	testassert.NoErr(t, err)
 	ctx, err := validateContextMode(agent, rest, false, "")
 	testassert.NoErr(t, err)

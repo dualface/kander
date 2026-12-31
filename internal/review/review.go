@@ -147,18 +147,22 @@ func runReview(cfg *config.Config, options archiveOptions, args []string) (exitC
 	if settingsRole == combinedReviewRole {
 		scale = combinedScale
 	}
+	if options.previousID != "" && len(options.tasks) > 0 {
+		var previousReviewer string
+		rest, previousReviewer, err = hydrateIncremental(archiveRoot, options, rest, replay, stores...)
+		if err != nil {
+			userError(err.Error())
+			return 2
+		}
+		if agent == "" && settingsRole == combinedReviewRole {
+			agent = previousReviewer
+		}
+	}
 	if agent == "" {
 		agent, err = reviewerFromConfig(reviewerConfigRole(settingsRole), scale)
 		if err != nil {
 			userError(err.Error())
 			return 1
-		}
-	}
-	if len(options.tasks) > 0 {
-		rest, err = hydrateIncremental(archiveRoot, options, rest, replay, stores...)
-		if err != nil {
-			userError(err.Error())
-			return 2
 		}
 	}
 	ctx, err := validateContextWithSettings(agent, rest, replay, scale, settingsRole)

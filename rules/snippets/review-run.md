@@ -6,9 +6,10 @@ Read "Before the First Run" before you run `kander review`; it names the conditi
 
 - Before review, commit all task changes since the review base grouped by concern, keeping the worktree free of uncommitted or untracked files.
 - Isolation arguments come only from each reviewer's embedded definition; never replace or loosen them in an invocation. Bypassing Kander to call the reviewer CLI directly is forbidden.
-- Take the command line from `kander next`. Read further sections of this file only when their condition holds:
+- Use the command from `kander next`. Read these sections when applicable.
   - A fix round starts: "Incremental Re-Review".
-  - More than one role is `required`: "Carrying Conclusions Forward" and `KANDER-REVIEW-RULES.md` "Preconditions and Execution", which gives the order of the roles; with `review_mode` `combined` also "Combined Review".
+  - For multiple required roles, read "Carrying Conclusions Forward" and `KANDER-REVIEW-RULES.md` "Preconditions and Execution" for role order.
+  - In `combined` mode, read "Combined Review" even for one role.
   - The base, the target, or the task context changes during the review: "Carrying Conclusions Forward".
   - A run fails, is interrupted, or leaves a report that cannot be extracted: "Failed and Unreadable Runs".
   - The reviewer or its backend is unavailable: "When a Reviewer Cannot Run".
@@ -69,7 +70,7 @@ When other agents did the implementation, say so in the review context and point
 
 ## Combined Review
 
-Check `review_mode.<large|small>` with `kander config`. In `separate` mode (default), run each required role with its own settings. In `combined` mode, use that size's `combined_review` Agent, model and effort even when only one role applies or needs re-review. Invoke only the required role in that case. Card pins and explicit overrides still apply.
+Check `review_mode.<large|small>` with `kander config`. In `separate` mode (default), run each required role with its own settings. In `combined` mode, use that size's `combined_review` Agent, model and effort even when only one role applies or needs re-review. Invoke only the required role in that case. Card pins and explicit overrides still apply. With a combined group, a task-bound incremental run without an explicit or pinned Agent keeps the previous reviewer.
 
 When both roles are required in combined mode, use `PMQA+Security` for the first round (`snippets/commands/review.md`). Separate settings may differ. A Security model or effort pin must agree with the invocation after PMQA pins. Run separately if pins prevent combining. Without a combined group, keep the legacy behavior. Single roles use their own settings. Combining requires matching Agents and uses PMQA model and effort.
 
