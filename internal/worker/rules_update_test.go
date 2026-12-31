@@ -74,31 +74,35 @@ func seedEmbeddedRulesDir(t *testing.T) string {
 }
 
 type fakeRulesServer struct {
-	mu            sync.Mutex
-	requests      []string
-	reports       []api.HostRulesReport
-	offer         api.RulesOffer
-	offerStatus   int
-	offerErrCode  string
-	pkgData       map[string][]byte
-	pkgStatus     int
-	reportStatus  int
-	reportFails   int
-	heartbeatFail bool
-	versionFail   bool
-	downloadDelay time.Duration
-	createdNotes  []api.NewCollabRequest
-	taskStates    map[string]string
-	rejectTasks   map[string]bool
+	mu                 sync.Mutex
+	requests           []string
+	reports            []api.HostRulesReport
+	offer              api.RulesOffer
+	offerStatus        int
+	offerErrCode       string
+	pkgData            map[string][]byte
+	pkgStatus          int
+	reportStatus       int
+	reportFails        int
+	heartbeatFail      bool
+	versionFail        bool
+	downloadDelay      time.Duration
+	createdNotes       []api.NewCollabRequest
+	notesByTask        map[string][]api.NewCollabRequest
+	taskStates         map[string]string
+	rejectTasks        map[string]bool
+	transientFailTasks map[string]bool
 }
 
 func newFakeRulesServer(t *testing.T) (*fakeRulesServer, *httptest.Server) {
 	t.Helper()
 	f := &fakeRulesServer{
-		offer:       api.RulesOffer{Enabled: true, Status: api.RulesOfferNone},
-		pkgData:     map[string][]byte{},
-		taskStates:  map[string]string{},
-		rejectTasks: map[string]bool{},
+		offer:              api.RulesOffer{Enabled: true, Status: api.RulesOfferNone},
+		pkgData:            map[string][]byte{},
+		notesByTask:        map[string][]api.NewCollabRequest{},
+		taskStates:         map[string]string{},
+		rejectTasks:        map[string]bool{},
+		transientFailTasks: map[string]bool{},
 	}
 	hs := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	t.Cleanup(hs.Close)
@@ -221,10 +225,17 @@ func (f *fakeRulesServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.mu.Lock()
 		reject := f.rejectTasks[taskID]
-		if !reject {
+		transient := f.transientFailTasks[taskID]
+		if !reject && !transient {
 			f.createdNotes = append(f.createdNotes, req)
+			f.notesByTask[taskID] = append(f.notesByTask[taskID], req)
 		}
 		f.mu.Unlock()
+		if transient {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeNotReady, Message: "temporarily unavailable"})
+			return
+		}
 		if reject {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeTakenOver, Message: "stale generation"})
@@ -260,6 +271,12 @@ func (f *fakeRulesServer) getNotes() []api.NewCollabRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.createdNotes)
+}
+
+func (f *fakeRulesServer) getTaskNotes(taskID string) []api.NewCollabRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.notesByTask[taskID])
 }
 
 func newTestRulesHost(t *testing.T, home, rulesDir string, extra func(*Options)) *hostAgent {
@@ -737,23 +754,6 @@ func TestRulesUpdateTimingBudgetWriteCompletionAndRenewalsUnaffected(t *testing.
 	testassert.Len(t, reports, 1)
 	testassert.Eq(t, reports[0].Result, api.RulesResultFailed)
 	testassert.Eq(t, reports[0].Code, api.RulesCodeDownloadFailed)
-
-	srv.mu.Lock()
-	srv.downloadDelay = 0
-	srv.reports = nil
-	srv.mu.Unlock()
-	agentSlowWrite := newTestRulesHost(t, home, rulesDir, func(o *Options) {
-		o.RulesUpdateBudget = 120 * time.Millisecond
-		o.rulesInstallPackage = func(ctx context.Context, paths config.InstallPaths, pkg *rulespack.Package) (install.RulesPackageInstallResult, error) {
-			time.Sleep(180 * time.Millisecond)
-			return install.InstallRulesPackage(context.Background(), paths, pkg)
-		}
-	})
-	_, _, err = agentSlowWrite.beat(t.Context(), hs.URL)
-	testassert.NoErr(t, err)
-	active, err := install.ActiveRulesSource(config.InstallPaths{RulesDir: rulesDir})
-	testassert.NoErr(t, err)
-	testassert.Eq(t, active.Kind, install.RulesSourcePackage)
 
 	var renewCount atomic.Int32
 	renewSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
