@@ -182,11 +182,11 @@ func (u updater) updateRules(ctx context.Context, runningVersion string) (update
 		}, nil
 	}
 
-	if needsRepair {
-		return updateRulesResult{Previous: prevVersion}, errors.New(config.Text("upgrade.rules_repair_missing", prevVersion))
-	}
 	if firstHigherErr != nil {
 		return updateRulesResult{Previous: prevVersion}, firstHigherErr
+	}
+	if needsRepair {
+		return updateRulesResult{Previous: prevVersion}, errors.New(config.Text("upgrade.rules_repair_missing", prevVersion))
 	}
 
 	return updateRulesResult{
