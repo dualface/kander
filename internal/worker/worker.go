@@ -22,8 +22,10 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/rulespack"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/workerschedule"
 	"github.com/dualface/kander/v2/internal/version"
@@ -32,50 +34,57 @@ import (
 const idleExit = 2 * time.Minute
 
 type Options struct {
-	Observe            func(context.Context, remote.Credential) api.AgentObservation
-	Home               string
-	HooksDir           string
-	HookEventWait      time.Duration
-	HookRetryInterval  time.Duration
-	Tick               time.Duration
-	IdleExit           time.Duration
-	OutageSummary      time.Duration
-	RenewBackoffCap    time.Duration
-	After              func(time.Duration) <-chan time.Time
-	LogWriter          *servicectl.LogWriter
-	LogLimit           int64
-	LogInterval        time.Duration
-	Managed            bool
-	MSIXOwner          string
-	AcceptOrders       bool
-	ReclaimWorktrees   bool
-	ReclaimInterval    time.Duration
-	reclaimTask        func(*remote.Session, context.Context, string, remote.TaskWorktreeOptions) remote.TaskWorktreeReport
-	openProject        func(context.Context, string, remote.ProjectRegistration) (*remote.Session, *config.Config, error)
-	reclaimOpenTimeout time.Duration
-	HostRescan         time.Duration
-	HeartbeatWait      time.Duration
-	StartExecutable    func() (string, error)
-	ExitOnHandover     bool
-	Logger             *slog.Logger
-	Now                func() time.Time
-	Version            func() string
-	PID                func() int
-	ResolveEnvironment EnvironmentResolver
-	WatchEnvironment   EnvironmentWatcher
-	EnvPoll            time.Duration
-	WriteRecord        func(home string, r remote.WorkerRecord) error
-	Stop               func(pid int) error
-	Resolve            func(AgentAddress) (*Target, error)
-	CreateRequestFile  func(body string) (*fs.TempDir, string, error)
-	waitForAckPoll     func(context.Context, time.Time) bool
-	Executable         func() (string, error)
-	Identity           func(path string) (os.FileInfo, error)
-	Probe              func(ctx context.Context, executable string) error
-	Spawn              func(home, executable string) (Successor, error)
-	Held               func(home string) (bool, error)
-	ConfirmTimeout     time.Duration
-	ConfirmPoll        time.Duration
+	Observe              func(context.Context, remote.Credential) api.AgentObservation
+	Home                 string
+	HooksDir             string
+	HookEventWait        time.Duration
+	HookRetryInterval    time.Duration
+	Tick                 time.Duration
+	IdleExit             time.Duration
+	OutageSummary        time.Duration
+	RenewBackoffCap      time.Duration
+	After                func(time.Duration) <-chan time.Time
+	LogWriter            *servicectl.LogWriter
+	LogLimit             int64
+	LogInterval          time.Duration
+	Managed              bool
+	MSIXOwner            string
+	AcceptOrders         bool
+	ReclaimWorktrees     bool
+	ReclaimInterval      time.Duration
+	reclaimTask          func(*remote.Session, context.Context, string, remote.TaskWorktreeOptions) remote.TaskWorktreeReport
+	openProject          func(context.Context, string, remote.ProjectRegistration) (*remote.Session, *config.Config, error)
+	reclaimOpenTimeout   time.Duration
+	HostRescan           time.Duration
+	HeartbeatWait        time.Duration
+	RulesDir             string
+	RulesUpdateBudget    time.Duration
+	rulesSupportsUpdate  func() (bool, string)
+	rulesInstallPackage  func(context.Context, config.InstallPaths, *rulespack.Package) (install.RulesPackageInstallResult, error)
+	rulesActiveSource    func(config.InstallPaths) (install.RulesSource, error)
+	rulesRetryMinBackoff time.Duration
+	rulesRetryMaxBackoff time.Duration
+	StartExecutable      func() (string, error)
+	ExitOnHandover       bool
+	Logger               *slog.Logger
+	Now                  func() time.Time
+	Version              func() string
+	PID                  func() int
+	ResolveEnvironment   EnvironmentResolver
+	WatchEnvironment     EnvironmentWatcher
+	EnvPoll              time.Duration
+	WriteRecord          func(home string, r remote.WorkerRecord) error
+	Stop                 func(pid int) error
+	Resolve              func(AgentAddress) (*Target, error)
+	CreateRequestFile    func(body string) (*fs.TempDir, string, error)
+	waitForAckPoll       func(context.Context, time.Time) bool
+	Executable           func() (string, error)
+	Identity             func(path string) (os.FileInfo, error)
+	Probe                func(ctx context.Context, executable string) error
+	Spawn                func(home, executable string) (Successor, error)
+	Held                 func(home string) (bool, error)
+	ConfirmTimeout       time.Duration
+	ConfirmPoll          time.Duration
 }
 
 type Prompt func(text string) error

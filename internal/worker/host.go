@@ -47,6 +47,7 @@ type hostAgent struct {
 	env           *environment
 	workerID      string
 	log           *slog.Logger
+	rules         *rulesUpdater
 	queue         chan queuedOrder
 	mu            sync.Mutex
 	paused        chan struct{}
@@ -106,6 +107,10 @@ func (w *loop) startHostAgent(ctx context.Context) func() {
 			h.outcomes[id] = outcome
 			h.known[id] = previous.known[id]
 		}
+		h.rules = previous.rules
+	}
+	if h.rules == nil {
+		h.rules = newRulesUpdater(w.o, w.instance, h.log)
 	}
 	w.host = h
 	ctx, cancel := context.WithCancel(ctx)
@@ -114,6 +119,7 @@ func (w *loop) startHostAgent(ctx context.Context) func() {
 	for range 4 {
 		go h.execute(ctx)
 	}
+	h.wg.Go(func() { h.rules.runNotifications(ctx) })
 	h.log.Info("host agent started", "worker_id", h.workerID)
 	return func() {
 		cancel()
@@ -166,6 +172,7 @@ func (h *hostAgent) heartbeats(ctx context.Context, url string) {
 	log := h.log.With("server", url)
 	backoff := time.Duration(0)
 	var failures heartbeatFailures
+	rulesUnsupported := false
 	after := h.o.After
 	if after == nil {
 		after = time.After
@@ -178,11 +185,12 @@ func (h *hostAgent) heartbeats(ctx context.Context, url string) {
 			case <-after(backoff):
 			}
 		}
-		result, c, err := h.beat(ctx, url)
+		result, c, err := h.beatWithRules(ctx, url, &rulesUnsupported)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
+			rulesUnsupported = false
 			backoff = min(max(2*backoff, 5*time.Second), maxHeartbeatBackoff)
 			failures.record(log, h.now(), err, backoff, h.o.OutageSummary, c != nil)
 			continue
@@ -203,6 +211,10 @@ func (h *hostAgent) heartbeats(ctx context.Context, url string) {
 }
 
 func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResult, *client.Client, error) {
+	return h.beatWithRules(ctx, url, nil)
+}
+
+func (h *hostAgent) beatWithRules(ctx context.Context, url string, rulesUnsupported *bool) (api.HostHeartbeatResult, *client.Client, error) {
 	id, err := remote.ClientID(h.o.Home)
 	if err != nil {
 		return api.HostHeartbeatResult{}, nil, err
@@ -221,6 +233,11 @@ func (h *hostAgent) beat(ctx context.Context, url string) (api.HostHeartbeatResu
 	verCancel()
 	if verErr != nil {
 		return api.HostHeartbeatResult{}, c, verErr
+	}
+	if h.rules != nil && (rulesUnsupported == nil || !*rulesUnsupported) {
+		if h.rules.syncBeforeHeartbeat(ctx, h.log.With("server", url), c, id, name, h.workerID) && rulesUnsupported != nil {
+			*rulesUnsupported = true
+		}
 	}
 	record, err := remote.ReadHostRecord(h.o.Home)
 	if err != nil {
