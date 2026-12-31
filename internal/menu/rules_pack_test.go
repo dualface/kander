@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/rulespack"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -224,4 +225,67 @@ func TestDoctorAndRefreshRespectRulesLockBusyTimeout(t *testing.T) {
 	}), "failures=%v", res.Failures)
 	testassert.True(t, elapsed >= 4*time.Second && elapsed <= 8*time.Second, "unexpected busy wait %v", elapsed)
 	testassert.Eq(t, testkit.ReadFile(t, env.rule("KANDER-AGENTS.md")), "# sentinel\n", "busy sync must not write files")
+}
+
+func TestDoctorInterruptedPackageRecoveryAfterRepairFailure(t *testing.T) {
+	env := newSetupEnv(t)
+	stubRunningVersion(t, "2.1.0")
+	_, err := install.RepairRules(env.paths)
+	testassert.NoErr(t, err)
+
+	pkg := buildMenuRulesPackage(t, "2.1.0", 1, "2.1.0", map[string]string{
+		"KANDER-AGENTS.md":     "# interrupted pkg entry\n",
+		"snippets/pkg-only.md": "# interrupted pkg only\n",
+	})
+	testkit.WriteFile(t, env.rule("KANDER-AGENTS.md"), "# interrupted pkg entry\n")
+	testkit.WriteFile(t, env.rule("snippets/pkg-only.md"), "# interrupted pkg only\n")
+	const userEdit = "# user modified code rules\n"
+	testkit.WriteFile(t, env.rule("KANDER-CODE-RULES.md"), userEdit)
+
+	stateDoc := testkit.ReadJSON[map[string]any](t, install.RulesStatePath(env.paths))
+	stateDoc["source"] = "package"
+	stateDoc["pending"] = pkg.Manifest.Files
+	rawState, err := json.MarshalIndent(stateDoc, "", "  ")
+	testassert.NoErr(t, err)
+	testkit.WriteFile(t, install.RulesStatePath(env.paths), string(rawState)+"\n")
+
+	origRepair := repairEmbeddedRules
+	repairEmbeddedRules = func(paths config.InstallPaths, extra map[string]string) (install.RulesRepair, error) {
+		return install.RulesRepair{}, errors.New("simulated embedded repair failure")
+	}
+	t.Cleanup(func() { repairEmbeddedRules = origRepair })
+
+	first := RunInstallSteps(SetupOptions{Source: SetupDoctor})
+	testassert.True(t, len(first.Failures) > 0, "expected first doctor run to record repair failure")
+	replacedCode := false
+	for _, f := range first.Files {
+		if f.Path == env.rule("KANDER-CODE-RULES.md") && f.Op == FileUpdate {
+			replacedCode = true
+		}
+	}
+	testassert.True(t, replacedCode, "expected modified user rule to be replaced on first doctor run")
+
+	repairEmbeddedRules = origRepair
+	second := RunInstallSteps(SetupOptions{Source: SetupDoctor})
+	testassert.Len(t, second.Failures, 0, "second doctor failures: %v", second.Failures)
+
+	assertNotExists(t, install.RulesVersionPath(env.paths))
+	assertNotExists(t, env.rule("snippets/pkg-only.md"))
+	for _, name := range rules.Names() {
+		want, err := rules.File(name)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, testkit.ReadFile(t, env.rule(name)), string(want), "rule %s mismatch", name)
+	}
+
+	var backups []string
+	entries, err := os.ReadDir(env.paths.RulesDir)
+	testassert.NoErr(t, err)
+	for _, ent := range entries {
+		if !ent.IsDir() && strings.Contains(ent.Name(), ".backup-") {
+			backups = append(backups, ent.Name())
+		}
+	}
+	testassert.Len(t, backups, 1, "unexpected backups: %v", backups)
+	testassert.True(t, strings.HasPrefix(backups[0], "KANDER-CODE-RULES.md.backup-"), "unexpected backup target: %v", backups)
+	testassert.Eq(t, testkit.ReadFile(t, env.rule(backups[0])), userEdit)
 }

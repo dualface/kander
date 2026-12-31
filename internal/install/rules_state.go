@@ -114,6 +114,9 @@ func InspectRules(paths config.InstallPaths) (RulesReport, error) {
 		if err != nil {
 			return report, err
 		}
+		if got == want {
+			continue
+		}
 		dest := filepath.Join(paths.RulesDir, filepath.FromSlash(name))
 		if fs.IsReparsePoint(dest) {
 			if got != want {
@@ -481,8 +484,6 @@ func ReplaceModifiedRules(paths config.InstallPaths, names []string) (ModifiedRu
 		return result, nil
 	}
 	state.KanderVersion = version.String()
-	state.Pending = nil
-	state.Source = ""
 	return result, saveRulesState(paths, state)
 }
 

@@ -99,9 +99,10 @@ func (r *SetupResult) fail(err error) {
 }
 
 var (
-	globalInstallPaths = config.GlobalInstallPaths
-	cleanLegacy        = install.CleanLegacy
-	setupHost          = runHostStep
+	globalInstallPaths  = config.GlobalInstallPaths
+	cleanLegacy         = install.CleanLegacy
+	setupHost           = runHostStep
+	repairEmbeddedRules = install.RepairEmbeddedRulesFromVersion
 )
 
 func RunInstallSteps(opts SetupOptions) SetupResult {
@@ -205,7 +206,7 @@ func (r *SetupResult) syncRules(paths config.InstallPaths) {
 	if _, err := os.Lstat(install.RulesStatePath(paths)); os.IsNotExist(err) {
 		stateOp = FileCreate
 	}
-	repair, err := install.RepairEmbeddedRulesFromVersion(paths, extraVersionFiles)
+	repair, err := repairEmbeddedRules(paths, extraVersionFiles)
 	if err != nil {
 		r.fail(errors.New(config.Text("install.failed_to_extract_rules", err.Error())))
 	}
