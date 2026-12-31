@@ -20,7 +20,9 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/rulespack"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestRulesUpdateVersionSkewRouteNotFoundAndReconnect(t *testing.T) {
@@ -683,5 +685,223 @@ func TestRulesUpdateCredentialScanFailureCarryOverAcrossConsecutivePackages(t *t
 			[]string{"KANDER-GIT-RULES.md"},
 			[]string{"KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md"},
 			nil)
+	})
+}
+
+func TestRulesUpdateSamePackageRetryPreservesPendingNotify(t *testing.T) {
+	stubWorkerVersion(t, "2.0.8")
+	pkgName, archive, sum := buildWorkerRulesArchive(t, "2.0.8", 1, "2.0.8", "r1", map[string]string{
+		"KANDER-CODE-RULES.md":    "# r1 code\n",
+		"leader/KANDER-LEADER.md": "# r1 leader\n",
+		"templates/note.md":       "# r1 template\n",
+	})
+
+	runRetryCase := func(t *testing.T, writeBeforeFail []string, failMsg string, recoverBeforeRetry bool) {
+		t.Helper()
+		home := filepath.Join(t.TempDir(), "client")
+		testassert.NoErr(t, os.MkdirAll(home, 0o700))
+		rulesDir := seedEmbeddedRulesDir(t)
+
+		srv, hs := newFakeRulesServer(t)
+		srv.pkgData[pkgName] = archive
+		srv.taskStates["20261231-active-task"] = "working"
+		srv.offer = api.RulesOffer{
+			Enabled: true,
+			Status:  api.RulesOfferAvailable,
+			Package: &api.RulesPackageSummary{Name: pkgName, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive)), SHA256: sum},
+		}
+		testassert.NoErr(t, remote.WriteCredential(home, remote.Credential{
+			ServerURL:   hs.URL,
+			ClientID:    "c-host",
+			ProjectID:   "p-1",
+			TaskID:      "20261231-active-task",
+			ExecutionID: "ex-1",
+			Generation:  1,
+			Token:       "tok",
+			Window:      "herdr-core:t1",
+			Session:     "agyc s1",
+		}))
+
+		var failScan atomic.Bool
+		failScan.Store(true)
+		scanFn := func(h string) ([]remote.Credential, error) {
+			if failScan.Load() {
+				return nil, errors.New("simulated credential read error")
+			}
+			return remote.Credentials(h)
+		}
+
+		agent1 := newTestRulesHost(t, home, rulesDir, func(o *Options) {
+			o.rulesInstallPackage = func(_ context.Context, paths config.InstallPaths, pkg *rulespack.Package) (install.RulesPackageInstallResult, error) {
+				for _, name := range writeBeforeFail {
+					testkit.WriteFile(t, filepath.Join(paths.RulesDir, filepath.FromSlash(name)), string(pkg.Files[name]))
+				}
+				return install.RulesPackageInstallResult{}, errors.New(failMsg)
+			}
+		})
+		agent1.rules.scanFn = scanFn
+
+		_, _, err := agent1.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+
+		agent1.rules.mu.Lock()
+		testassert.NotNil(t, agent1.rules.state.Staging)
+		testassert.True(t, agent1.rules.state.Staging.NotifyNeedsScan)
+		agent1.rules.mu.Unlock()
+
+		if recoverBeforeRetry {
+			failScan.Store(false)
+		}
+		agent2 := newTestRulesHost(t, home, rulesDir, nil)
+		agent2.rules.scanFn = scanFn
+
+		_, _, err = agent2.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+
+		active, err := install.ActiveRulesSource(config.InstallPaths{RulesDir: rulesDir})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, active.Kind, install.RulesSourcePackage)
+		testassert.Eq(t, active.Version.DisplayVersion(), "2.0.8-r1")
+
+		if recoverBeforeRetry {
+			agent2.rules.mu.Lock()
+			testassert.NotNil(t, agent2.rules.state.Installed)
+			testassert.False(t, agent2.rules.state.Installed.NotifyCompleted)
+			testassert.False(t, agent2.rules.state.Installed.NotifyNeedsScan)
+			testassert.Len(t, agent2.rules.state.Installed.PendingNotifications, 1)
+			agent2.rules.mu.Unlock()
+		} else {
+			agent2.rules.mu.Lock()
+			testassert.NotNil(t, agent2.rules.state.Installed)
+			testassert.False(t, agent2.rules.state.Installed.NotifyCompleted, "NotifyCompleted must remain false when scan never succeeded")
+			testassert.True(t, agent2.rules.state.Installed.NotifyNeedsScan, "NotifyNeedsScan must remain true when scan never succeeded")
+			testassert.DeepEq(t, agent2.rules.state.Installed.PendingScanFiles, []string{"KANDER-CODE-RULES.md"})
+			agent2.rules.mu.Unlock()
+
+			agent2.rules.notifyPending(t.Context())
+			testassert.Len(t, srv.getNotes(), 0)
+
+			failScan.Store(false)
+		}
+		agent2.rules.notifyPending(t.Context())
+
+		notes := srv.getTaskNotes("20261231-active-task")
+		testassert.Len(t, notes, 1)
+		testassert.True(t, strings.Contains(notes[0].Message, "2.0.8-r1"), notes[0].Message)
+		testassert.True(t, strings.Contains(notes[0].Message, "KANDER-CODE-RULES.md"), notes[0].Message)
+		testassert.False(t, strings.Contains(notes[0].Message, "leader/"), notes[0].Message)
+		testassert.False(t, strings.Contains(notes[0].Message, "templates/"), notes[0].Message)
+
+		agent2.rules.mu.Lock()
+		testassert.True(t, agent2.rules.state.Installed.NotifyCompleted)
+		testassert.False(t, agent2.rules.state.Installed.NotifyNeedsScan)
+		testassert.Len(t, agent2.rules.state.Installed.PendingScanFiles, 0)
+		agent2.rules.mu.Unlock()
+
+		_, _, err = agent2.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+		agent2.rules.notifyPending(t.Context())
+
+		agent3 := newTestRulesHost(t, home, rulesDir, nil)
+		agent3.rules.scanFn = scanFn
+		_, _, err = agent3.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+		agent3.rules.notifyPending(t.Context())
+		testassert.Len(t, srv.getTaskNotes("20261231-active-task"), 1, "must not duplicate notification for same package and generation")
+	}
+
+	t.Run("templates only remaining after mid-install failure", func(t *testing.T) {
+		runRetryCase(t,
+			[]string{"KANDER-CODE-RULES.md", "leader/KANDER-LEADER.md"},
+			"simulated template write failure",
+			false,
+		)
+	})
+
+	t.Run("templates only remaining with scan recovered before retry", func(t *testing.T) {
+		runRetryCase(t,
+			[]string{"KANDER-CODE-RULES.md", "leader/KANDER-LEADER.md"},
+			"simulated template write failure",
+			true,
+		)
+	})
+
+	t.Run("version file only remaining after all rules written", func(t *testing.T) {
+		runRetryCase(t,
+			[]string{"KANDER-CODE-RULES.md", "leader/KANDER-LEADER.md", "templates/note.md"},
+			"simulated version file write failure",
+			false,
+		)
+	})
+
+	t.Run("scan succeeds with no eligible tasks on retry", func(t *testing.T) {
+		for _, recoverBeforeRetry := range []bool{true, false} {
+			name := "recover_after_retry"
+			if recoverBeforeRetry {
+				name = "recover_before_retry"
+			}
+			t.Run(name, func(t *testing.T) {
+				home := filepath.Join(t.TempDir(), "client")
+				testassert.NoErr(t, os.MkdirAll(home, 0o700))
+				rulesDir := seedEmbeddedRulesDir(t)
+
+				srv, hs := newFakeRulesServer(t)
+				srv.pkgData[pkgName] = archive
+				srv.offer = api.RulesOffer{
+					Enabled: true,
+					Status:  api.RulesOfferAvailable,
+					Package: &api.RulesPackageSummary{Name: pkgName, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive)), SHA256: sum},
+				}
+
+				var (
+					failScan       atomic.Bool
+					retryScanCalls atomic.Int32
+				)
+				failScan.Store(true)
+				scanFn := func(h string) ([]remote.Credential, error) {
+					if failScan.Load() {
+						return nil, errors.New("simulated credential read error")
+					}
+					retryScanCalls.Add(1)
+					return remote.Credentials(h)
+				}
+
+				agent1 := newTestRulesHost(t, home, rulesDir, func(o *Options) {
+					o.rulesInstallPackage = func(_ context.Context, paths config.InstallPaths, pkg *rulespack.Package) (install.RulesPackageInstallResult, error) {
+						testkit.WriteFile(t, filepath.Join(paths.RulesDir, "KANDER-CODE-RULES.md"), string(pkg.Files["KANDER-CODE-RULES.md"]))
+						return install.RulesPackageInstallResult{}, errors.New("simulated template write failure")
+					}
+				})
+				agent1.rules.scanFn = scanFn
+				_, _, err := agent1.beat(t.Context(), hs.URL)
+				testassert.NoErr(t, err)
+
+				if recoverBeforeRetry {
+					failScan.Store(false)
+				}
+				agent2 := newTestRulesHost(t, home, rulesDir, nil)
+				agent2.rules.scanFn = scanFn
+				_, _, err = agent2.beat(t.Context(), hs.URL)
+				testassert.NoErr(t, err)
+
+				if !recoverBeforeRetry {
+					agent2.rules.mu.Lock()
+					testassert.False(t, agent2.rules.state.Installed.NotifyCompleted)
+					testassert.True(t, agent2.rules.state.Installed.NotifyNeedsScan)
+					agent2.rules.mu.Unlock()
+					failScan.Store(false)
+					agent2.rules.notifyPending(t.Context())
+				}
+
+				testassert.True(t, retryScanCalls.Load() >= 1, "expected an actual credential scan before marking notification completed")
+				testassert.Len(t, srv.getNotes(), 0)
+				agent2.rules.mu.Lock()
+				testassert.NotNil(t, agent2.rules.state.Installed)
+				testassert.True(t, agent2.rules.state.Installed.NotifyCompleted)
+				testassert.False(t, agent2.rules.state.Installed.NotifyNeedsScan)
+				testassert.Len(t, agent2.rules.state.Installed.PendingScanFiles, 0)
+				agent2.rules.mu.Unlock()
+			})
+		}
 	})
 }

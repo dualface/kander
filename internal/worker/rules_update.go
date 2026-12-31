@@ -460,9 +460,8 @@ func (u *rulesUpdater) downloadAndInstallLocked(
 	}
 
 	preChanged := computeChangedFiles(paths, pkg)
-	preTargets, preScanErr := u.snapshotNotifyTargets(preChanged)
-	preScannedOK := len(notifyRelevantFiles(preChanged)) > 0 && preScanErr == nil
-	hadSameSHA, stageErr := u.stageInstallState(offerPkg.Name, pkg, preChanged, preTargets, preScanErr != nil)
+	preTargets, preScan := u.snapshotNotifyTargets(preChanged)
+	hadSameSHA, stagedChanged, stageErr := u.stageInstallState(offerPkg.Name, pkg, preChanged, preTargets, preScan)
 	if stageErr != nil {
 		u.recordAndReportFailure(ctx, log, c, clientID, hostName, workerID, running, active, offerPkg, api.RulesCodeWriteFailed, stageErr.Error(), remaining)
 		return false, true
@@ -486,8 +485,12 @@ func (u *rulesUpdater) downloadAndInstallLocked(
 
 	u.clearFailure(failKey)
 	actualChanged := mergeSortedUnique(res.Added, res.Updated, res.Removed)
-	postTargets, postScanErr := u.snapshotNotifyTargets(actualChanged)
-	scanOK := preScannedOK || postScanErr == nil
+	postChanged := actualChanged
+	if hadSameSHA {
+		postChanged = mergeSortedUnique(stagedChanged, actualChanged)
+	}
+	postTargets, postScan := u.snapshotNotifyTargets(postChanged)
+	scanOK := preScan == notifyScanSucceeded || postScan == notifyScanSucceeded
 	if err := u.finalizeInstallState(pkg.SHA256, hadSameSHA, actualChanged, postTargets, scanOK); err != nil {
 		log.Warn("rules-update.json could not be updated after install", "error", err)
 	}
@@ -732,7 +735,7 @@ func (u *rulesUpdater) recordAndReportFailure(
 	}, offerPkg.SHA256, remaining)
 }
 
-func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package, preChanged []string, targets []rulesNotifyTarget, scanFailed bool) (bool, error) {
+func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package, preChanged []string, targets []rulesNotifyTarget, scanStatus notifyScanStatus) (bool, []string, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	hadSameSHA := u.state.Staging != nil &&
@@ -743,14 +746,19 @@ func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package,
 	if hadSameSHA {
 		u.state.Staging.ChangedFiles = mergeSortedUnique(u.state.Staging.ChangedFiles, preChanged)
 		u.state.Staging.PendingNotifications = mergeNotifyTargets(u.state.Staging.PendingNotifications, targets, u.state.Staging.Notified)
-		if scanFailed {
+		switch scanStatus {
+		case notifyScanSucceeded:
+			u.state.Staging.NotifyNeedsScan = false
+			u.state.Staging.PendingScanFiles = nil
+		case notifyScanFailed:
 			u.state.Staging.NotifyNeedsScan = true
-			u.state.Staging.PendingScanFiles = mergeSortedUnique(u.state.Staging.PendingScanFiles, preRelevant)
+			u.state.Staging.PendingScanFiles = mergeSortedUnique(u.state.Staging.PendingScanFiles, notifyRelevantFiles(u.state.Staging.ChangedFiles))
 		}
 		if len(u.state.Staging.PendingNotifications) > 0 || u.state.Staging.NotifyNeedsScan {
 			u.state.Staging.NotifyCompleted = false
 		}
 	} else {
+		scanFailed := scanStatus == notifyScanFailed
 		var pendingScanFiles []string
 		if scanFailed {
 			pendingScanFiles = slices.Clone(preRelevant)
@@ -767,7 +775,8 @@ func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package,
 			NotifyCompleted:      !scanFailed && len(targets) == 0 && len(preRelevant) == 0,
 		}
 	}
-	return hadSameSHA, u.persistStateLocked()
+	stagedChanged := slices.Clone(u.state.Staging.ChangedFiles)
+	return hadSameSHA, stagedChanged, u.persistStateLocked()
 }
 
 func (u *rulesUpdater) finalizeInstallState(pkgSHA string, hadSameSHA bool, actualChanged []string, postTargets []rulesNotifyTarget, scanOK bool) error {
