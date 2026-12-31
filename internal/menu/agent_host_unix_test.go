@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
@@ -471,6 +472,38 @@ func TestDoctorReportsARenamedProjectAndKeepsItsScan(t *testing.T) {
 	stdout, stderr = captureProcessOutput(t, func() { healthy = reportHost() })
 	testassert.True(t, healthy, "an unreachable server made doctor unhealthy: %s%s", stdout, stderr)
 	testassert.Contains(t, stdout+stderr, config.Text("host.registrations_skipped", hs.URL))
+}
+
+func TestDoctorRegistrationRepairCommands(t *testing.T) {
+	_, home, _ := isolatedMenuHome(t)
+	saveConfig(t, config.DefaultConfig())
+	const id = "p-00000000000000bb"
+	hs := testkit.NewJSONServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.Project{ID: id, Name: "tennis"})
+	}))
+	c, err := client.New(hs.URL, "c-doctor")
+	testassert.NoErr(t, err)
+	root := testkit.InitGitRepo(t)
+	record := remote.HostRecord{Projects: []remote.ProjectRegistration{{Root: root, ServerURL: hs.URL, Project: "golf", ProjectID: id}}}
+	defer config.BindConfigLanguage(&config.Config{Language: config.BoundConfigLanguage()})
+	for _, tc := range []struct{ project, cmd string }{
+		{`{"name":"golf","id":"` + id + `"}`, "kander project rename --sync"},
+		{`{"name":"golf"}`, "kander init --project tennis"},
+		{`{"name":"other"}`, "kander init"},
+	} {
+		testkit.WriteFile(t, filepath.Join(root, config.OverlayFilename), `{"server":{"url":"`+hs.URL+`"},"project":`+tc.project+`}`)
+		for lang, heartbeat := range map[string]string{"cn": "心跳", "tw": "心跳", "ja": "ハートビート", "ko": "하트비트", "en": "heartbeats"} {
+			config.BindConfigLanguage(&config.Config{Language: lang})
+			var healthy bool
+			stdout, stderr := captureProcessOutput(t, func() { healthy = reportRegistrations(c, home, record) })
+			out := stdout + stderr
+			testassert.False(t, healthy, "%s: %s", lang, out)
+			testassert.Contains(t, out, tc.cmd)
+			testassert.Eq(t, strings.Count(out, "kander "), 1, "%s: %s", lang, out)
+			testassert.Contains(t, out, root)
+			testassert.Contains(t, strings.ToLower(out), heartbeat)
+		}
+	}
 }
 
 func TestDoctorSkipsRegistrationsWhenServerReturnsNonKanderHTTP(t *testing.T) {

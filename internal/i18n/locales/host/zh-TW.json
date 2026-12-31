@@ -87,7 +87,7 @@
   "host.forget_question": "刪除這些本機紀錄？[y/N] ",
   "host.forget_cancelled": "已取消，未刪除任何內容。",
   "host.forget_removal_options": "執行憑證刪除選項只能給出一組。",
-  "host.registration_mismatch": "專案 {{.V0}}（{{.V1}}）的登記與 {{.V2}} 不一致：{{.V3}}。請在 {{.V4}} 中用 kander init 修正綁定；在此之前心跳仍可能回報原登記，且執行前驗證未通過時 worker 會拒絕啟動任務",
+  "host.registration_mismatch": "{{if .V5}}{{.V4}}（{{.V2}}）：{{.V3}}{{else}}專案 {{.V0}}（{{.V1}}）的登記與 {{.V2}} 不一致：{{.V3}}。請在 {{.V4}} 中用 kander init 修正綁定。{{end}}修正綁定前，心跳仍可能回報原登記，且執行前驗證未通過時 worker 會拒絕啟動任務",
   "host.registration_unchecked": "無法與 {{.V1}} 核對專案 {{.V0}} 的登記：{{.V2}}",
   "host.registrations_skipped": "已略過 {{.V0}} 上已登記專案的名稱與儲存庫綁定核對"
 }
