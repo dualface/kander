@@ -16,6 +16,10 @@ name: MSIX
 
 on:
   push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
     paths:
       - 'packaging/msix/**'
       - '.github/workflows/msix.yml'
