@@ -206,7 +206,7 @@
   "install.new_entry_not_executable": "錯誤: 新入口不可執行，已保留舊入口: {{.V0}}",
   "install.cannot_resolve_executable": "錯誤: 無法解析目前 kander 執行檔",
   "install.requires_terminal": "錯誤: kander install 需要互動式終端機",
-  "install.rules_embedded_fallback": "安裝目錄缺少 {{.V0}}，已使用內嵌副本。執行 kander doctor 修復安裝。",
+  "install.rules_embedded_fallback": "安裝目錄缺少 {{.V0}}，已使用內嵌副本。執行 {{.V1}} 修復安裝。",
   "install.rules_target_symlink_escapes_project": "拒絕透過指向專案外的符號連結寫入: {{.V0}}",
   "install.failed_to_write_binary": "寫入 kander 失敗: {{.V0}}",
   "install.failed_to_extract_rules": "釋出規則失敗: {{.V0}}",

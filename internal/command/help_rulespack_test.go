@@ -2,6 +2,7 @@ package command
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,5 +75,24 @@ func TestNotifyContractUsesActiveRulesPackageHashes(t *testing.T) {
 		notices := captureNotices()
 		testassert.Len(t, notices, 1)
 		testassert.Eq(t, notices[0].Code, "contract_outdated")
+	})
+
+	t.Run("missing contract listed in active rules package suggests kander update", func(t *testing.T) {
+		version.Version = "2.1.0"
+		testassert.NoErr(t, os.Remove(filepath.Join(rulesDir, filepath.FromSlash(contractFile))))
+		notices := captureNotices()
+		testassert.Len(t, notices, 1)
+		testassert.Eq(t, notices[0].Code, "contract_missing")
+		testassert.Contains(t, notices[0].Message, "kander update")
+		testassert.NotContains(t, notices[0].Message, "kander doctor")
+	})
+
+	t.Run("missing contract when rules package inactive still suggests kander doctor", func(t *testing.T) {
+		version.Version = "2.2.0"
+		notices := captureNotices()
+		testassert.Len(t, notices, 1)
+		testassert.Eq(t, notices[0].Code, "contract_missing")
+		testassert.Contains(t, notices[0].Message, "kander doctor")
+		testassert.NotContains(t, notices[0].Message, "kander update")
 	})
 }

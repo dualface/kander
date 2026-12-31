@@ -130,7 +130,15 @@ func TestParseRejectsInvalidInputs(t *testing.T) {
 			})
 			_, err := Parse(archive, sha)
 			testassert.True(t, errors.Is(err, ErrInvalidPackage), "schema %d: got %v", schema, err)
+			testassert.True(t, errors.Is(err, ErrUnsupportedSchema), "schema %d: got %v", schema, err)
 		}
+		futureBody := []byte(`{"schema":2,"rules_version":"2.2.0","revision":1,"min_kander_version":"2.2.0","created_at":"2026-12-31T12:00:00Z","files":["future"]}`)
+		archive, sha := buildRawTarGz(t, []rawTarEntry{
+			{hdr: &tar.Header{Typeflag: tar.TypeReg, Name: ManifestEntryName}, body: futureBody},
+		})
+		_, err := Parse(archive, sha)
+		testassert.True(t, errors.Is(err, ErrInvalidPackage), "future schema: got %v", err)
+		testassert.True(t, errors.Is(err, ErrUnsupportedSchema), "future schema: got %v", err)
 	})
 
 	t.Run("file hash mismatch", func(t *testing.T) {

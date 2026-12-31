@@ -206,7 +206,7 @@
   "install.new_entry_not_executable": "error: new entry is not executable; legacy entries were kept: {{.V0}}",
   "install.cannot_resolve_executable": "error: cannot resolve the current kander executable",
   "install.requires_terminal": "error: kander install requires an interactive terminal",
-  "install.rules_embedded_fallback": "installed copy of {{.V0}} is missing; using the embedded copy. Run kander doctor to repair the installation.",
+  "install.rules_embedded_fallback": "installed copy of {{.V0}} is missing; using the embedded copy. Run {{.V1}} to repair the installation.",
   "install.rules_target_symlink_escapes_project": "refusing to write through a symlink that leaves the project: {{.V0}}",
   "install.failed_to_write_binary": "failed to write kander: {{.V0}}",
   "install.failed_to_extract_rules": "failed to extract rules: {{.V0}}",

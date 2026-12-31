@@ -206,7 +206,7 @@
   "install.new_entry_not_executable": "오류: 새 진입점을 실행할 수 없어 레거시 항목을 유지했습니다: {{.V0}}",
   "install.cannot_resolve_executable": "오류: 현재 kander 실행 파일을 확인할 수 없습니다",
   "install.requires_terminal": "오류: kander install에는 대화형 터미널이 필요합니다",
-  "install.rules_embedded_fallback": "설치된 {{.V0}} 사본이 없어 내장 사본을 사용합니다. kander doctor를 실행해 설치를 복구하세요.",
+  "install.rules_embedded_fallback": "설치된 {{.V0}} 사본이 없어 내장 사본을 사용합니다. {{.V1}}를 실행해 설치를 복구하세요.",
   "install.rules_target_symlink_escapes_project": "프로젝트 외부를 가리키는 심볼릭 링크에는 쓰기를 거부합니다: {{.V0}}",
   "install.failed_to_write_binary": "kander 바이너리 쓰기 실패: {{.V0}}",
   "install.failed_to_extract_rules": "규칙 추출 실패: {{.V0}}",

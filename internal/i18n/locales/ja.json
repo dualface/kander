@@ -206,7 +206,7 @@
   "install.new_entry_not_executable": "エラー: 新しいエントリが実行可能ではありません; 旧エントリを保持しました: {{.V0}}",
   "install.cannot_resolve_executable": "エラー: 現在の kander 実行ファイルを解決できません",
   "install.requires_terminal": "エラー: kander install には対話型ターミナルが必要です",
-  "install.rules_embedded_fallback": "インストール先に {{.V0}} がありません。内蔵コピーを使用します。kander doctor を実行してインストールを修復してください。",
+  "install.rules_embedded_fallback": "インストール先に {{.V0}} がありません。内蔵コピーを使用します。{{.V1}} を実行してインストールを修復してください。",
   "install.rules_target_symlink_escapes_project": "プロジェクト外を指すシンボリックリンク経由の書き込みを拒否しました: {{.V0}}",
   "install.failed_to_write_binary": "kander の書き込みに失敗しました: {{.V0}}",
   "install.failed_to_extract_rules": "ルールの展開に失敗しました: {{.V0}}",

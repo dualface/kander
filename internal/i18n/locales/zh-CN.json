@@ -206,7 +206,7 @@
   "install.new_entry_not_executable": "错误: 新入口不可执行, 已保留旧入口: {{.V0}}",
   "install.cannot_resolve_executable": "错误: 无法解析当前 kander 可执行文件",
   "install.requires_terminal": "错误: kander install 需要交互式终端",
-  "install.rules_embedded_fallback": "安装目录缺少 {{.V0}}, 已使用内嵌副本. 运行 kander doctor 修复安装.",
+  "install.rules_embedded_fallback": "安装目录缺少 {{.V0}}, 已使用内嵌副本. 运行 {{.V1}} 修复安装.",
   "install.rules_target_symlink_escapes_project": "拒绝通过指向项目外的符号链接写入: {{.V0}}",
   "install.failed_to_write_binary": "写入 kander 失败: {{.V0}}",
   "install.failed_to_extract_rules": "释出规则失败: {{.V0}}",

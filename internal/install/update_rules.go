@@ -98,6 +98,7 @@ func (u updater) updateRules(ctx context.Context, runningVersion string) (update
 	}
 
 	runningIsStable := !isPrereleaseUpdateVersion(running)
+	var firstHigherErr error
 	for _, asset := range listRes.Assets {
 		if asset.SHA256 == "" || strings.TrimSpace(asset.DownloadURL) == "" {
 			continue
@@ -105,10 +106,11 @@ func (u updater) updateRules(ctx context.Context, runningVersion string) (update
 		if runningIsStable && asset.Prerelease {
 			continue
 		}
-		if version.Compare(asset.RulesVersion, running) < 0 {
+		verCmp := version.Compare(asset.RulesVersion, running)
+		if verCmp < 0 {
 			continue
 		}
-		if version.Compare(asset.RulesVersion, running) == 0 && asset.Revision < 1 {
+		if verCmp == 0 && asset.Revision < 1 {
 			continue
 		}
 		if hasInstalled {
@@ -127,12 +129,25 @@ func (u updater) updateRules(ctx context.Context, runningVersion string) (update
 			}
 		}
 
+		higherVersion := verCmp > 0
 		data, err := client.DownloadAsset(ctx, asset)
 		if err != nil {
+			if higherVersion {
+				if firstHigherErr == nil {
+					firstHigherErr = err
+				}
+				continue
+			}
 			return updateRulesResult{Previous: prevVersion}, err
 		}
 		pkg, err := rulespack.Parse(data, asset.SHA256)
 		if err != nil {
+			if higherVersion {
+				if !errors.Is(err, rulespack.ErrUnsupportedSchema) && firstHigherErr == nil {
+					firstHigherErr = err
+				}
+				continue
+			}
 			return updateRulesResult{Previous: prevVersion}, err
 		}
 		if !rulespack.Applicable(running, pkg.Manifest.RulesVersion, pkg.Manifest.Revision, pkg.Manifest.MinKanderVersion) {
@@ -165,6 +180,13 @@ func (u updater) updateRules(ctx context.Context, runningVersion string) (update
 			BackedUp:     len(installRes.BackedUp),
 			Message:      msg,
 		}, nil
+	}
+
+	if needsRepair {
+		return updateRulesResult{Previous: prevVersion}, errors.New(config.Text("upgrade.rules_repair_missing", prevVersion))
+	}
+	if firstHigherErr != nil {
+		return updateRulesResult{Previous: prevVersion}, firstHigherErr
 	}
 
 	return updateRulesResult{

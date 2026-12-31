@@ -40,9 +40,10 @@ const (
 )
 
 var (
-	ErrDigestMismatch = errors.New("rules package digest mismatch")
-	ErrInvalidPackage = errors.New("invalid rules package")
-	ErrOversized      = errors.New("rules package exceeds limit")
+	ErrDigestMismatch    = errors.New("rules package digest mismatch")
+	ErrInvalidPackage    = errors.New("invalid rules package")
+	ErrUnsupportedSchema = fmt.Errorf("%w: unsupported schema", ErrInvalidPackage)
+	ErrOversized         = errors.New("rules package exceeds limit")
 )
 
 var gitDescribeSuffixRE = regexp.MustCompile(`-\d+-g[0-9a-fA-F]+$`)
@@ -65,7 +66,7 @@ func (m Manifest) DisplayVersion() string {
 
 func (m Manifest) Validate() error {
 	if m.Schema != SchemaVersion {
-		return fmt.Errorf("%w: unsupported schema %d", ErrInvalidPackage, m.Schema)
+		return fmt.Errorf("%w %d", ErrUnsupportedSchema, m.Schema)
 	}
 	if err := ValidateReleaseVersion(m.RulesVersion); err != nil {
 		return fmt.Errorf("%w: invalid rules_version: %v", ErrInvalidPackage, err)
@@ -109,7 +110,7 @@ func (v VersionFile) DisplayVersion() string {
 
 func (v VersionFile) Validate() error {
 	if v.Schema != SchemaVersion {
-		return fmt.Errorf("%w: unsupported version file schema %d", ErrInvalidPackage, v.Schema)
+		return fmt.Errorf("%w: version file schema %d", ErrUnsupportedSchema, v.Schema)
 	}
 	if err := ValidateReleaseVersion(v.RulesVersion); err != nil {
 		return fmt.Errorf("%w: invalid rules_version: %v", ErrInvalidPackage, err)
@@ -343,7 +344,7 @@ func Pack(manifest Manifest, files map[string][]byte) ([]byte, string, error) {
 		manifest.Schema = SchemaVersion
 	}
 	if manifest.Schema != SchemaVersion {
-		return nil, "", fmt.Errorf("%w: unsupported schema %d", ErrInvalidPackage, manifest.Schema)
+		return nil, "", fmt.Errorf("%w %d", ErrUnsupportedSchema, manifest.Schema)
 	}
 	if len(files) == 0 {
 		return nil, "", fmt.Errorf("%w: no files to pack", ErrInvalidPackage)
@@ -503,6 +504,15 @@ func Parse(archive []byte, expectedSHA256 string) (*Package, error) {
 		if !hasManifest {
 			if hdr.Name != ManifestEntryName {
 				return nil, fmt.Errorf("%w: first archive entry must be %s, got %q", ErrInvalidPackage, ManifestEntryName, hdr.Name)
+			}
+			var header struct {
+				Schema int `json:"schema"`
+			}
+			if err := json.Unmarshal(data, &header); err != nil {
+				return nil, fmt.Errorf("%w: decode manifest: %v", ErrInvalidPackage, err)
+			}
+			if header.Schema != SchemaVersion {
+				return nil, fmt.Errorf("%w %d", ErrUnsupportedSchema, header.Schema)
 			}
 			if err := json.Unmarshal(data, &manifest); err != nil {
 				return nil, fmt.Errorf("%w: decode manifest: %v", ErrInvalidPackage, err)

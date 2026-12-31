@@ -51,12 +51,12 @@ kander update 20261118-example-task --document spec.md --file /tmp/spec.md --exp
 
 ## Output
 
-- Without a task ID, the installation method and outcome, followed by the rules package outcome when checked. With `--json`, `method` (homebrew, store, winget, direct), `current`, `message`, and `status` (`updated`, `up_to_date`, `store_opened`, or `manual`). The last two require user action. `target` gives the resulting version for Homebrew and direct installs. `formula` identifies the Homebrew formula. `command` gives the WinGet command. When rules packages were checked, `rules` holds `status` (`updated`, `up_to_date`, or `failed`), `previous`, `current`, `changed_files`, optional `backed_up`, and `message`.
+- Without a task ID, the installation method and outcome, followed by the rules package outcome when checked. With `--json`, `method` (homebrew, store, winget, direct), `current`, `message`, and `status` (`updated`, `up_to_date`, `store_opened`, or `manual`). The last two require user action. `target` gives the resulting version for Homebrew and direct installs. `formula` identifies the Homebrew formula. `command` gives the WinGet command. When rules packages were checked, `rules` holds `status` (`updated`, `up_to_date`, or `failed`), `previous`, `current`, `changed_files`, optional `backed_up`, and `message`. With `--json`, when `rules.status` is `failed`, the command writes this result object to standard output, leaves standard error empty, and exits with status 1.
 - With a task ID, the new revision. With `--json`: `task_id`, `document`, and `revision`.
 
 ## Rejections
 
-- An upgrade failure returns `update_failed`. A card flag without a task ID is a usage error and cannot start an upgrade.
+- An upgrade failure returns `update_failed`, except that with `--json` a rules package failure (`rules.status` is `failed`) writes the result object to standard output with empty standard error and exits 1. A card flag without a task ID is a usage error and cannot start an upgrade.
 - A revision conflict: read and reconcile the current document before retrying.
 - A repeated `INTEGRATION_TARGET` line, or a value that is not a valid branch name (`snippets/git-integrate.md` "Integration Target").
 - An invalid `HANDOFF_TO` header (repeated line, non-existent or self target, multiple comma-separated targets, fan-in from another card, cycle with `PREREQUISITES`, mismatched `INTEGRATION_TARGET` across the chain, legacy group card participation, or modifying `HANDOFF_TO` / frozen chain contract fields outside allowed states).

@@ -13,6 +13,8 @@ import (
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/rulespack"
+	"github.com/dualface/kander/v2/internal/version"
 	"github.com/dualface/kander/v2/rules"
 )
 
@@ -286,7 +288,7 @@ func ReadRulesFile(paths InstallPaths, name string, warn io.Writer) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	warnEmbeddedFallback(warn, name, source)
+	warnEmbeddedFallback(warn, paths.RulesDir, name, source)
 	return data, nil
 }
 
@@ -298,7 +300,7 @@ func RenderRulesTemplate(paths InstallPaths, name string, data any, warn io.Writ
 	if err != nil {
 		return "", err
 	}
-	warnEmbeddedFallback(warn, name, source)
+	warnEmbeddedFallback(warn, paths.RulesDir, name, source)
 	return text, nil
 }
 
@@ -310,20 +312,59 @@ func RenderRulesTemplateSet(paths InstallPaths, dir, name string, data any, warn
 	if err != nil {
 		return "", err
 	}
-	warnEmbeddedFallback(warn, dir, source)
+	warnEmbeddedFallback(warn, paths.RulesDir, dir, source)
 	return text, nil
+}
+
+func ActiveRulesPackage(rulesDir string) (rulespack.VersionFile, bool) {
+	if rulesDir == "" {
+		return rulespack.VersionFile{}, false
+	}
+	versionData, ok, err := fs.ReadRegularFileIfExists(rulesDir, filepath.Join(rulesDir, rulespack.VersionFileName))
+	if err != nil || !ok {
+		return rulespack.VersionFile{}, false
+	}
+	stateData, ok, err := fs.ReadRegularFileIfExists(rulesDir, filepath.Join(rulesDir, rulespack.StateFileName))
+	if err != nil || !ok {
+		return rulespack.VersionFile{}, false
+	}
+	return rulespack.ActiveVersionFile(version.String(), versionData, stateData)
+}
+
+func rulesPackageCovers(vf rulespack.VersionFile, name string) bool {
+	if _, listed := vf.Files[name]; listed {
+		return true
+	}
+	prefix := strings.TrimSuffix(name, "/") + "/"
+	for file := range vf.Files {
+		if strings.HasPrefix(file, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+type fallbackWarnKey struct {
+	rulesDir  string
+	name      string
+	repairCmd string
 }
 
 var warnedFallbacks sync.Map
 
-func warnEmbeddedFallback(warn io.Writer, name string, source rules.Source) {
+func warnEmbeddedFallback(warn io.Writer, rulesDir, name string, source rules.Source) {
 	if warn == nil || source != rules.SourceEmbedded {
 		return
 	}
-	if _, seen := warnedFallbacks.LoadOrStore(name, true); seen {
+	repairCmd := "kander doctor"
+	if vf, ok := ActiveRulesPackage(rulesDir); ok && rulesPackageCovers(vf, name) {
+		repairCmd = "kander update"
+	}
+	key := fallbackWarnKey{rulesDir: rulesDir, name: name, repairCmd: repairCmd}
+	if _, seen := warnedFallbacks.LoadOrStore(key, true); seen {
 		return
 	}
-	fmt.Fprintln(warn, Text("install.rules_embedded_fallback", name))
+	fmt.Fprintln(warn, Text("install.rules_embedded_fallback", name, repairCmd))
 }
 
 const (
