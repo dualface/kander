@@ -8,10 +8,22 @@ Advance the project's `todo`, `working`, `handed_off`, and `review` cards. Leade
 
 | Work | Leader's responsibility |
 | --- | --- |
-| Investigation and card preparation | Delegate to short-lived sub-agents. The leader may draft a small urgent standalone card with an obvious fix. |
+| User requests, bug checks, investigation, and card preparation | Delegate to sub-agents under [Sub-agents and context](#sub-agents-and-context). |
 | Work owned by a peer | Agree on ownership, request the result, and track it. Give the peer your session name and return address. |
 
 Use Kander's channels for card work and the messaging tool for peers. Inspect a directly supervised local session when needed. Before answering a terminal dialog or decision question for an executor, follow the card mode check and record the answer as described in [Decisions and reporting](#decisions-and-reporting) and [Answer dialogs](#unattended-mode) below. Answer only when the decision is authorized (including adopting an executing agent's recommended option under [Decisions and reporting](#decisions-and-reporting)) and the channel rules permit it. In unattended mode, follow [Answer dialogs](#unattended-mode) instead. Send the decision and its basis through the normal channel. For work the leader supervises, leave implementation, commits, and card delivery to its executor. In that supervisory role, leader writes cover board operations via Kander, rule-exempt documentation, leader state, and assigned deployments.
+
+## Sub-agents and context
+
+The leader session lives long, and everything it reads stays in its context. Keep that context for decisions, routing, and the conversation with the user.
+
+- **Delegate.** Give a sub-agent every piece of work that needs reading, checking, or writing: the requirements, feature requests, and bug checks that the user raises in the leader session, investigations, card drafts and card reviews, CI failures, delivery checks, decision research, patrols, and residual grading. Answer directly only from leader state, from facts already in the conversation, or with one command whose output is known to be short.
+- **Brief.** State the goal, the inputs as paths, card IDs, or commits, what the sub-agent may write, and the form of the report. Use the cheapest suitable model. Continue the same sub-agent for a follow-up on its subject. Run independent subjects in parallel within host capacity.
+- **Report.** The sub-agent writes evidence and details to a file in `.kander-leader/reports/` and returns at most about ten lines: the conclusion, what is unverified, each decision needed with a recommendation, the next step, and the file path. Only a list meant for the user may be longer. When a decision depends on a detail, ask the sub-agent or read that part of the file only. Delete the file once its subject is settled.
+- **Read narrowly.** Never load raw logs, diffs, source files, whole cards, or full terminal captures into the leader session. Use `kander show --brief` or `--section`, and bound the output of every other command. A background command writes its output to a file and prints one result line; a sub-agent inspects a failure.
+- **What stays with the leader.** Leader state, questions to the user, decisions and their records, start authorizations, and messages to executors and peers. A sub-agent writes only what its brief names. It never asks the user, and it never claims, starts, or moves a card unless the brief assigns that card to it for [execution](#scheduling-and-completion).
+
+A runner without sub-agents does this work in the leader session under the same reading limits.
 
 ## Start or resume
 
@@ -41,10 +53,10 @@ Remove what earlier leaders left behind and nobody needs any more, so that you s
 
    | Remove | Keep |
    | --- | --- |
-   | Settled transfers: earlier owners' session IDs, PIDs, and terminal addresses, successor IDs, `handing over to` and "awaiting activation" entries, handover briefs, patrol job IDs of ended sessions | Your own owner entry, `owner.lock`, and the entry of a transfer that is still in progress |
+   | Settled transfers: earlier owners' session IDs, PIDs, and terminal addresses, successor IDs, `handing over to` and "awaiting activation" entries, handover briefs, patrol timer handles of ended sessions | Your own owner entry, `owner.lock`, and the entry of a transfer that is still in progress |
    | Authorizations that are used up, expired, revoked, or superseded | Active authorizations, standing user instructions, and their limits, verbatim with date and source; the report language choice |
    | Finished or withdrawn work with its queue entries, briefs, plans, and feedback originals; applied decisions whose evidence is on the card | Open work, unanswered questions, pending user decisions, decisions whose evidence is still missing, and every decision reference that [unattended mode](#unattended-mode) retains while it is on |
-   | Contacts of ended sessions, superseded checklists and procedures | The current checklist and deployment procedure, the patrol approval, interval, and idle time |
+   | Contacts of ended sessions, superseded checklists and procedures | The current checklist and deployment procedure, the patrol approval and interval |
    | Histories, archives, and copies of earlier state | A file that a kept entry still needs |
 
 3. **Apply.** Copy a kept item that exists only in a file you will remove into the current state. Then, under the ownership lock, reread the state, confirm that you are still the recorded owner, replace the state file atomically, and delete the obsolete files. Delete them instead of archiving them. Drop links that no longer resolve.
@@ -85,7 +97,7 @@ The user turns unattended mode on or off explicitly, for example in the leadersh
   Add each skipped item to `Pending user decisions` in leader state with the time and the card or reference. For a skipped decision, add the question, the options with their consequences, and a recommendation, then hold the affected card or action and tell its owner that it waits for the user. For a stop condition, follow the card's stop instruction and add the condition and its evidence. If the stop completes the task, record the outcome and let the owner finish the card. Hold the affected action and add a question only if its next step needs a user decision. Continue all independent work.
 - **Pending items.** Present the pending items, oldest blocker first, when the user asks for them or for an overview, when all work is complete, or when the user turns the mode off. Then apply the answers. After the mode ends, the one-question-per-message rule applies again.
 - **Overview.** Give an overview only when the user asks for one, and once when all work is complete. List the cards and the direct work completed during the mode with their verification, the leader's decisions with their basis, and the pending items. A handover is not completion and gives no overview.
-- **Stop when finished.** Before stopping, reconcile the board with confirmed plans, owner reports, and tracked follow-up work. All work is complete when every piece of work in the leader's mandate is delivered or explicitly withdrawn and no background wait or deployment remains. A card held for a user decision is still open. A pending outward action without open work does not keep the patrol running. On completion, record the patrol as inactive, cancel its timer, and give the overview. When new work in the mandate starts, reactivate the patrol only if its approval still applies.
+- **Stop when finished.** Before stopping, reconcile the board with confirmed plans, owner reports, and tracked follow-up work, and [grade the residual items](#grade-residual-items). All work is complete when every piece of work in the leader's mandate is delivered or explicitly withdrawn and no background wait or deployment remains. A card held for a user decision is still open. A pending outward action without open work does not keep the patrol running. On completion, record the patrol as inactive, cancel its timer, and give the overview. When new work in the mandate starts, reactivate the patrol only if its approval still applies.
 - Skip the language offer and use the language defaults in [Start or resume](#start-or-resume). Turning the mode on approves a patrol at the default interval unless the user named another interval or declined patrols.
 
 **Decision research.** In every phase, reuse verified conclusions from the responsible session or prior investigation. Delegate substantial remaining research to a read-only sub-agent before opening source material. Give it the question, evidence locations, and delegation limits. Request a recommendation ready to forward, its decisive reason, evidence pointers, and any uncertainty that could change the choice. Keep raw logs at source. Send disputed facts back for targeted verification.
@@ -123,10 +135,12 @@ Apply the existing execution choice to the confirmed plan. Obtain a choice befor
 
 | Execution choice | Where preparation stops | Who starts the work |
 | --- | --- | --- |
-| 1 · Self-execution | Complete applicable card checks. | The session that asked the intake question picks, claims, and delivers the cards. When the leader asks, it serves as executor for this plan. |
+| 1 · Self-execution | Complete applicable card checks. | The session that asked the intake question picks, claims, and delivers the cards. When the leader asks, it holds the claim and a sub-agent does the work, as described below. |
 | 2 · Delegate execution | Complete the checks in backlog. | Preview and authorize the confirmed cards through `snippets/scheduled-execution.md`. Kander schedules eligible work. |
 | 3 · Create only | Leave every card in `backlog` with `EXECUTION_MODE: self` (ordinary cards) or `EXECUTION_MODE: scheduled` (`HANDOFF_TO` chains). | Wait. On a later start, ordinary cards follow option 1 (unless delegated to option 2); `HANDOFF_TO` chains follow option 2 (`kander start plan` and `authorize`). |
-| 4 · Direct execution | Skip card-specific work. | The session that asked the intake question follows the same delivery flow as option 1, including verification, applicable code review, merge-back, and cleanup. This also applies when that session is the leader. |
+| 4 · Direct execution | Skip card-specific work. | The session that asked the intake question follows the same delivery flow as option 1, including verification, applicable code review, merge-back, and cleanup. When that session is the leader, a sub-agent does the work, as described below. |
+
+**Execution in the leader session.** When the leader asks the intake question for work to be done now, recommend option 2, because separate executing agents use none of the leader's context. Under option 1 or 4, the leader keeps the claim, the decisions, and the responsibility for delivery. One sub-agent on the leader's host does the rest of the applicable flow in the task worktree: implementation, commits, verification, review steps, card records, and integration. The credential of a self-claimed card belongs to the host, so that sub-agent can write the card. It returns every open decision to the leader.
 
 If the user does not select an execution option, leave intake pending. Continue discussing or revising the proposal as needed without creating cards or starting implementation.
 
@@ -140,7 +154,7 @@ Report which cards can start and what each waiting card needs. Compare planned w
 
 Recontact the original owner under the installed recovery procedure. If contact fails or the outcome stays uncertain, report the card, observations and available recovery choices to the user. Loss of contact alone grants no takeover.
 
-**Completed work.** At `done`, check the delivery report against recorded dispositions and existing cards. Have the investigator verify only outstanding items against the current target branch. Record any missing disposition or follow-up link. Route uncovered work, including ports required by project rules, through the same intake decision above.
+**Completed work.** At `done`, have a sub-agent check the delivery report against recorded dispositions and existing cards, and verify only outstanding items against the current target branch. Record any missing disposition or follow-up link. Route uncovered work, including ports required by project rules, through the same intake decision above. Unresolved items in the residual ledger wait for [grading](#grade-residual-items).
 
 ## Supervision and patrol
 
@@ -150,7 +164,21 @@ When idle notices are unavailable, use each approved, active patrol to check for
 
 **Respond to idle notices.** Where available, subscribe to directly supervised local Claude Code sessions at role start and after launch with `notify_when_idle` and no message. On a notice or patrol, read the last message from the verified local session even if its terminal looks finished. Answer authorized questions promptly or route them under [Decisions and reporting](#decisions-and-reporting). Re-arm the one-shot notice when the session becomes busy again.
 
-**Maintain the timer.** Use the requested or previously approved interval (default 30 minutes). Without approval, offer a patrol at the first opportunity after blockers and language choice. Record the approval, interval, and checklist path. Point one timer at the current checklist, report its expiry, and renew it before expiry. At turn start, use `CronList` where available to restore the missing timer of an approved, active patrol. After a long busy period on an idle-only scheduler, check outstanding blockers before ending the turn.
+**Maintain the patrol timer.** Use the requested or previously approved interval (default 30 minutes). Without approval, offer a patrol at the first opportunity after blockers and language choice. Record the approval, interval, and checklist path.
+
+A patrol that finds nothing new still costs tokens and context, so the timer wakes the leader only after the interval has passed and the board has a new event. Run it as one background command whose exit wakes the session:
+
+```sh
+kander event list --limit 1 --json
+sleep 1800 && kander event tail --cursor <epoch>:<head_seq> --type 'task.created,task.moved,task.confirmed,claim.released,claim.taken_over,claim.observation_changed,request.*,residual.recorded,handoff.*,start_order.changed,start_authorization.scheduled_start_changed' --limit 1 --timeout 9000 --json
+```
+
+- **Cursor.** The first command gives `epoch` and `head_seq`. Take them immediately before a patrol reads the board, and arm the next timer with them after the leader has acted on the patrol. The second command also returns events that arrived before it started, so none is lost.
+- **Fallback.** Some failures produce no board event: a host that went down, a lapsed lease, or an executor that hangs while it still shows `working`. While work is [in flight](#finish-the-work-in-flight), pass `--timeout` as three hours minus the interval, in seconds and at least 60, so that a quiet period ends in one patrol. Without work in flight, omit `--timeout`.
+- **Exit.** Status 0 means a new event: run a patrol. Status 3 means that the quiet period ended: run a patrol that first checks lease status, host status, and the progress of each executor. Any other end is a failure: check the service, then arm the timer again. Pass the event line to the patrol instead of analyzing it.
+- **One timer.** Record its handle in leader state. Stop the old timer through that handle before arming a new one. At turn start, check through the handle that the timer of an approved, active patrol still runs, and arm it again from the last cursor when it is missing.
+- **Other waits.** A CI run, a deployment, or another wait outside the board gets its own background command that ends when the wait ends.
+- **Other shells and runners.** In PowerShell, use `Start-Sleep -Seconds 1800; kander event tail ...`. When a background exit cannot wake the session, use the runner's scheduler with the same interval, renew it before it expires, and start each firing with `kander event list --after-seq <head_seq> --order asc --type <same types> --limit 1 --json`. When `events` is empty and the fallback is not due, end the turn without any other action.
 
 **Run an approved patrol.** Give the checklist to one read-only sub-agent on the cheapest suitable model. Check:
 
@@ -158,11 +186,42 @@ When idle notices are unavailable, use each approved, active patrol to check for
 - Background waits over about 45 minutes. Check elapsed time, processes, and result files. For CI, use `gh run view <id> --json jobs` to identify when the jobs the card needs have finished.
 - Mainline CI, deployment drift and [readiness](references/deployment.md#deployment), and applicable v2 claim, request, and service health.
 - Request cards (`snippets/request-cards.md`). In `kander list --json backlog`, a card with `request` true awaits completion, awaits submitter answers, or awaits confirmation; read it with `kander show` to tell which. Arrange the completion of the first kind, relay open questions of the second kind to the submitter, and leave the third kind to the submitter. In `kander list --json todo`, a card with `request` true is confirmed and waits for a start instruction; report it as ready to start.
-- New open residual items (`kander residual list --json`). Triage them per `snippets/residual-triage.md`: write proposals, and write `--kind leader --decision <reference>` decisions only within a recorded user authorization, such as unattended mode. Report the items that need the user's decision; triage never blocks a card.
 
-Identify the responsible session and next step for each actionable change. Flag unavailable checks; a successful patrol with nothing actionable returns one line to the leader. The leader routes actions to the owner and updates state only when something affects follow-up. Retire any context-usage checks or handover thresholds from earlier patrol checklists and leader state. Keep routine all-clears local.
+A patrol does not grade residual items. Identify the responsible session and next step for each actionable change. Flag unavailable checks; a successful patrol with nothing actionable returns one line to the leader. The leader routes actions to the owner and updates state only when something affects follow-up. Retire any context-usage checks or handover thresholds from earlier patrol checklists and leader state. Keep routine all-clears local.
 
-**Stop an idle patrol.** When a check first confirms there is no work for the leader to advance, record the time in leader state. Keep that timestamp across routine all-clears, resume, and handover. Clear it whenever actionable work appears, including between patrols. At the first check that confirms the patrol has been idle for more than one hour, mark it inactive and cancel its timer. Keep pending decisions and open cards available for follow-up. When a message or event makes work actionable again, reactivate the patrol if its approval still applies.
+### Finish the work in flight
+
+Work is in flight while any of these exists: a card in `working`, `handed_off`, or `review`, a `todo` card that is cleared to start, a confirmed plan whose cards are not created yet, a running sub-agent, or a running deployment. A card or action that is held only for a user decision is not in flight.
+
+When the last work in flight finishes:
+
+1. **Grade.** [Grade the residual items](#grade-residual-items) once. Skip this when every open item already has a grade and nothing about it changed.
+2. **Look for new work.** Check request cards that await completion and the known peers of this project. Ask each live peer once, through its channel, whether it will still create cards. A peer whose session has ended creates none.
+3. **Stop or keep the timer.** When nobody will create more work, mark the patrol inactive and stop its timer immediately. Tell the user in one line, and say that a card created by a session unknown to the leader does not wake it. When a peer may still create cards or has not answered, keep the timer without `--timeout`; it costs nothing until the next event.
+
+An open question to the user does not keep the timer running. Keep pending decisions and open cards available for follow-up. When a message or event makes work actionable again, reactivate the patrol if its approval still applies.
+
+### Grade residual items
+
+Grading sorts the open items of the residual ledger into P0 to P3, closes the items that need no card, and asks the user about the rest. It runs in two cases:
+
+- The user writes the keyword `定级`, `【定级】`, or `grade residuals` in the leader session. It works at any time, also with work in flight.
+- The last work in flight finishes, as described above.
+
+1. Give one sub-agent the whole check under `snippets/residual-triage.md` "Grading". It returns the list for the user and the path of a decision file.
+2. Close the items that need no card, before asking and whatever the user answers later: `kander residual triage --file <decision file> --kind leader --decision <reference>`. After the keyword, the reference quotes the user's message with its author and date. For an automatic run, it cites `kander-rules`, `snippets/residual-triage.md` "Grading", and the current UTC date.
+3. Send the list, grouped from P0 to P3, with the closed items included. When an item needs a card, end the message with this question; otherwise say that no card is needed:
+
+   ```text
+   1. [L1] Create cards for the items that need one, and start them
+   2. [L2] Create these cards only, and leave them in backlog
+   3. [L3] Create no cards; the items stay open in the ledger
+   ```
+
+   The user may limit the answer to grades or item IDs. The answer is also the execution choice: L1 is intake option 2, and L2 is intake option 3.
+4. Have a sub-agent draft the chosen cards under [From feedback to a ready card](#from-feedback-to-a-ready-card), then record each covered item as `carded` with `--kind human`. Other items stay `open`. Record `no-action` with `--kind human` only when the user says to drop an item. Do not ask again about an unchanged item until the next keyword.
+
+In unattended mode, ask nothing: items that need a card follow [Keep follow-up work moving](#unattended-mode).
 
 ## Deployment, CI, and release
 
