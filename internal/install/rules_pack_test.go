@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -378,6 +379,11 @@ func TestInstallRulesPackageInvalidVersionFileStates(t *testing.T) {
 func TestInstallRulesPackageInterruptionAtEveryWritePoint(t *testing.T) {
 	stubVersionForTest(t, "2.1.0")
 
+	const (
+		userModifiedName    = "KANDER-GIT-RULES.md"
+		userModifiedContent = "# user local git rules\n"
+	)
+
 	pkg1 := buildRulesPackage(t, "2.1.0", 1, "2.1.0", map[string]string{
 		"KANDER-AGENTS.md":        "# r1 entry\n",
 		"KANDER-CODE-RULES.md":    "# r1 code\n",
@@ -385,7 +391,7 @@ func TestInstallRulesPackageInterruptionAtEveryWritePoint(t *testing.T) {
 	})
 	pkg2 := buildRulesPackage(t, "2.1.0", 2, "2.1.0", map[string]string{
 		"KANDER-AGENTS.md":        "# r2 entry\n",
-		"KANDER-GIT-RULES.md":     "# r2 git\n",
+		userModifiedName:          "# r2 git\n",
 		"snippets/pkg-only-r2.md": "# r2 extra\n",
 	})
 
@@ -393,6 +399,7 @@ func TestInstallRulesPackageInterruptionAtEveryWritePoint(t *testing.T) {
 	probeDir := config.InstallPaths{RulesDir: t.TempDir()}
 	_, err := InstallRulesPackage(t.Context(), probeDir, pkg1)
 	testassert.NoErr(t, err)
+	testkit.WriteFile(t, filepath.Join(probeDir.RulesDir, userModifiedName), userModifiedContent)
 
 	origAfter := rulesInstallAfterWriteHook
 	rulesInstallAfterWriteHook = func(step, path string) error {
@@ -403,6 +410,9 @@ func TestInstallRulesPackageInterruptionAtEveryWritePoint(t *testing.T) {
 	rulesInstallAfterWriteHook = origAfter
 	testassert.NoErr(t, err)
 	testassert.True(t, len(steps) >= 5, "expected multiple write points, got %v", steps)
+	testassert.True(t, slices.ContainsFunc(steps, func(s string) bool {
+		return strings.HasPrefix(s, "backup_file:")
+	}), "expected backup_file write point in %v", steps)
 
 	errInterrupted := errors.New("simulated interruption")
 	for cut := range len(steps) - 1 {
@@ -410,6 +420,7 @@ func TestInstallRulesPackageInterruptionAtEveryWritePoint(t *testing.T) {
 			paths := config.InstallPaths{RulesDir: t.TempDir()}
 			_, err := InstallRulesPackage(t.Context(), paths, pkg1)
 			testassert.NoErr(t, err)
+			testkit.WriteFile(t, filepath.Join(paths.RulesDir, userModifiedName), userModifiedContent)
 
 			count := 0
 			rulesInstallAfterWriteHook = func(step, path string) error {
@@ -428,15 +439,27 @@ func TestInstallRulesPackageInterruptionAtEveryWritePoint(t *testing.T) {
 
 			recoverEmbeddedLikeDoctor(t, paths)
 			assertMatchesEmbedded(t, paths, "snippets/pkg-only-r1.md", "snippets/pkg-only-r2.md")
-			testassert.Len(t, listBackups(t, paths.RulesDir), 0, "interruption at %s must not create backups for Kander-written files", steps[cut])
+			backups := listBackups(t, paths.RulesDir)
+			testassert.True(t, len(backups) >= 1, "interruption at %s must preserve user edit in backup", steps[cut])
+			for _, b := range backups {
+				testassert.True(t, strings.HasPrefix(filepath.Base(b), userModifiedName+".backup-"), "interruption at %s created backup %s for Kander-written file", steps[cut], b)
+				testassert.Eq(t, testkit.ReadFile(t, b), userModifiedContent, "backup content mismatch at %s", steps[cut])
+			}
 		})
 	}
 }
 
 func TestInstallRulesPackageIOFailureRecovery(t *testing.T) {
 	stubVersionForTest(t, "2.1.0")
+
+	const (
+		userModifiedName    = "KANDER-CODE-RULES.md"
+		userModifiedContent = "# user local code rules\n"
+	)
+
 	pkg := buildRulesPackage(t, "2.1.0", 1, "2.1.0", map[string]string{
 		"KANDER-AGENTS.md":      "# pkg entry\n",
+		userModifiedName:        "# pkg code\n",
 		"snippets/pkg-extra.md": "# pkg extra\n",
 	})
 
@@ -444,6 +467,7 @@ func TestInstallRulesPackageIOFailureRecovery(t *testing.T) {
 	probePaths := config.InstallPaths{RulesDir: t.TempDir()}
 	_, err := RepairRules(probePaths)
 	testassert.NoErr(t, err)
+	testkit.WriteFile(t, filepath.Join(probePaths.RulesDir, userModifiedName), userModifiedContent)
 	rulesInstallWriteHook = func(step, path string) error {
 		steps = append(steps, step+":"+filepath.Base(path))
 		return nil
@@ -452,6 +476,9 @@ func TestInstallRulesPackageIOFailureRecovery(t *testing.T) {
 	rulesInstallWriteHook = nil
 	testassert.NoErr(t, err)
 	testassert.True(t, len(steps) >= 4, "steps=%v", steps)
+	testassert.True(t, slices.ContainsFunc(steps, func(s string) bool {
+		return strings.HasPrefix(s, "backup_file:")
+	}), "expected backup_file write point in %v", steps)
 
 	errIO := errors.New("simulated io failure")
 	for failAt := range len(steps) {
@@ -459,6 +486,7 @@ func TestInstallRulesPackageIOFailureRecovery(t *testing.T) {
 			paths := config.InstallPaths{RulesDir: t.TempDir()}
 			_, err := RepairRules(paths)
 			testassert.NoErr(t, err)
+			testkit.WriteFile(t, filepath.Join(paths.RulesDir, userModifiedName), userModifiedContent)
 
 			count := 0
 			rulesInstallWriteHook = func(step, path string) error {
@@ -477,7 +505,12 @@ func TestInstallRulesPackageIOFailureRecovery(t *testing.T) {
 
 			recoverEmbeddedLikeDoctor(t, paths)
 			assertMatchesEmbedded(t, paths, "snippets/pkg-extra.md")
-			testassert.Len(t, listBackups(t, paths.RulesDir), 0)
+			backups := listBackups(t, paths.RulesDir)
+			testassert.True(t, len(backups) >= 1, "failure at %s must preserve user edit in backup", steps[failAt])
+			for _, b := range backups {
+				testassert.True(t, strings.HasPrefix(filepath.Base(b), userModifiedName+".backup-"), "failure at %s created backup %s for Kander-written file", steps[failAt], b)
+				testassert.Eq(t, testkit.ReadFile(t, b), userModifiedContent, "backup content mismatch at %s", steps[failAt])
+			}
 		})
 	}
 }
@@ -578,4 +611,102 @@ func TestKnownRuleRootFileNamesIncludesVersionLockAndRecordedFiles(t *testing.T)
 		testassert.True(t, slices.Contains(names, want), "missing %q in %v", want, names)
 	}
 	testassert.False(t, slices.Contains(names, "../escape.md"), "traversal path must not be included")
+}
+
+func TestReplaceModifiedRulesPreservesPendingStateAcrossFailedRepair(t *testing.T) {
+	stubVersionForTest(t, "2.1.0")
+	paths := config.InstallPaths{RulesDir: t.TempDir()}
+	_, err := RepairRules(paths)
+	testassert.NoErr(t, err)
+
+	const userFile = "snippets/verify-kander-server.md"
+	const userContent = "# user edited verify doc\n"
+	testkit.WriteFile(t, filepath.Join(paths.RulesDir, filepath.FromSlash(userFile)), userContent)
+
+	pkg := buildRulesPackage(t, "2.1.0", 1, "2.1.0", map[string]string{
+		"KANDER-AGENTS.md":     "# pkg entry\n",
+		"snippets/pkg-only.md": "# pkg only\n",
+		userFile:               "# pkg verify doc\n",
+	})
+
+	errInterrupted := errors.New("interrupted after pkg-only")
+	rulesInstallAfterWriteHook = func(step, path string) error {
+		if step == "write_rule" && filepath.Base(path) == "pkg-only.md" {
+			return errInterrupted
+		}
+		return nil
+	}
+	t.Cleanup(func() { rulesInstallAfterWriteHook = nil })
+
+	_, err = InstallRulesPackage(t.Context(), paths, pkg)
+	rulesInstallAfterWriteHook = nil
+	testassert.True(t, errors.Is(err, errInterrupted), "got %v", err)
+
+	before, err := InspectRules(paths)
+	testassert.NoErr(t, err)
+	testassert.DeepEq(t, before.Modified, []string{userFile})
+
+	replaced, err := ReplaceModifiedRules(paths, before.Modified)
+	testassert.NoErr(t, err)
+	testassert.Len(t, replaced.Failed, 0)
+	testassert.Len(t, replaced.Replaced, 1)
+
+	recoverEmbeddedLikeDoctor(t, paths)
+	assertMatchesEmbedded(t, paths, "snippets/pkg-only.md")
+
+	backups := listBackups(t, paths.RulesDir)
+	testassert.Len(t, backups, 1, "expected only one backup for user file, got %v", backups)
+	testassert.True(t, strings.HasPrefix(filepath.Base(backups[0]), "verify-kander-server.md.backup-"), "unexpected backup %v", backups)
+	testassert.Eq(t, testkit.ReadFile(t, backups[0]), userContent)
+}
+
+func TestInstallRulesPackageCompletesAfterContextCanceledDuringWrite(t *testing.T) {
+	stubVersionForTest(t, "2.1.0")
+	paths := config.InstallPaths{RulesDir: t.TempDir()}
+	_, err := RepairRules(paths)
+	testassert.NoErr(t, err)
+
+	overrides := map[string]string{
+		"KANDER-AGENTS.md":      "# pkg entry\n",
+		"KANDER-CODE-RULES.md":  "# pkg code\n",
+		"KANDER-GIT-RULES.md":   "# pkg git\n",
+		"snippets/pkg-extra.md": "# pkg extra\n",
+	}
+	pkg := buildRulesPackage(t, "2.1.0", 1, "2.1.0", overrides)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	canceled := false
+	stepsAfterCancel := 0
+	rulesInstallAfterWriteHook = func(step, _ string) error {
+		if canceled {
+			stepsAfterCancel++
+			return nil
+		}
+		if step == "write_rule" {
+			cancel()
+			canceled = true
+		}
+		return nil
+	}
+	t.Cleanup(func() { rulesInstallAfterWriteHook = nil })
+
+	res, err := InstallRulesPackage(ctx, paths, pkg)
+	rulesInstallAfterWriteHook = nil
+	testassert.NoErr(t, err)
+	testassert.True(t, canceled, "expected first write_rule step to cancel context")
+	testassert.True(t, errors.Is(ctx.Err(), context.Canceled), "expected canceled context, got %v", ctx.Err())
+	testassert.True(t, stepsAfterCancel > 0, "expected remaining writes to run after cancellation")
+	testassert.Eq(t, res.Version.DisplayVersion(), "2.1.0-r1")
+
+	active, err := ActiveRulesSource(paths)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, active.Kind, RulesSourcePackage)
+	testassert.NotNil(t, active.Version)
+	testassert.Eq(t, active.Version.DisplayVersion(), "2.1.0-r1")
+	for name, want := range overrides {
+		got := testkit.ReadFile(t, filepath.Join(paths.RulesDir, filepath.FromSlash(name)))
+		testassert.Eq(t, got, want, "file %s mismatch", name)
+	}
 }

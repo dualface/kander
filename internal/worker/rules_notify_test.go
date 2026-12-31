@@ -3,17 +3,21 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -320,4 +324,364 @@ func TestRulesUpdateUnsupportedInstallsDevAndStore(t *testing.T) {
 	_, _, err = storeAgent.beat(t.Context(), hs.URL)
 	testassert.NoErr(t, err)
 	testassert.Len(t, srv.getReports(), 1)
+}
+
+func TestRulesUpdatePendingNotificationsMergeAcrossConsecutivePackages(t *testing.T) {
+	stubWorkerVersion(t, "2.0.8")
+	home := filepath.Join(t.TempDir(), "client")
+	testassert.NoErr(t, os.MkdirAll(home, 0o700))
+	rulesDir := seedEmbeddedRulesDir(t)
+
+	pkg1Name, archive1, sum1 := buildWorkerRulesArchive(t, "2.0.8", 1, "2.0.8", "r1", map[string]string{
+		"KANDER-CODE-RULES.md": "# r1 code\n",
+	})
+	pkg2Name, archive2, sum2 := buildWorkerRulesArchive(t, "2.0.8", 2, "2.0.8", "r2", map[string]string{
+		"KANDER-CODE-RULES.md": "# r1 code\n",
+		"KANDER-GIT-RULES.md":  "# r2 git\n",
+	})
+
+	srv, hs := newFakeRulesServer(t)
+	srv.pkgData[pkg1Name] = archive1
+	srv.pkgData[pkg2Name] = archive2
+	srv.taskStates["20261231-notified-task"] = "working"
+	srv.taskStates["20261231-deferred-task"] = "working"
+	srv.transientFailTasks["20261231-deferred-task"] = true
+	srv.offer = api.RulesOffer{
+		Enabled: true,
+		Status:  api.RulesOfferAvailable,
+		Package: &api.RulesPackageSummary{Name: pkg1Name, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive1)), SHA256: sum1},
+	}
+
+	for _, taskID := range []string{"20261231-notified-task", "20261231-deferred-task"} {
+		testassert.NoErr(t, remote.WriteCredential(home, remote.Credential{
+			ServerURL:   hs.URL,
+			ClientID:    "c-host",
+			ProjectID:   "p-1",
+			TaskID:      taskID,
+			ExecutionID: "ex-" + taskID,
+			Generation:  1,
+			Token:       "tok",
+			Window:      "herdr-core:t1",
+			Session:     "agyc s-" + taskID,
+		}))
+	}
+
+	agent := newTestRulesHost(t, home, rulesDir, nil)
+	_, _, err := agent.beat(t.Context(), hs.URL)
+	testassert.NoErr(t, err)
+	agent.rules.notifyPending(t.Context())
+
+	testassert.Len(t, srv.getTaskNotes("20261231-notified-task"), 1)
+	testassert.True(t, strings.Contains(srv.getTaskNotes("20261231-notified-task")[0].Message, "KANDER-CODE-RULES.md"))
+	testassert.Len(t, srv.getTaskNotes("20261231-deferred-task"), 0)
+
+	srv.mu.Lock()
+	srv.offer = api.RulesOffer{
+		Enabled: true,
+		Status:  api.RulesOfferAvailable,
+		Package: &api.RulesPackageSummary{Name: pkg2Name, RulesVersion: "2.0.8", Revision: 2, MinKanderVersion: "2.0.8", Size: int64(len(archive2)), SHA256: sum2},
+	}
+	srv.mu.Unlock()
+
+	_, _, err = agent.beat(t.Context(), hs.URL)
+	testassert.NoErr(t, err)
+
+	reports := srv.getReports()
+	testassert.Len(t, reports, 2)
+	testassert.DeepEq(t, reports[1].ChangedFiles, []string{"KANDER-GIT-RULES.md"})
+
+	srv.mu.Lock()
+	srv.transientFailTasks["20261231-deferred-task"] = false
+	srv.mu.Unlock()
+
+	agent.rules.notifyPending(t.Context())
+
+	deferredNotes := srv.getTaskNotes("20261231-deferred-task")
+	testassert.Len(t, deferredNotes, 1)
+	testassert.True(t, strings.Contains(deferredNotes[0].Message, "2.0.8-r2"), deferredNotes[0].Message)
+	testassert.True(t, strings.Contains(deferredNotes[0].Message, "KANDER-CODE-RULES.md"), "missing r1 change: %s", deferredNotes[0].Message)
+	testassert.True(t, strings.Contains(deferredNotes[0].Message, "KANDER-GIT-RULES.md"), "missing r2 change: %s", deferredNotes[0].Message)
+
+	notifiedNotes := srv.getTaskNotes("20261231-notified-task")
+	testassert.Len(t, notifiedNotes, 2)
+	testassert.True(t, strings.Contains(notifiedNotes[1].Message, "2.0.8-r2"), notifiedNotes[1].Message)
+	testassert.True(t, strings.Contains(notifiedNotes[1].Message, "KANDER-GIT-RULES.md"), notifiedNotes[1].Message)
+	testassert.False(t, strings.Contains(notifiedNotes[1].Message, "KANDER-CODE-RULES.md"), "already-notified task must not re-receive r1 file: %s", notifiedNotes[1].Message)
+}
+
+func TestRulesUpdateCredentialScanFailureRetainsPendingNotifyUntilRecovery(t *testing.T) {
+	stubWorkerVersion(t, "2.0.8")
+	pkgName, archive, sum := buildWorkerRulesArchive(t, "2.0.8", 1, "2.0.8", "r1", map[string]string{
+		"KANDER-CODE-RULES.md": "# r1 code\n",
+	})
+
+	t.Run("recovers after pre and post scan failures", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "client")
+		testassert.NoErr(t, os.MkdirAll(home, 0o700))
+		rulesDir := seedEmbeddedRulesDir(t)
+
+		srv, hs := newFakeRulesServer(t)
+		srv.pkgData[pkgName] = archive
+		srv.taskStates["20261231-active-task"] = "working"
+		srv.offer = api.RulesOffer{
+			Enabled: true,
+			Status:  api.RulesOfferAvailable,
+			Package: &api.RulesPackageSummary{Name: pkgName, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive)), SHA256: sum},
+		}
+		testassert.NoErr(t, remote.WriteCredential(home, remote.Credential{
+			ServerURL:   hs.URL,
+			ClientID:    "c-host",
+			ProjectID:   "p-1",
+			TaskID:      "20261231-active-task",
+			ExecutionID: "ex-1",
+			Generation:  1,
+			Token:       "tok",
+			Window:      "herdr-core:t1",
+			Session:     "agyc s1",
+		}))
+
+		var failScan atomic.Bool
+		failScan.Store(true)
+		agent := newTestRulesHost(t, home, rulesDir, nil)
+		agent.rules.scanFn = func(h string) ([]remote.Credential, error) {
+			if failScan.Load() {
+				return nil, errors.New("simulated credential read error")
+			}
+			return remote.Credentials(h)
+		}
+
+		_, _, err := agent.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+
+		agent.rules.mu.Lock()
+		testassert.NotNil(t, agent.rules.state.Installed)
+		testassert.False(t, agent.rules.state.Installed.NotifyCompleted, "NotifyCompleted must remain false when both credential scans fail")
+		agent.rules.mu.Unlock()
+
+		agent.rules.notifyPending(t.Context())
+		testassert.Len(t, srv.getNotes(), 0)
+
+		failScan.Store(false)
+		agent.rules.notifyPending(t.Context())
+
+		notes := srv.getTaskNotes("20261231-active-task")
+		testassert.Len(t, notes, 1)
+		testassert.True(t, strings.Contains(notes[0].Message, "KANDER-CODE-RULES.md"), notes[0].Message)
+		agent.rules.mu.Lock()
+		testassert.True(t, agent.rules.state.Installed.NotifyCompleted)
+		agent.rules.mu.Unlock()
+	})
+
+	t.Run("marks completed when no active tasks exist", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "client-empty")
+		testassert.NoErr(t, os.MkdirAll(home, 0o700))
+		rulesDir := seedEmbeddedRulesDir(t)
+
+		srv, hs := newFakeRulesServer(t)
+		srv.pkgData[pkgName] = archive
+		srv.offer = api.RulesOffer{
+			Enabled: true,
+			Status:  api.RulesOfferAvailable,
+			Package: &api.RulesPackageSummary{Name: pkgName, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive)), SHA256: sum},
+		}
+
+		agent := newTestRulesHost(t, home, rulesDir, nil)
+		_, _, err := agent.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+
+		agent.rules.mu.Lock()
+		testassert.NotNil(t, agent.rules.state.Installed)
+		testassert.True(t, agent.rules.state.Installed.NotifyCompleted)
+		agent.rules.mu.Unlock()
+	})
+}
+
+func TestRulesUpdateActiveSourceErrorRespectsBackoffAndLogDedup(t *testing.T) {
+	stubWorkerVersion(t, "2.0.8")
+	home := filepath.Join(t.TempDir(), "client")
+	rulesDir := seedEmbeddedRulesDir(t)
+	pkgName, archive, sum := buildWorkerRulesArchive(t, "2.0.8", 1, "2.0.8", "r1", map[string]string{
+		"KANDER-CODE-RULES.md": "# r1\n",
+	})
+
+	t0 := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	now := t0
+	var nowMu sync.Mutex
+	getNow := func() time.Time { nowMu.Lock(); defer nowMu.Unlock(); return now }
+	advance := func(d time.Duration) { nowMu.Lock(); now = now.Add(d); nowMu.Unlock() }
+
+	srv, hs := newFakeRulesServer(t)
+	srv.pkgData[pkgName] = archive
+	srv.offer = api.RulesOffer{
+		Enabled: true,
+		Status:  api.RulesOfferAvailable,
+		Package: &api.RulesPackageSummary{Name: pkgName, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive)), SHA256: sum},
+	}
+
+	var (
+		logBuf     syncBuffer
+		failActive atomic.Bool
+	)
+	failActive.Store(true)
+
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	agent := newTestRulesHost(t, home, rulesDir, func(o *Options) {
+		o.Now = getNow
+		o.Logger = logger
+		o.rulesActiveSource = func(paths config.InstallPaths) (install.RulesSource, error) {
+			if failActive.Load() {
+				return install.RulesSource{Kind: install.RulesSourceEmbedded}, errors.New("rules state unreadable")
+			}
+			return install.ActiveRulesSource(paths)
+		}
+	})
+	agent.log = logger
+	agent.rules.log = logger
+
+	_, _, err := agent.beat(t.Context(), hs.URL)
+	testassert.NoErr(t, err)
+
+	failKey := rulesFailureKey{packageName: pkgName, sha256: sum, runningVersion: "2.0.8"}
+	for range 8 {
+		advance(5 * time.Second)
+		_, _, err = agent.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+	}
+
+	logged := logBuf.String()
+	warnCount := strings.Count(logged, "rules package update failed")
+	testassert.Eq(t, warnCount, 1, "expected 1 warning during backoff window, got %d:\n%s", warnCount, logged)
+
+	agent.rules.mu.Lock()
+	entry := agent.rules.failures[failKey]
+	agent.rules.mu.Unlock()
+	testassert.Eq(t, entry.backoff, time.Minute)
+	testassert.Eq(t, entry.nextRetry, t0.Add(time.Minute))
+
+	failActive.Store(false)
+	advance(10 * time.Second)
+	_, _, err = agent.beat(t.Context(), hs.URL)
+	testassert.NoErr(t, err)
+	activeBefore, err := install.ActiveRulesSource(config.InstallPaths{RulesDir: rulesDir})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, activeBefore.Kind, install.RulesSourceEmbedded)
+
+	advance(10 * time.Second)
+	_, _, err = agent.beat(t.Context(), hs.URL)
+	testassert.NoErr(t, err)
+
+	activeAfter, err := install.ActiveRulesSource(config.InstallPaths{RulesDir: rulesDir})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, activeAfter.Kind, install.RulesSourcePackage)
+	testassert.Eq(t, activeAfter.Version.DisplayVersion(), "2.0.8-r1")
+}
+
+func TestRulesUpdateCredentialScanFailureCarryOverAcrossConsecutivePackages(t *testing.T) {
+	stubWorkerVersion(t, "2.0.8")
+	pkg1Name, archive1, sum1 := buildWorkerRulesArchive(t, "2.0.8", 1, "2.0.8", "r1", map[string]string{
+		"KANDER-CODE-RULES.md": "# r1 code\n",
+	})
+	pkg2LeaderName, archive2Leader, sum2Leader := buildWorkerRulesArchive(t, "2.0.8", 2, "2.0.8", "r2 leader only", map[string]string{
+		"KANDER-CODE-RULES.md":    "# r1 code\n",
+		"leader/KANDER-LEADER.md": "# r2 leader\n",
+	})
+	pkg2RelevantName, archive2Relevant, sum2Relevant := buildWorkerRulesArchive(t, "2.0.8", 2, "2.0.8", "r2 git", map[string]string{
+		"KANDER-CODE-RULES.md": "# r1 code\n",
+		"KANDER-GIT-RULES.md":  "# r2 git\n",
+	})
+
+	runCase := func(t *testing.T, pkg2Name string, archive2 []byte, sum2 string, wantReport2 []string, wantInNote []string, forbidInNote []string) {
+		t.Helper()
+		home := filepath.Join(t.TempDir(), "client")
+		testassert.NoErr(t, os.MkdirAll(home, 0o700))
+		rulesDir := seedEmbeddedRulesDir(t)
+
+		srv, hs := newFakeRulesServer(t)
+		srv.pkgData[pkg1Name] = archive1
+		srv.pkgData[pkg2Name] = archive2
+		srv.taskStates["20261231-active-task"] = "working"
+		srv.offer = api.RulesOffer{
+			Enabled: true,
+			Status:  api.RulesOfferAvailable,
+			Package: &api.RulesPackageSummary{Name: pkg1Name, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive1)), SHA256: sum1},
+		}
+		testassert.NoErr(t, remote.WriteCredential(home, remote.Credential{
+			ServerURL:   hs.URL,
+			ClientID:    "c-host",
+			ProjectID:   "p-1",
+			TaskID:      "20261231-active-task",
+			ExecutionID: "ex-1",
+			Generation:  1,
+			Token:       "tok",
+			Window:      "herdr-core:t1",
+			Session:     "agyc s1",
+		}))
+
+		var failScan atomic.Bool
+		failScan.Store(true)
+		agent := newTestRulesHost(t, home, rulesDir, nil)
+		agent.rules.scanFn = func(h string) ([]remote.Credential, error) {
+			if failScan.Load() {
+				return nil, errors.New("simulated credential read error")
+			}
+			return remote.Credentials(h)
+		}
+
+		_, _, err := agent.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+
+		srv.mu.Lock()
+		srv.offer = api.RulesOffer{
+			Enabled: true,
+			Status:  api.RulesOfferAvailable,
+			Package: &api.RulesPackageSummary{Name: pkg2Name, RulesVersion: "2.0.8", Revision: 2, MinKanderVersion: "2.0.8", Size: int64(len(archive2)), SHA256: sum2},
+		}
+		srv.mu.Unlock()
+
+		_, _, err = agent.beat(t.Context(), hs.URL)
+		testassert.NoErr(t, err)
+
+		reports := srv.getReports()
+		testassert.Len(t, reports, 2)
+		testassert.DeepEq(t, reports[1].ChangedFiles, wantReport2)
+
+		agent.rules.mu.Lock()
+		testassert.NotNil(t, agent.rules.state.Installed)
+		testassert.False(t, agent.rules.state.Installed.NotifyCompleted)
+		testassert.True(t, agent.rules.state.Installed.NotifyNeedsScan)
+		agent.rules.mu.Unlock()
+
+		failScan.Store(false)
+		agent.rules.notifyPending(t.Context())
+
+		notes := srv.getTaskNotes("20261231-active-task")
+		testassert.Len(t, notes, 1)
+		testassert.True(t, strings.Contains(notes[0].Message, "2.0.8-r2"), notes[0].Message)
+		for _, want := range wantInNote {
+			testassert.True(t, strings.Contains(notes[0].Message, want), "missing %s in note:\n%s", want, notes[0].Message)
+		}
+		for _, forbid := range forbidInNote {
+			testassert.False(t, strings.Contains(notes[0].Message, forbid), "unexpected %s in note:\n%s", forbid, notes[0].Message)
+		}
+
+		agent.rules.mu.Lock()
+		testassert.True(t, agent.rules.state.Installed.NotifyCompleted)
+		testassert.False(t, agent.rules.state.Installed.NotifyNeedsScan)
+		testassert.Len(t, agent.rules.state.Installed.PendingScanFiles, 0)
+		agent.rules.mu.Unlock()
+	}
+
+	t.Run("r2 only leader change preserves r1 unscanned files", func(t *testing.T) {
+		runCase(t, pkg2LeaderName, archive2Leader, sum2Leader,
+			[]string{"leader/KANDER-LEADER.md"},
+			[]string{"KANDER-CODE-RULES.md"},
+			[]string{"leader/"})
+	})
+
+	t.Run("r2 relevant change with scan failure merges r1 and r2 files", func(t *testing.T) {
+		runCase(t, pkg2RelevantName, archive2Relevant, sum2Relevant,
+			[]string{"KANDER-GIT-RULES.md"},
+			[]string{"KANDER-CODE-RULES.md", "KANDER-GIT-RULES.md"},
+			nil)
+	})
 }

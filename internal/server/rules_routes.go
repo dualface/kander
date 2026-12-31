@@ -237,16 +237,18 @@ func (s *Server) hostRulesRoute(r *http.Request) outcome {
 			Revision:     req.Installed.Revision,
 			ChangedFiles: slices.Clone(req.ChangedFiles),
 		}
+		if s.rules.state.PendingEvents == nil {
+			s.rules.state.PendingEvents = map[string]pendingRulesEvent{}
+		}
+		key := pendingRulesEventKey(req.ClientID, req.Package)
+		if _, exists := s.rules.state.PendingEvents[key]; !exists {
+			s.rules.state.PendingEvents[key] = evData
+		}
 		if hasHost && len(host.Projects) > 0 {
 			emitNow = true
 			emitProjects = slices.Clone(host.Projects)
 			emitHostName = cmp.Or(host.Name, req.Name)
-			emitEventData = evData
-		} else {
-			key := pendingRulesEventKey(req.ClientID, req.Package)
-			if _, exists := s.rules.state.PendingEvents[key]; !exists {
-				s.rules.state.PendingEvents[key] = evData
-			}
+			emitEventData = s.rules.state.PendingEvents[key]
 		}
 	}
 	if err := s.writeRulesUpdatesStateLocked(); err != nil {

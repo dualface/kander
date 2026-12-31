@@ -46,6 +46,8 @@ type rulesInstalledRecord struct {
 	AckedServers         []string            `json:"acked_servers,omitempty"`
 	Notified             []string            `json:"notified,omitempty"`
 	PendingNotifications []rulesNotifyTarget `json:"pending_notifications,omitempty"`
+	NotifyNeedsScan      bool                `json:"notify_needs_scan,omitzero"`
+	PendingScanFiles     []string            `json:"pending_scan_files,omitempty"`
 	NotifyCompleted      bool                `json:"notify_completed,omitzero"`
 }
 
@@ -212,6 +214,16 @@ func (u *rulesUpdater) reconcileActiveRecord(active install.RulesSource) bool {
 	}
 	if u.state.Staging.matchesActive(active) {
 		promoted := *u.state.Staging
+		relevant := notifyRelevantFiles(promoted.ChangedFiles)
+		promoted.PendingNotifications = withNotifyFiles(promoted.PendingNotifications, relevant)
+		if promoted.NotifyNeedsScan && len(relevant) > 0 {
+			promoted.PendingScanFiles = mergeSortedUnique(promoted.PendingScanFiles, relevant)
+		}
+		nextScanned := !promoted.NotifyNeedsScan && len(relevant) > 0
+		carryOverPendingNotifications(u.state.Installed, &promoted, nextScanned)
+		if len(promoted.PendingNotifications) > 0 || promoted.NotifyNeedsScan {
+			promoted.NotifyCompleted = false
+		}
 		u.state.Installed = &promoted
 		u.state.Staging = nil
 		if err := u.persistStateLocked(); err != nil {
@@ -326,7 +338,12 @@ func (u *rulesUpdater) syncBeforeHeartbeat(ctx context.Context, log *slog.Logger
 		return false
 	}
 
+	failKey := rulesFailureKey{packageName: offer.Package.Name, sha256: offer.Package.SHA256, runningVersion: running}
 	if activeErr != nil {
+		if entry, blocked := u.checkBackoff(failKey); blocked {
+			u.reportBlockedFailure(ctx, log, c, clientID, hostName, workerID, running, active, offer.Package, entry, remaining)
+			return false
+		}
 		u.recordAndReportFailure(ctx, log, c, clientID, hostName, workerID, running, active, offer.Package, api.RulesCodeWriteFailed, activeErr.Error(), remaining)
 		return false
 	}
@@ -336,19 +353,8 @@ func (u *rulesUpdater) syncBeforeHeartbeat(ctx context.Context, log *slog.Logger
 		return false
 	}
 
-	failKey := rulesFailureKey{packageName: offer.Package.Name, sha256: offer.Package.SHA256, runningVersion: running}
 	if entry, blocked := u.checkBackoff(failKey); blocked {
-		u.reportOnce(ctx, log, c, api.HostRulesReport{
-			ClientID:      clientID,
-			Name:          hostName,
-			WorkerID:      workerID,
-			KanderVersion: running,
-			Package:       offer.Package.Name,
-			Result:        api.RulesResultFailed,
-			Code:          entry.code,
-			Message:       sanitizeReportMessage(entry.message),
-			Installed:     activeInstalledVersion(active),
-		}, offer.Package.SHA256, remaining)
+		u.reportBlockedFailure(ctx, log, c, clientID, hostName, workerID, running, active, offer.Package, entry, remaining)
 		return false
 	}
 
@@ -404,6 +410,10 @@ func (u *rulesUpdater) downloadAndInstallLocked(
 ) (installedNow bool, doneEarly bool) {
 	active, activeErr := u.activeFn(paths)
 	if activeErr != nil {
+		if entry, blocked := u.checkBackoff(failKey); blocked {
+			u.reportBlockedFailure(ctx, log, c, clientID, hostName, workerID, running, active, offerPkg, entry, remaining)
+			return false, true
+		}
 		u.recordAndReportFailure(ctx, log, c, clientID, hostName, workerID, running, active, offerPkg, api.RulesCodeWriteFailed, activeErr.Error(), remaining)
 		return false, true
 	}
@@ -411,17 +421,7 @@ func (u *rulesUpdater) downloadAndInstallLocked(
 		return false, true
 	}
 	if entry, blocked := u.checkBackoff(failKey); blocked {
-		u.reportOnce(ctx, log, c, api.HostRulesReport{
-			ClientID:      clientID,
-			Name:          hostName,
-			WorkerID:      workerID,
-			KanderVersion: running,
-			Package:       offerPkg.Name,
-			Result:        api.RulesResultFailed,
-			Code:          entry.code,
-			Message:       sanitizeReportMessage(entry.message),
-			Installed:     activeInstalledVersion(active),
-		}, offerPkg.SHA256, remaining)
+		u.reportBlockedFailure(ctx, log, c, clientID, hostName, workerID, running, active, offerPkg, entry, remaining)
 		return false, true
 	}
 
@@ -460,8 +460,9 @@ func (u *rulesUpdater) downloadAndInstallLocked(
 	}
 
 	preChanged := computeChangedFiles(paths, pkg)
-	preTargets := u.snapshotNotifyTargets(preChanged)
-	hadSameSHA, stageErr := u.stageInstallState(offerPkg.Name, pkg, preChanged, preTargets)
+	preTargets, preScanErr := u.snapshotNotifyTargets(preChanged)
+	preScannedOK := len(notifyRelevantFiles(preChanged)) > 0 && preScanErr == nil
+	hadSameSHA, stageErr := u.stageInstallState(offerPkg.Name, pkg, preChanged, preTargets, preScanErr != nil)
 	if stageErr != nil {
 		u.recordAndReportFailure(ctx, log, c, clientID, hostName, workerID, running, active, offerPkg, api.RulesCodeWriteFailed, stageErr.Error(), remaining)
 		return false, true
@@ -485,8 +486,9 @@ func (u *rulesUpdater) downloadAndInstallLocked(
 
 	u.clearFailure(failKey)
 	actualChanged := mergeSortedUnique(res.Added, res.Updated, res.Removed)
-	postTargets := u.snapshotNotifyTargets(actualChanged)
-	if err := u.finalizeInstallState(pkg.SHA256, hadSameSHA, actualChanged, postTargets); err != nil {
+	postTargets, postScanErr := u.snapshotNotifyTargets(actualChanged)
+	scanOK := preScannedOK || postScanErr == nil
+	if err := u.finalizeInstallState(pkg.SHA256, hadSameSHA, actualChanged, postTargets, scanOK); err != nil {
 		log.Warn("rules-update.json could not be updated after install", "error", err)
 	}
 	log.Info("rules package installed", "package", offerPkg.Name, "version", pkg.Manifest.DisplayVersion(), "changed", len(actualChanged))
@@ -665,6 +667,29 @@ func (u *rulesUpdater) clearFailure(key rulesFailureKey) {
 	u.mu.Unlock()
 }
 
+func (u *rulesUpdater) reportBlockedFailure(
+	ctx context.Context,
+	log *slog.Logger,
+	c *client.Client,
+	clientID, hostName, workerID, running string,
+	active install.RulesSource,
+	offerPkg *api.RulesPackageSummary,
+	entry rulesFailureEntry,
+	remaining func() time.Duration,
+) {
+	u.reportOnce(ctx, log, c, api.HostRulesReport{
+		ClientID:      clientID,
+		Name:          hostName,
+		WorkerID:      workerID,
+		KanderVersion: running,
+		Package:       offerPkg.Name,
+		Result:        api.RulesResultFailed,
+		Code:          entry.code,
+		Message:       sanitizeReportMessage(entry.message),
+		Installed:     activeInstalledVersion(active),
+	}, offerPkg.SHA256, remaining)
+}
+
 func (u *rulesUpdater) recordAndReportFailure(
 	ctx context.Context,
 	log *slog.Logger,
@@ -707,20 +732,29 @@ func (u *rulesUpdater) recordAndReportFailure(
 	}, offerPkg.SHA256, remaining)
 }
 
-func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package, preChanged []string, targets []rulesNotifyTarget) (bool, error) {
+func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package, preChanged []string, targets []rulesNotifyTarget, scanFailed bool) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	hadSameSHA := u.state.Staging != nil &&
 		u.state.Staging.PackageSHA256 == pkg.SHA256 &&
 		u.state.Staging.RulesVersion == pkg.Manifest.RulesVersion &&
 		u.state.Staging.Revision == pkg.Manifest.Revision
+	preRelevant := notifyRelevantFiles(preChanged)
 	if hadSameSHA {
 		u.state.Staging.ChangedFiles = mergeSortedUnique(u.state.Staging.ChangedFiles, preChanged)
 		u.state.Staging.PendingNotifications = mergeNotifyTargets(u.state.Staging.PendingNotifications, targets, u.state.Staging.Notified)
-		if len(u.state.Staging.PendingNotifications) > 0 {
+		if scanFailed {
+			u.state.Staging.NotifyNeedsScan = true
+			u.state.Staging.PendingScanFiles = mergeSortedUnique(u.state.Staging.PendingScanFiles, preRelevant)
+		}
+		if len(u.state.Staging.PendingNotifications) > 0 || u.state.Staging.NotifyNeedsScan {
 			u.state.Staging.NotifyCompleted = false
 		}
 	} else {
+		var pendingScanFiles []string
+		if scanFailed {
+			pendingScanFiles = slices.Clone(preRelevant)
+		}
 		u.state.Staging = &rulesInstalledRecord{
 			Package:              pkgName,
 			RulesVersion:         pkg.Manifest.RulesVersion,
@@ -728,13 +762,15 @@ func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package,
 			PackageSHA256:        pkg.SHA256,
 			ChangedFiles:         slices.Clone(preChanged),
 			PendingNotifications: targets,
-			NotifyCompleted:      len(targets) == 0 && len(notifyRelevantFiles(preChanged)) == 0,
+			NotifyNeedsScan:      scanFailed,
+			PendingScanFiles:     pendingScanFiles,
+			NotifyCompleted:      !scanFailed && len(targets) == 0 && len(preRelevant) == 0,
 		}
 	}
 	return hadSameSHA, u.persistStateLocked()
 }
 
-func (u *rulesUpdater) finalizeInstallState(pkgSHA string, hadSameSHA bool, actualChanged []string, postTargets []rulesNotifyTarget) error {
+func (u *rulesUpdater) finalizeInstallState(pkgSHA string, hadSameSHA bool, actualChanged []string, postTargets []rulesNotifyTarget, scanOK bool) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.state.Staging == nil || u.state.Staging.PackageSHA256 != pkgSHA {
@@ -746,13 +782,29 @@ func (u *rulesUpdater) finalizeInstallState(pkgSHA string, hadSameSHA bool, actu
 	} else {
 		rec.ChangedFiles = slices.Clone(actualChanged)
 	}
-	if len(notifyRelevantFiles(rec.ChangedFiles)) == 0 {
+	relevant := notifyRelevantFiles(rec.ChangedFiles)
+	nextScanned := false
+	if len(relevant) == 0 {
 		rec.PendingNotifications = nil
-		rec.NotifyCompleted = true
+		rec.NotifyNeedsScan = false
+		rec.PendingScanFiles = nil
 	} else {
-		rec.PendingNotifications = mergeNotifyTargets(rec.PendingNotifications, postTargets, rec.Notified)
-		rec.NotifyCompleted = len(rec.PendingNotifications) == 0
+		rec.PendingNotifications = mergeNotifyTargets(
+			withNotifyFiles(rec.PendingNotifications, relevant),
+			withNotifyFiles(postTargets, relevant),
+			rec.Notified,
+		)
+		if scanOK {
+			rec.NotifyNeedsScan = false
+			rec.PendingScanFiles = nil
+			nextScanned = true
+		} else {
+			rec.NotifyNeedsScan = true
+			rec.PendingScanFiles = slices.Clone(relevant)
+		}
 	}
+	carryOverPendingNotifications(u.state.Installed, &rec, nextScanned)
+	rec.NotifyCompleted = len(rec.PendingNotifications) == 0 && !rec.NotifyNeedsScan
 	u.state.Installed = &rec
 	u.state.Staging = nil
 	return u.persistStateLocked()

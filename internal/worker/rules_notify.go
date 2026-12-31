@@ -17,11 +17,12 @@ import (
 )
 
 type rulesNotifyTarget struct {
-	ServerURL  string `json:"server_url"`
-	ClientID   string `json:"client_id"`
-	ProjectID  string `json:"project_id"`
-	TaskID     string `json:"task_id"`
-	Generation uint64 `json:"generation"`
+	ServerURL    string   `json:"server_url"`
+	ClientID     string   `json:"client_id"`
+	ProjectID    string   `json:"project_id"`
+	TaskID       string   `json:"task_id"`
+	Generation   uint64   `json:"generation"`
+	ChangedFiles []string `json:"changed_files,omitempty"`
 }
 
 func (t rulesNotifyTarget) key() string {
@@ -57,7 +58,7 @@ func (u *rulesUpdater) wakeNotify() {
 
 func (u *rulesUpdater) maybeWakeNotify() {
 	u.mu.Lock()
-	pending := u.state.Installed != nil && (len(u.state.Installed.PendingNotifications) > 0 || !u.state.Installed.NotifyCompleted)
+	pending := u.state.Installed != nil && (len(u.state.Installed.PendingNotifications) > 0 || !u.state.Installed.NotifyCompleted || u.state.Installed.NotifyNeedsScan)
 	running := u.notifyRunning
 	u.mu.Unlock()
 	if pending && running {
@@ -65,16 +66,16 @@ func (u *rulesUpdater) maybeWakeNotify() {
 	}
 }
 
-func (u *rulesUpdater) snapshotNotifyTargets(changedFiles []string) []rulesNotifyTarget {
+func (u *rulesUpdater) snapshotNotifyTargets(changedFiles []string) ([]rulesNotifyTarget, error) {
 	if u.o.Home == "" || len(notifyRelevantFiles(changedFiles)) == 0 {
-		return nil
+		return nil, nil
 	}
 	creds, err := u.scanFn(u.o.Home)
 	if err != nil {
 		u.log.Warn("execution credentials could not be read for rules notification", "error", err)
-		return nil
+		return nil, err
 	}
-	return eligibleNotifyTargets(creds)
+	return eligibleNotifyTargets(creds), nil
 }
 
 func eligibleNotifyTargets(creds []remote.Credential) []rulesNotifyTarget {
@@ -108,30 +109,102 @@ func eligibleNotifyTargets(creds []remote.Credential) []rulesNotifyTarget {
 	return out
 }
 
+func targetPendingFiles(t rulesNotifyTarget, recChanged []string) []string {
+	if files := notifyRelevantFiles(t.ChangedFiles); len(files) > 0 {
+		return files
+	}
+	return notifyRelevantFiles(recChanged)
+}
+
+func withNotifyFiles(targets []rulesNotifyTarget, files []string) []rulesNotifyTarget {
+	relevant := notifyRelevantFiles(files)
+	if len(relevant) == 0 || len(targets) == 0 {
+		return nil
+	}
+	out := make([]rulesNotifyTarget, len(targets))
+	for i, t := range targets {
+		t.ChangedFiles = slices.Clone(relevant)
+		out[i] = t
+	}
+	return out
+}
+
 func mergeNotifyTargets(existing, added []rulesNotifyTarget, notified []string) []rulesNotifyTarget {
 	done := make(map[string]struct{}, len(notified))
 	for _, k := range notified {
 		done[k] = struct{}{}
 	}
-	seen := map[string]struct{}{}
-	var out []rulesNotifyTarget
+	byKey := map[string]rulesNotifyTarget{}
 	add := func(list []rulesNotifyTarget) {
 		for _, t := range list {
 			k := t.key()
 			if _, ok := done[k]; ok {
 				continue
 			}
-			if _, ok := seen[k]; ok {
-				continue
+			t.ChangedFiles = notifyRelevantFiles(t.ChangedFiles)
+			if prev, ok := byKey[k]; ok {
+				prev.ChangedFiles = mergeSortedUnique(prev.ChangedFiles, t.ChangedFiles)
+				byKey[k] = prev
+			} else {
+				byKey[k] = t
 			}
-			seen[k] = struct{}{}
-			out = append(out, t)
 		}
 	}
 	add(existing)
 	add(added)
+	out := slices.Collect(maps.Values(byKey))
 	slices.SortFunc(out, func(a, b rulesNotifyTarget) int { return strings.Compare(a.key(), b.key()) })
 	return out
+}
+
+func recordUnscannedFiles(r *rulesInstalledRecord) []string {
+	if r == nil {
+		return nil
+	}
+	if files := notifyRelevantFiles(r.PendingScanFiles); len(files) > 0 {
+		return files
+	}
+	if r.NotifyNeedsScan || (!r.NotifyCompleted && len(r.PendingNotifications) == 0) {
+		return notifyRelevantFiles(r.ChangedFiles)
+	}
+	return nil
+}
+
+func carryOverPendingNotifications(prev, next *rulesInstalledRecord, nextScanned bool) {
+	if prev == nil || next == nil || prev.PackageSHA256 == next.PackageSHA256 {
+		return
+	}
+	var carried []rulesNotifyTarget
+	for _, pt := range prev.PendingNotifications {
+		files := targetPendingFiles(pt, prev.ChangedFiles)
+		if len(files) == 0 {
+			continue
+		}
+		pt.ChangedFiles = files
+		carried = append(carried, pt)
+	}
+	if len(carried) > 0 {
+		next.PendingNotifications = mergeNotifyTargets(next.PendingNotifications, carried, next.Notified)
+	}
+	prevUnscanned := recordUnscannedFiles(prev)
+	if len(prevUnscanned) == 0 {
+		return
+	}
+	if nextScanned {
+		prevDone := make(map[string]struct{}, len(prev.Notified))
+		for _, k := range prev.Notified {
+			prevDone[k] = struct{}{}
+		}
+		for i, t := range next.PendingNotifications {
+			if _, ok := prevDone[t.key()]; ok {
+				continue
+			}
+			next.PendingNotifications[i].ChangedFiles = mergeSortedUnique(targetPendingFiles(t, next.ChangedFiles), prevUnscanned)
+		}
+		return
+	}
+	next.NotifyNeedsScan = true
+	next.PendingScanFiles = mergeSortedUnique(next.PendingScanFiles, prevUnscanned)
 }
 
 func (u *rulesUpdater) notifyPending(ctx context.Context) {
@@ -155,17 +228,22 @@ func (u *rulesUpdater) notifyPending(ctx context.Context) {
 	}
 	pkgSHA := rec.PackageSHA256
 	displayVer := rulespack.DisplayVersion(rec.RulesVersion, rec.Revision)
-	relevant := notifyRelevantFiles(rec.ChangedFiles)
+	recChanged := slices.Clone(rec.ChangedFiles)
+	relevant := notifyRelevantFiles(recChanged)
+	scanFiles := mergeSortedUnique(relevant, notifyRelevantFiles(rec.PendingScanFiles))
 	completed := rec.NotifyCompleted
+	needsScan := rec.NotifyNeedsScan
 	pending := slices.Clone(rec.PendingNotifications)
 	notified := slices.Clone(rec.Notified)
 	u.mu.Unlock()
 
-	if len(relevant) == 0 {
-		if len(pending) > 0 || !completed {
+	if len(scanFiles) == 0 && len(pending) == 0 {
+		if !completed || needsScan {
 			u.mu.Lock()
 			if u.state.Installed != nil && u.state.Installed.PackageSHA256 == pkgSHA {
 				u.state.Installed.PendingNotifications = nil
+				u.state.Installed.NotifyNeedsScan = false
+				u.state.Installed.PendingScanFiles = nil
 				u.state.Installed.NotifyCompleted = true
 				_ = u.persistStateLocked()
 			}
@@ -173,7 +251,7 @@ func (u *rulesUpdater) notifyPending(ctx context.Context) {
 		}
 		return
 	}
-	if len(pending) == 0 && completed {
+	if len(pending) == 0 && completed && !needsScan {
 		return
 	}
 
@@ -186,11 +264,14 @@ func (u *rulesUpdater) notifyPending(ctx context.Context) {
 	for _, t := range eligibleNotifyTargets(creds) {
 		liveMap[t.key()] = t
 	}
-	if len(pending) == 0 && !completed {
-		pending = mergeNotifyTargets(nil, slices.Collect(maps.Values(liveMap)), notified)
+	if (needsScan || (len(pending) == 0 && !completed)) && len(scanFiles) > 0 {
+		rescanned := withNotifyFiles(slices.Collect(maps.Values(liveMap)), scanFiles)
+		pending = mergeNotifyTargets(pending, rescanned, notified)
 		u.mu.Lock()
 		if u.state.Installed != nil && u.state.Installed.PackageSHA256 == pkgSHA {
 			u.state.Installed.PendingNotifications = slices.Clone(pending)
+			u.state.Installed.NotifyNeedsScan = false
+			u.state.Installed.PendingScanFiles = nil
 			if len(pending) == 0 {
 				u.state.Installed.NotifyCompleted = true
 			}
@@ -202,7 +283,6 @@ func (u *rulesUpdater) notifyPending(ctx context.Context) {
 		}
 	}
 
-	message := formatRulesNotifyMessage(displayVer, relevant)
 	for _, target := range pending {
 		if ctx.Err() != nil {
 			return
@@ -212,6 +292,12 @@ func (u *rulesUpdater) notifyPending(ctx context.Context) {
 			u.settleNotifyTarget(pkgSHA, key, false)
 			continue
 		}
+		targetFiles := targetPendingFiles(target, recChanged)
+		if len(targetFiles) == 0 {
+			u.settleNotifyTarget(pkgSHA, key, false)
+			continue
+		}
+		message := formatRulesNotifyMessage(displayVer, targetFiles)
 		c, err := client.New(target.ServerURL, target.ClientID)
 		if err != nil {
 			u.log.Warn("rules update notification client unavailable", "task", target.TaskID, "error", err)
@@ -279,7 +365,7 @@ func (u *rulesUpdater) settleNotifyTarget(pkgSHA, key string, markNotified bool)
 	rec.PendingNotifications = slices.DeleteFunc(rec.PendingNotifications, func(t rulesNotifyTarget) bool {
 		return t.key() == key
 	})
-	if len(rec.PendingNotifications) == 0 {
+	if len(rec.PendingNotifications) == 0 && !rec.NotifyNeedsScan {
 		rec.NotifyCompleted = true
 	}
 	if err := u.persistStateLocked(); err != nil {
