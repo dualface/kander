@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.0 — 2027-01-01
+
+- Workflow rules — Kander can now update workflow rules between binary releases. The server checks GitHub Releases at startup and hourly. Managed workers on supported installations verify and install compatible packages before reporting their heartbeat. Set `"rules_auto_update": false` in the server's global configuration to turn off distribution without restarting it.
+- Active tasks — Agents receive a note listing the rules that changed. If an install stops partway through, a retry can recover changes already written to disk, even when a newer package replaces the interrupted one. Changes confined to templates or Leader files do not interrupt agents.
+- Terminal — Press `n` or click the rules update indicator to see the package version and changelog, each host's update status and the reasons for failures.
+- Manual updates — On supported installations, `kander update` can update or repair rules when the binary is already current. It backs up locally modified files before replacing them. The JSON result includes the rules outcome when checked. `kander doctor` preserves active packages and flags missing or modified rules.
+- Integrations — Use `GET /api/v1/rules/status` to check rollout progress and the `rules.updated` event to track installations. Embedded servers opt in with `RulesAutoUpdate`.
+- Project diagnostics — After a server-side rename, `kander doctor` gives one recovery command based on whether the checkout has a saved project ID. It also explains when a worker may still report an old registration but refuse a task at startup.
+- Leader workflow — Approved patrols now default to 15 minutes. Leaders delegate investigations and card preparation, keep handovers concise, and grade residual issues from P0 to P3 when finishing work or on request.
+
 ## v2.0.8 — 2026-12-30
 
 - Project names — After a rename on another host, run `kander project rename --sync` to update this checkout and its local registrations. Kander looks up the saved project ID, so the command still works if another project has taken the old name.
