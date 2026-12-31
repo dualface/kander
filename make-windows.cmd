@@ -1,6 +1,5 @@
 @echo off
 setlocal
-rem Windows build script mirroring the Makefile build target. Run it to produce kander.exe.
 
 cd /d "%~dp0"
 
@@ -12,9 +11,9 @@ if errorlevel 1 (
 
 if not defined VERSION (
     set "VERSION=dev"
-    git describe --tags >nul 2>nul
+    git describe --tags --match "v*" >nul 2>nul
     if not errorlevel 1 (
-        for /f "usebackq delims=" %%i in (`git describe --tags --always 2^>nul`) do set "VERSION=%%i"
+        for /f "usebackq delims=" %%i in (`git describe --tags --match "v*" --always 2^>nul`) do set "VERSION=%%i"
     )
 )
 

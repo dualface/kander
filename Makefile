@@ -1,13 +1,8 @@
-# Kander build entry point. The binary is self-installing: run it to open the wizard.
-
 GO ?= go
 PKG := ./cmd/kander
 GOFLAGS ?=
 LDFLAGS ?=
-# Local default is git describe --tags --always. A checkout with no tags still
-# succeeds with --always (short hash only); treat that like "no tag" and use
-# dev, matching a non-git directory where describe fails.
-VERSION ?= $(shell if git describe --tags >/dev/null 2>&1; then git describe --tags --always; else echo dev; fi)
+VERSION ?= $(shell if git describe --tags --match 'v*' >/dev/null 2>&1; then git describe --tags --match 'v*' --always; else echo dev; fi)
 VERSION_PACKAGE := github.com/dualface/kander/v2/internal/version
 VERSION_LDFLAGS := -X $(VERSION_PACKAGE).Version=$(VERSION)
 

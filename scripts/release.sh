@@ -415,6 +415,51 @@ EOF
 	} >"$out_file"
 }
 
+check_rules_package_commits() {
+	local target_commit="$1" tag body in_section line sha rest missing=()
+	while IFS= read -r tag; do
+		[ -n "$tag" ] || continue
+		body="$(git for-each-ref --format='%(contents)' "refs/tags/$tag")"
+		in_section=0
+		while IFS= read -r line; do
+			line="${line%$'\r'}"
+			if [ "$in_section" -eq 1 ]; then
+				if [[ "$line" =~ ^-[[:space:]]+([0-9a-fA-F]{7,40})([[:space:]]|$) ]]; then
+					sha="${BASH_REMATCH[1]}"
+					if ! git merge-base --is-ancestor "$sha" "$target_commit" 2>/dev/null; then
+						missing+=("$tag: $sha")
+					fi
+					continue
+				elif [[ "$line" =~ ^[[:space:]]*$ ]]; then
+					in_section=0
+					continue
+				elif [[ "$line" =~ ^[A-Za-z0-9_-]+: ]]; then
+					in_section=0
+				fi
+			fi
+			case "$line" in
+			source_commits:*)
+				in_section=1
+				rest="${line#source_commits:}"
+				for sha in $rest; do
+					sha="${sha%,}"
+					if [[ "$sha" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+						if ! git merge-base --is-ancestor "$sha" "$target_commit" 2>/dev/null; then
+							missing+=("$tag: $sha")
+						fi
+					fi
+				done
+				;;
+			esac
+		done <<<"$body"
+	done < <(git tag --list 'rules-v*')
+	if [ "${#missing[@]}" -gt 0 ]; then
+		printf 'error: commit %s is missing source_commits from published rules packages; no tag was created:\n' "$target_commit" >&2
+		printf '  %s\n' "${missing[@]}" >&2
+		exit 1
+	fi
+}
+
 if [ "$skip_tag" -eq 0 ] && [ "$resume" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
 	step "preflight"
 
@@ -442,6 +487,9 @@ if [ "$skip_tag" -eq 0 ] && [ "$resume" -eq 0 ] && [ "$dry_run" -eq 0 ]; then
 	if [ -n "$(git ls-remote --tags origin "refs/tags/$version")" ]; then
 		die "tag $version already exists on origin"
 	fi
+
+	step "checking rules package source commits are included in $local_head"
+	check_rules_package_commits "$local_head"
 
 	if [ "$skip_tests" -eq 0 ]; then
 		step "release gate: a successful release-gate.yml run on $local_head"
