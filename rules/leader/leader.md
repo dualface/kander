@@ -164,13 +164,13 @@ When idle notices are unavailable, use each approved, active patrol to check for
 
 **Respond to idle notices.** Where available, subscribe to directly supervised local Claude Code sessions at role start and after launch with `notify_when_idle` and no message. On a notice or patrol, read the last message from the verified local session even if its terminal looks finished. Answer authorized questions promptly or route them under [Decisions and reporting](#decisions-and-reporting). Re-arm the one-shot notice when the session becomes busy again.
 
-**Maintain the patrol timer.** Use the requested or previously approved interval (default 30 minutes). Without approval, offer a patrol at the first opportunity after blockers and language choice. Record the approval, interval, and checklist path.
+**Maintain the patrol timer.** Use the requested or previously approved interval (default 15 minutes). Without approval, offer a patrol at the first opportunity after blockers and language choice. Record the approval, interval, and checklist path.
 
 A patrol that finds nothing new still costs tokens and context, so the timer wakes the leader only after the interval has passed and the board has a new event. Run it as one background command whose exit wakes the session:
 
 ```sh
 kander event list --limit 1 --json
-sleep 1800 && kander event tail --cursor <epoch>:<head_seq> --type 'task.created,task.moved,task.confirmed,claim.released,claim.taken_over,claim.observation_changed,request.*,residual.recorded,handoff.*,start_order.changed,start_authorization.scheduled_start_changed' --limit 1 --timeout 9000 --json
+sleep 900 && kander event tail --cursor <epoch>:<head_seq> --type 'task.created,task.moved,task.confirmed,claim.released,claim.taken_over,claim.observation_changed,request.*,residual.recorded,handoff.*,start_order.changed,start_authorization.scheduled_start_changed' --limit 1 --timeout 9900 --json
 ```
 
 - **Cursor.** The first command gives `epoch` and `head_seq`. Take them immediately before a patrol reads the board, and arm the next timer with them after the leader has acted on the patrol. The second command also returns events that arrived before it started, so none is lost.
@@ -178,7 +178,7 @@ sleep 1800 && kander event tail --cursor <epoch>:<head_seq> --type 'task.created
 - **Exit.** Status 0 means a new event: run a patrol. Status 3 means that the quiet period ended: run a patrol that first checks lease status, host status, and the progress of each executor. Any other end is a failure: check the service, then arm the timer again. Pass the event line to the patrol instead of analyzing it.
 - **One timer.** Record its handle in leader state. Stop the old timer through that handle before arming a new one. At turn start, check through the handle that the timer of an approved, active patrol still runs, and arm it again from the last cursor when it is missing.
 - **Other waits.** A CI run, a deployment, or another wait outside the board gets its own background command that ends when the wait ends.
-- **Other shells and runners.** In PowerShell, use `Start-Sleep -Seconds 1800; kander event tail ...`. When a background exit cannot wake the session, use the runner's scheduler with the same interval, renew it before it expires, and start each firing with `kander event list --after-seq <head_seq> --order asc --type <same types> --limit 1 --json`. When `events` is empty and the fallback is not due, end the turn without any other action.
+- **Other shells and runners.** In PowerShell, use `Start-Sleep -Seconds 900; kander event tail ...`. When a background exit cannot wake the session, use the runner's scheduler with the same interval, renew it before it expires, and start each firing with `kander event list --after-seq <head_seq> --order asc --type <same types> --limit 1 --json`. When `events` is empty and the fallback is not due, end the turn without any other action.
 
 **Run an approved patrol.** Give the checklist to one read-only sub-agent on the cheapest suitable model. Check:
 
