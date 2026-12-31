@@ -87,7 +87,7 @@
   "host.forget_question": "이 로컬 기록을 제거할까요? [y/N] ",
   "host.forget_cancelled": "취소되었습니다. 제거된 항목은 없습니다.",
   "host.forget_removal_options": "자격 증명 제거 옵션 값은 하나만 허용됩니다.",
-  "host.registration_mismatch": "프로젝트 {{.V0}}({{.V1}})의 등록이 {{.V2}}와(과) 일치하지 않습니다: {{.V3}}. {{.V4}}에서 kander init으로 바인딩을 수정하세요. 수정 전까지 이 호스트는 해당 프로젝트를 보고하지 않습니다",
+  "host.registration_mismatch": "프로젝트 {{.V0}}({{.V1}})의 등록이 {{.V2}}와(과) 일치하지 않습니다: {{.V3}}. {{.V4}}에서 kander init으로 바인딩을 수정하세요. 수정 전까지 하트비트가 기존 등록을 계속 보고할 수 있으며, 실행 전 검증에 실패하면 워커가 작업 시작을 거부합니다",
   "host.registration_unchecked": "프로젝트 {{.V0}}의 등록을 {{.V1}}에 대해 확인하지 못했습니다: {{.V2}}",
   "host.registrations_skipped": "{{.V0}}에 등록된 프로젝트의 이름과 저장소 바인딩 확인을 건너뛰었습니다"
 }
