@@ -157,7 +157,20 @@ func mergeNotifyTargets(existing, added []rulesNotifyTarget, notified []string) 
 	return out
 }
 
-func carryOverPendingNotifications(prev, next *rulesInstalledRecord) {
+func recordUnscannedFiles(r *rulesInstalledRecord) []string {
+	if r == nil {
+		return nil
+	}
+	if files := notifyRelevantFiles(r.PendingScanFiles); len(files) > 0 {
+		return files
+	}
+	if r.NotifyNeedsScan || (!r.NotifyCompleted && len(r.PendingNotifications) == 0) {
+		return notifyRelevantFiles(r.ChangedFiles)
+	}
+	return nil
+}
+
+func carryOverPendingNotifications(prev, next *rulesInstalledRecord, nextScanned bool) {
 	if prev == nil || next == nil || prev.PackageSHA256 == next.PackageSHA256 {
 		return
 	}
@@ -173,8 +186,11 @@ func carryOverPendingNotifications(prev, next *rulesInstalledRecord) {
 	if len(carried) > 0 {
 		next.PendingNotifications = mergeNotifyTargets(next.PendingNotifications, carried, next.Notified)
 	}
-	prevRelevant := notifyRelevantFiles(prev.ChangedFiles)
-	if (prev.NotifyNeedsScan || (!prev.NotifyCompleted && len(prev.PendingNotifications) == 0)) && len(prevRelevant) > 0 {
+	prevUnscanned := recordUnscannedFiles(prev)
+	if len(prevUnscanned) == 0 {
+		return
+	}
+	if nextScanned {
 		prevDone := make(map[string]struct{}, len(prev.Notified))
 		for _, k := range prev.Notified {
 			prevDone[k] = struct{}{}
@@ -183,9 +199,12 @@ func carryOverPendingNotifications(prev, next *rulesInstalledRecord) {
 			if _, ok := prevDone[t.key()]; ok {
 				continue
 			}
-			next.PendingNotifications[i].ChangedFiles = mergeSortedUnique(targetPendingFiles(t, next.ChangedFiles), prevRelevant)
+			next.PendingNotifications[i].ChangedFiles = mergeSortedUnique(targetPendingFiles(t, next.ChangedFiles), prevUnscanned)
 		}
+		return
 	}
+	next.NotifyNeedsScan = true
+	next.PendingScanFiles = mergeSortedUnique(next.PendingScanFiles, prevUnscanned)
 }
 
 func (u *rulesUpdater) notifyPending(ctx context.Context) {
@@ -211,18 +230,20 @@ func (u *rulesUpdater) notifyPending(ctx context.Context) {
 	displayVer := rulespack.DisplayVersion(rec.RulesVersion, rec.Revision)
 	recChanged := slices.Clone(rec.ChangedFiles)
 	relevant := notifyRelevantFiles(recChanged)
+	scanFiles := mergeSortedUnique(relevant, notifyRelevantFiles(rec.PendingScanFiles))
 	completed := rec.NotifyCompleted
 	needsScan := rec.NotifyNeedsScan
 	pending := slices.Clone(rec.PendingNotifications)
 	notified := slices.Clone(rec.Notified)
 	u.mu.Unlock()
 
-	if len(relevant) == 0 && len(pending) == 0 {
+	if len(scanFiles) == 0 && len(pending) == 0 {
 		if !completed || needsScan {
 			u.mu.Lock()
 			if u.state.Installed != nil && u.state.Installed.PackageSHA256 == pkgSHA {
 				u.state.Installed.PendingNotifications = nil
 				u.state.Installed.NotifyNeedsScan = false
+				u.state.Installed.PendingScanFiles = nil
 				u.state.Installed.NotifyCompleted = true
 				_ = u.persistStateLocked()
 			}
@@ -243,13 +264,14 @@ func (u *rulesUpdater) notifyPending(ctx context.Context) {
 	for _, t := range eligibleNotifyTargets(creds) {
 		liveMap[t.key()] = t
 	}
-	if (needsScan || (len(pending) == 0 && !completed)) && len(relevant) > 0 {
-		rescanned := withNotifyFiles(slices.Collect(maps.Values(liveMap)), relevant)
+	if (needsScan || (len(pending) == 0 && !completed)) && len(scanFiles) > 0 {
+		rescanned := withNotifyFiles(slices.Collect(maps.Values(liveMap)), scanFiles)
 		pending = mergeNotifyTargets(pending, rescanned, notified)
 		u.mu.Lock()
 		if u.state.Installed != nil && u.state.Installed.PackageSHA256 == pkgSHA {
 			u.state.Installed.PendingNotifications = slices.Clone(pending)
 			u.state.Installed.NotifyNeedsScan = false
+			u.state.Installed.PendingScanFiles = nil
 			if len(pending) == 0 {
 				u.state.Installed.NotifyCompleted = true
 			}

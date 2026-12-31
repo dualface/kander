@@ -47,6 +47,7 @@ type rulesInstalledRecord struct {
 	Notified             []string            `json:"notified,omitempty"`
 	PendingNotifications []rulesNotifyTarget `json:"pending_notifications,omitempty"`
 	NotifyNeedsScan      bool                `json:"notify_needs_scan,omitzero"`
+	PendingScanFiles     []string            `json:"pending_scan_files,omitempty"`
 	NotifyCompleted      bool                `json:"notify_completed,omitzero"`
 }
 
@@ -213,8 +214,13 @@ func (u *rulesUpdater) reconcileActiveRecord(active install.RulesSource) bool {
 	}
 	if u.state.Staging.matchesActive(active) {
 		promoted := *u.state.Staging
-		promoted.PendingNotifications = withNotifyFiles(promoted.PendingNotifications, promoted.ChangedFiles)
-		carryOverPendingNotifications(u.state.Installed, &promoted)
+		relevant := notifyRelevantFiles(promoted.ChangedFiles)
+		promoted.PendingNotifications = withNotifyFiles(promoted.PendingNotifications, relevant)
+		if promoted.NotifyNeedsScan && len(relevant) > 0 {
+			promoted.PendingScanFiles = mergeSortedUnique(promoted.PendingScanFiles, relevant)
+		}
+		nextScanned := !promoted.NotifyNeedsScan && len(relevant) > 0
+		carryOverPendingNotifications(u.state.Installed, &promoted, nextScanned)
 		if len(promoted.PendingNotifications) > 0 || promoted.NotifyNeedsScan {
 			promoted.NotifyCompleted = false
 		}
@@ -733,16 +739,22 @@ func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package,
 		u.state.Staging.PackageSHA256 == pkg.SHA256 &&
 		u.state.Staging.RulesVersion == pkg.Manifest.RulesVersion &&
 		u.state.Staging.Revision == pkg.Manifest.Revision
+	preRelevant := notifyRelevantFiles(preChanged)
 	if hadSameSHA {
 		u.state.Staging.ChangedFiles = mergeSortedUnique(u.state.Staging.ChangedFiles, preChanged)
 		u.state.Staging.PendingNotifications = mergeNotifyTargets(u.state.Staging.PendingNotifications, targets, u.state.Staging.Notified)
 		if scanFailed {
 			u.state.Staging.NotifyNeedsScan = true
+			u.state.Staging.PendingScanFiles = mergeSortedUnique(u.state.Staging.PendingScanFiles, preRelevant)
 		}
 		if len(u.state.Staging.PendingNotifications) > 0 || u.state.Staging.NotifyNeedsScan {
 			u.state.Staging.NotifyCompleted = false
 		}
 	} else {
+		var pendingScanFiles []string
+		if scanFailed {
+			pendingScanFiles = slices.Clone(preRelevant)
+		}
 		u.state.Staging = &rulesInstalledRecord{
 			Package:              pkgName,
 			RulesVersion:         pkg.Manifest.RulesVersion,
@@ -751,7 +763,8 @@ func (u *rulesUpdater) stageInstallState(pkgName string, pkg *rulespack.Package,
 			ChangedFiles:         slices.Clone(preChanged),
 			PendingNotifications: targets,
 			NotifyNeedsScan:      scanFailed,
-			NotifyCompleted:      !scanFailed && len(targets) == 0 && len(notifyRelevantFiles(preChanged)) == 0,
+			PendingScanFiles:     pendingScanFiles,
+			NotifyCompleted:      !scanFailed && len(targets) == 0 && len(preRelevant) == 0,
 		}
 	}
 	return hadSameSHA, u.persistStateLocked()
@@ -770,18 +783,27 @@ func (u *rulesUpdater) finalizeInstallState(pkgSHA string, hadSameSHA bool, actu
 		rec.ChangedFiles = slices.Clone(actualChanged)
 	}
 	relevant := notifyRelevantFiles(rec.ChangedFiles)
+	nextScanned := false
 	if len(relevant) == 0 {
 		rec.PendingNotifications = nil
 		rec.NotifyNeedsScan = false
+		rec.PendingScanFiles = nil
 	} else {
 		rec.PendingNotifications = mergeNotifyTargets(
 			withNotifyFiles(rec.PendingNotifications, relevant),
 			withNotifyFiles(postTargets, relevant),
 			rec.Notified,
 		)
-		rec.NotifyNeedsScan = !scanOK
+		if scanOK {
+			rec.NotifyNeedsScan = false
+			rec.PendingScanFiles = nil
+			nextScanned = true
+		} else {
+			rec.NotifyNeedsScan = true
+			rec.PendingScanFiles = slices.Clone(relevant)
+		}
 	}
-	carryOverPendingNotifications(u.state.Installed, &rec)
+	carryOverPendingNotifications(u.state.Installed, &rec, nextScanned)
 	rec.NotifyCompleted = len(rec.PendingNotifications) == 0 && !rec.NotifyNeedsScan
 	u.state.Installed = &rec
 	u.state.Staging = nil
