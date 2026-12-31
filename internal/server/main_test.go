@@ -8,8 +8,11 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
+
+const defaultTestImportTarget = "http://127.0.0.1:1"
 
 func TestMain(m *testing.M) {
 	langtest.Clear()
@@ -35,6 +38,7 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(tmpHome)
 		panic(err)
 	}
+	importTarget = func() (string, error) { return defaultTestImportTarget, nil }
 	code := m.Run()
 	_ = os.RemoveAll(tmpHome)
 	os.Exit(code)
@@ -70,6 +74,51 @@ func TestMainIsolatesHostConfigAndLanguage(t *testing.T) {
 		config.EnvLang+"=cn",
 		config.EnvLangCLI+"=1",
 	)
+	out, err := cmd.CombinedOutput()
+	testassert.False(t, err != nil, "child test failed: %v\n%s", err, out)
+}
+
+func TestMainIsolatesProjectImportTarget(t *testing.T) {
+	const (
+		childMarker  = "KANDER_SERVER_TEST_PROJECT_TARGET_CHILD"
+		remoteTarget = "http://boards.example.invalid:7878"
+		scopeTarget  = "http://temp-scope.example.invalid:7878"
+	)
+	if os.Getenv(childMarker) == "1" {
+		target, err := importTarget()
+		testassert.NoErr(t, err)
+		testassert.Eq(t, target, defaultTestImportTarget, "TestMain leaked project server.url into importTarget")
+		testassert.True(t, servicectl.Local(target), "default importTarget must be local: %q", target)
+
+		gcTarget, err := gcServerURL()
+		testassert.NoErr(t, err)
+		testassert.Eq(t, gcTarget, defaultTestImportTarget, "TestMain leaked project server.url into gcServerURL")
+
+		cfgTarget, err := configuredImportTarget()
+		testassert.NoErr(t, err)
+		testassert.NotEq(t, cfgTarget, remoteTarget, "configuredImportTarget read checkout project config")
+		testassert.True(t, servicectl.Local(cfgTarget), "configuredImportTarget without temp scope config must be local: %q", cfgTarget)
+
+		tempCfg := filepath.Join(t.TempDir(), "config.json")
+		testassert.NoErr(t, testassert.ErrOf(config.UpdateAt(tempCfg, func(cfg *config.Config) error {
+			cfg.Server.URL = scopeTarget
+			return nil
+		})))
+		t.Setenv(config.EnvConfig, tempCfg)
+
+		scopedTarget, err := configuredImportTarget()
+		testassert.NoErr(t, err)
+		testassert.Eq(t, scopedTarget, scopeTarget, "configuredImportTarget did not read test temp config")
+		return
+	}
+
+	checkoutDir := t.TempDir()
+	overlayPath := filepath.Join(checkoutDir, config.OverlayFilename)
+	testassert.NoErr(t, os.WriteFile(overlayPath, []byte(`{"server":{"url":"`+remoteTarget+`"}}`), 0o600))
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainIsolatesProjectImportTarget$", "-test.count=1")
+	cmd.Dir = checkoutDir
+	cmd.Env = append(os.Environ(), childMarker+"=1")
 	out, err := cmd.CombinedOutput()
 	testassert.False(t, err != nil, "child test failed: %v\n%s", err, out)
 }

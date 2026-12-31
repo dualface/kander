@@ -151,7 +151,7 @@ func (c *indexTestClock) now() time.Time {
 }
 
 func configuredImportTarget() (string, error) {
-	cfg, err := config.Load(true)
+	cfg, err := config.LoadScope(true)
 	if err != nil {
 		return "", err
 	}
