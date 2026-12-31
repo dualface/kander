@@ -99,3 +99,24 @@ Because `kander-rules-version.json` is removed first and written last, any inter
   - When `ActiveRulesSource` is `RulesSourceEmbedded` (for example after upgrading above `rules_version`, downgrading below `min_kander_version`, or after an older Kander overwrote `kander-rules-state.json`): removes `kander-rules-version.json`, restores embedded rules, removes unmodified package-only files, and records `kander_version`.
 - **`kander help <command>`**: help text still comes from the binary. When a rules package is active, `notifyContract` compares the installed contract file against `kander-rules-version.json`'s `files` hash so unmodified packaged contracts do not emit `contract_outdated`.
 - **`kander uninstall`**: removes `kander-rules-version.json` and `kander-rules.lock`. Files that exist only in a rules package are removed only when their on-disk SHA-256 matches the recorded hash (otherwise kept as user files). Embedded rules keep their existing uninstall behavior.
+
+## Publishing
+
+Rules packages are attached directly to an existing published GitHub Release without rebuilding binaries or triggering the release workflow.
+
+- **Entry point**: `./scripts/release-rules.sh <tag> --notes <file> [--dry-run [--skip-tests]] [--yes]`, backed by the Go helper `scripts/rulespack` (`build`, `verify`, `inspect-release`, `select-commits`, `check-diff`, `validate-tag`), which reuses `internal/rulespack` so the archive format is defined in one place.
+- **Eligibility**: Publishing rejects development or invalid tags, missing or draft GitHub Releases, empty `--notes`, and tags whose tree lacks `internal/rulespack` (online rules updates unsupported; `--dry-run` warns and still builds for local inspection).
+- **Commit selection and isolation**:
+  - Selects non-merge commits in `<tag>..origin/main` whose changed paths are all Markdown (`.md`/`.markdown`) and include at least one file under `rules/`, in apply order. Other commits touching `rules/` are listed as skipped.
+  - Applies only the `rules/` diff of each selected commit onto a detached temporary worktree at `<tag>`. Any conflict stops immediately, names the commit and conflicting files, and produces no archive.
+  - Verifies that the final diff against `<tag>` touches only regular `.md` files under `rules/`, that every `.md` file embedded by `<tag>` (`go list -json ./rules`) is still embedded, and packs only the temporary worktree's embedded `.md` files (excluding unembedded files such as `rules/snippets/commands/README.md`).
+  - Runs `go vet ./...` and `go test -timeout 30m ./...` in the temporary worktree unless `--dry-run --skip-tests` is passed (`--skip-tests` requires `--dry-run`). Always removes the temporary worktree and scratch directory on exit.
+- **Revision, confirmation, upload verification, and tags**:
+  - Sets `min_kander_version = rules_version` and chooses `revision = max(existing release assets, rules-<tag>-r* tags) + 1` (or `1` when none exist).
+  - Prints the package name, SHA-256, selected commits, skipped commits, and changed files and waits for interactive terminal confirmation before uploading (fails without a terminal unless `--yes` is set).
+  - After uploading, queries the GitHub Release API for the asset's `digest`, re-downloads the attachment, verifies that the re-downloaded bytes match both the local archive and the API `digest`, and only then pushes annotated tag `rules-<tag>-r<revision>` recording `source_commits` and `package_sha256`.
+  - If an earlier run uploaded an asset whose remote `rules-<tag>-r<revision>` tag is missing, rerunning downloads the asset, checks its `digest`, rebuilds from its manifest's `base_commit` and `source_commits`, and pushes the missing tag without advancing the revision when all `files` hashes match (or stops if they differ).
+- **Release and build safeguards**:
+  - `scripts/release.sh` checks every `rules-v*` tag's `source_commits` before creating a release tag and refuses to tag if any commit is not an ancestor of the release commit.
+  - `.github/workflows/` filters `push` triggers (including `msix.yml`) so pushing `rules-*` tags triggers no workflow.
+  - `Makefile` and `make-windows.cmd` pass `--match 'v*'` / `--match "v*"` to `git describe` so local version detection never selects `rules-*` tags.
