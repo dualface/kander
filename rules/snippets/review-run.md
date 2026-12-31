@@ -69,12 +69,14 @@ When other agents did the implementation, say so in the review context and point
 
 ## Combined Review
 
-The configuration's `review_mode.large` and `review_mode.small` are `separate` (the default) or `combined`; view them with `kander config`. Under `combined`, when the batch marks both `PMQA` and `Security` `required`, use `PMQA+Security` for the first round (`snippets/commands/review.md`). Use that scale's `combined_review` Agent, model and effort. When it is configured, differences between the separate role settings do not prevent the combined review. An unset combined group keeps the legacy selection: both separate roles must select the same Agent and the review uses the PMQA model and effort. Card pins and explicit overrides still apply. A Security model or effort pin must agree with the actual invocation after PMQA pins are applied. Run the roles separately when only one applies, when the mode is `separate`, or when the pins prevent combining them.
+Check `review_mode.<large|small>` with `kander config`. In `separate` mode (default), run each required role with its own settings. In `combined` mode, use that size's `combined_review` Agent, model and effort even when only one role applies or needs re-review. Invoke only the required role in that case. Card pins and explicit overrides still apply.
+
+When both roles are required in combined mode, use `PMQA+Security` for the first round (`snippets/commands/review.md`). Separate settings may differ. A Security model or effort pin must agree with the invocation after PMQA pins. Run separately if pins prevent combining. Without a combined group, keep the legacy behavior. Single roles use their own settings. Combining requires matching Agents and uses PMQA model and effort.
 
 - The combined review records two ordinary runs, `<run-id>-pmqa` and `<run-id>-security`, in the same batch. Assign, dispose, interpret, aggregate, and close them as two runs; each role keeps its own stage rules, tiers, and conclusion, so `PMQA` must-fix findings and `Security` decisions are handled exactly as in the separate flow.
 - It is a first round only. Fix rounds are incremental re-reviews of the role that reported the finding, run on their own with `--previous-run-id <run-id>-pmqa` or `<run-id>-security`.
 - A combined report whose role markers are invalid fails both runs; retry with a new run ID, or run the roles separately.
-- `review_mode` and `combined_review` are client configuration, never project policy: they control how a first round of two required roles runs.
+- `review_mode` and `combined_review` are client configuration, never project policy.
 
 ## Reviews Composed by Hand
 

@@ -10,9 +10,11 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// validateContextMode builds the review context. scale overrides the task scale
-// read from the spec argument when the bound cards decided it (pinned batches).
 func validateContextMode(agent string, arguments []string, replay bool, scale string) (reviewContext, error) {
+	return validateContextWithSettings(agent, arguments, replay, scale, "")
+}
+
+func validateContextWithSettings(agent string, arguments []string, replay bool, scale, settingsRole string) (reviewContext, error) {
 	cwdText, base, commit, roleInput, taskInput := arguments[0], arguments[1], arguments[2], arguments[3], arguments[4]
 	rawReviewContext := ""
 	if len(arguments) >= 6 {
@@ -35,12 +37,13 @@ func validateContextMode(agent string, arguments []string, replay bool, scale st
 	if !ok {
 		return reviewContext{}, newGate(2, "review.unsupported_role", roleInput)
 	}
-	// Model and reasoning effort can be configured per role and scale, so both
-	// must be settled before the settings are read.
+	if settingsRole == "" {
+		settingsRole = role
+	}
 	if scale == "" {
 		scale = reviewScaleFromTask(taskInput)
 	}
-	settings, err := agentSettingsFor(agent, role, scale)
+	settings, err := agentSettingsFor(agent, settingsRole, scale)
 	if err != nil {
 		return reviewContext{}, err
 	}

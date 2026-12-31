@@ -41,7 +41,7 @@ kander config
 
 ## Combined review settings
 
-`combined_review.large` and `combined_review.small` hold independent `agent`, `model`, and `effort` settings for the `PMQA+Security` invocation. A configured group needs an Agent. Empty or omitted models and efforts inherit the selected Agent's review values. A project overlay can inherit or override the group. Changing its Agent drops inherited model and effort values bound to the previous Agent. The first switch to Combined in Options saves the displayed selection as independent settings. An absent combined group leaves legacy combined invocations on the separate Agents and the PMQA model and effort. See `snippets/review-run.md` "Combined Review".
+`combined_review.large` and `combined_review.small` hold independent `agent`, `model`, and `effort` settings for `PMQA+Security` and, in combined mode, single-role runs of `PMQA` or `Security`. A configured group needs an Agent. Empty or omitted models and efforts inherit the selected Agent's review values. A project overlay can inherit or override the group. Changing its Agent drops inherited model and effort values bound to the previous Agent. The first switch to Combined in Options saves the displayed selection as independent settings. An absent combined group leaves legacy combined invocations on the separate Agents and the PMQA model and effort. See `snippets/review-run.md` "Combined Review".
 
 ## Project policy
 

@@ -92,8 +92,9 @@ func executionNodes(cfg *config.Config, scale string) []Node {
 }
 
 func reviewNode(cfg *config.Config, scale, role string) Node {
-	agent := config.ReviewerFor(cfg, scale, role)
-	model, effort := config.ReviewModelFor(cfg, agent, role, scale)
+	settingsRole := config.ReviewSettingsRole(cfg, scale, role)
+	agent := config.ReviewerFor(cfg, scale, settingsRole)
+	model, effort := config.ReviewModelFor(cfg, agent, settingsRole, scale)
 	if !config.ReviewModelSupportsEffort(cfg, agent) {
 		effort = ""
 	}

@@ -389,6 +389,13 @@ func ReviewModeFor(cfg *Config, scale string) string {
 	return cfg.ReviewMode[scale]
 }
 
+func ReviewSettingsRole(cfg *Config, scale, role string) string {
+	if slices.Contains(ReviewRoles, role) && ReviewModeFor(cfg, scale) == ReviewModeCombined && cfg.CombinedReview[scale]["agent"] != "" {
+		return CombinedReviewRole
+	}
+	return role
+}
+
 func FormatReviewModeSummary(cfg *Config) []string {
 	large, small := ReviewModeFor(cfg, "large"), ReviewModeFor(cfg, "small")
 	if large == small {

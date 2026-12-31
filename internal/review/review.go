@@ -1,6 +1,7 @@
 package review
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -51,7 +52,7 @@ func releaseReviewLock(unlock func() error, exitCode *int) {
 	}
 }
 
-func runReview(options archiveOptions, args []string) (exitCode int) {
+func runReview(cfg *config.Config, options archiveOptions, args []string) (exitCode int) {
 	applyUmask()
 	config.BindEffectiveLanguage()
 	resetJSONRun()
@@ -141,8 +142,13 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 		userError(err.Error())
 		return 2
 	}
+	combinedScale := cmp.Or(pinning.cardScale, scale)
+	settingsRole := config.ReviewSettingsRole(cfg, combinedScale, role)
+	if settingsRole == combinedReviewRole {
+		scale = combinedScale
+	}
 	if agent == "" {
-		agent, err = reviewerFromConfig(pinRole, scale)
+		agent, err = reviewerFromConfig(reviewerConfigRole(settingsRole), scale)
 		if err != nil {
 			userError(err.Error())
 			return 1
@@ -155,7 +161,7 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 			return 2
 		}
 	}
-	ctx, err := validateContextMode(agent, rest, replay, pinning.scale)
+	ctx, err := validateContextWithSettings(agent, rest, replay, scale, settingsRole)
 	if err == nil {
 		if options.cumulative {
 			ctx.taskSpec = "handoff"

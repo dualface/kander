@@ -172,6 +172,12 @@ func TestBuildChartCombinedReview(t *testing.T) {
 	if len(stages) != 1 || len(stages[0].Nodes) != 1 || stages[0].Nodes[0] != want {
 		t.Fatalf("combined preview = %+v, want %+v", stages, want)
 	}
+	independent.ReviewStages["large"]["Security"] = "skip"
+	single := BuildChart(independent, "large").Stages
+	want.Role = "PMQA"
+	if len(single) != 2 || len(single[0].Nodes) != 1 || single[0].Nodes[0] != want || len(single[1].Nodes) != 0 {
+		t.Fatalf("single review preview = %+v, want %+v", single, want)
+	}
 	shareDir := t.TempDir()
 	agentsDir := filepath.Join(shareDir, config.AgentDefinitionsDirName)
 	if err := os.MkdirAll(agentsDir, 0o755); err != nil {

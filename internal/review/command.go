@@ -14,7 +14,7 @@ func init() { cli.Register(NewCommand) }
 
 func NewCommand() *cobra.Command { return newCommand(runReview) }
 
-func newCommand(run func(options archiveOptions, args []string) int) *cobra.Command {
+func newCommand(run func(cfg *config.Config, options archiveOptions, args []string) int) *cobra.Command {
 	var flags archiveFlags
 	var schema bool
 	c := command.RequireProject(&cobra.Command{
@@ -37,7 +37,8 @@ func newCommand(run func(options archiveOptions, args []string) int) *cobra.Comm
 			return command.Exit(printReviewRootSchema())
 		}
 		resetJSONRun()
-		if _, err := config.Load(false); err != nil {
+		cfg, err := config.Load(false)
+		if err != nil {
 			userError(err.Error())
 			return command.Exit(reviewExit(1))
 		}
@@ -55,7 +56,7 @@ func newCommand(run func(options archiveOptions, args []string) int) *cobra.Comm
 		if err := command.Args(5, 7)(c, rest); err != nil {
 			return err
 		}
-		return command.Exit(reviewExit(run(options, args)))
+		return command.Exit(reviewExit(run(cfg, options, args)))
 	}
 	flags.register(c)
 	c.Flags().BoolVar(&schema, "schema", false, "")

@@ -108,7 +108,8 @@ func flowReviewJSON(cfg *config.Config, scale string, node flow.Node) flowNodeJS
 	if node.Mode == config.ReviewStageSelf {
 		return flowNodeJSON{Role: node.Role, Mode: node.Mode}
 	}
-	return flowNodeJSON{Role: node.Role, Mode: node.Mode, Agent: config.ReviewerFor(cfg, scale, node.Role), Model: node.Model, Effort: node.Effort}
+	settingsRole := config.ReviewSettingsRole(cfg, scale, node.Role)
+	return flowNodeJSON{Role: node.Role, Mode: node.Mode, Agent: config.ReviewerFor(cfg, scale, settingsRole), Model: node.Model, Effort: node.Effort}
 }
 
 func toFlowChartJSON(cfg *config.Config, chart flow.Chart) flowChartJSON {

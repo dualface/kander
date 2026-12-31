@@ -392,7 +392,7 @@ func moveCard(id, state string, options board.MoveOptions) int {
 func parseArchiveOptions(args []string) (archiveOptions, []string, error) {
 	var options archiveOptions
 	var positional []string
-	run := func(parsed archiveOptions, rest []string) int {
+	run := func(_ *config.Config, parsed archiveOptions, rest []string) int {
 		options, positional = parsed, rest
 		return 0
 	}

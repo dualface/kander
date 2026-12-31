@@ -123,6 +123,7 @@ func TestCleanReviewReturnsReport(t *testing.T) {
 
 func TestCodexRejectsNoDaemonWithoutRetry(t *testing.T) {
 	h := newCodexHarness(t)
+	t.Setenv("HOME", h.home)
 	writeFake(t, h.fake, `#!/bin/sh
 printf '%s %s\n' "$1" "$2" >> "$FAKE_CODEX_ARGV"
 echo "unexpected argument '--no-daemon'" >&2
@@ -136,6 +137,7 @@ exit 2
 
 func TestCodexIsolationFlags(t *testing.T) {
 	h := newCodexHarness(t)
+	t.Setenv("HOME", h.home)
 	code, _, err := h.defaultReview()
 	testassert.Eq(t, code, 0, "code=%d err=%s", code, err)
 	argv := strings.Split(strings.TrimRight(readFile(t, h.argvLog), "\n"), "\n")

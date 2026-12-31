@@ -218,6 +218,88 @@ func TestArchiveProvedSequencesAreAcceptedByTheKernel(t *testing.T) {
 	testassert.False(t, inProvedSet([]string{"update running started", "finalize started ok"}), "a sequence that skips the launching update is in the proved set")
 }
 
+func TestSingleRoleUsesCombinedReviewerSettings(t *testing.T) {
+	for _, role := range []string{"PMQA", "Security"} {
+		t.Run(role, func(t *testing.T) {
+			h, root, args := archiveHarness(t)
+			t.Setenv("HOME", h.home)
+			setIndependentCombinedSettings(t)
+			cfg, err := config.LoadScope(false)
+			testassert.NoErr(t, err)
+			cfg.ReviewMode["small"] = config.ReviewModeCombined
+			testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+			t.Setenv("CLAUDE_REVIEW_BIN", filepath.Join(h.root, "unused-claude"))
+			t.Setenv("GROK_REVIEW_BIN", filepath.Join(h.root, "unused-grok"))
+			if role == "PMQA" {
+				ids := incrementalPlan(t, h, root)
+				args = []string{"--task", ids[0], "--run-id", "stable", "--batch-id", "batch", "--card-context", h.repo, h.base, h.head, role}
+			} else {
+				testassert.NoErr(t, os.WriteFile(args[8], []byte(`{"PMQA":"N/A: project","Security":"required"}`), 0600))
+				args = args[1:]
+				args[len(args)-2] = role
+				t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
+			}
+			if code, _, stderr := captureRun(t, args); code != 0 {
+				t.Fatalf("review: %d %s", code, stderr)
+			}
+			run, err := boardtest.ReadReviewRun(root, "stable")
+			testassert.NoErr(t, err)
+			testassert.Eq(t, run.Role, role)
+			testassert.Eq(t, run.Reviewer, "codex")
+			testassert.Eq(t, run.Model, "small-combined")
+			testassert.Eq(t, run.Effort, "medium")
+			argv := readFile(t, h.argvLog)
+			testassert.Contains(t, argv, "small-combined")
+			testassert.Contains(t, argv, `model_reasoning_effort="medium"`)
+		})
+	}
+}
+
+func TestUnboundSingleRoleReviewerSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, combinedAgent, wantModel string
+		spec, explicit                       bool
+	}{
+		{"goal", "combined", "codex", "large-combined", false, false},
+		{"spec", "combined", "codex", "small-combined", true, false},
+		{"separate", "separate", "codex", "role-model", false, false},
+		{"unset", "combined", "", "role-model", false, false},
+		{"explicit", "combined", "claude", "agent-model", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCodexHarness(t)
+			t.Setenv("HOME", h.home)
+			cfg, err := config.LoadScope(false)
+			testassert.NoErr(t, err)
+			t.Setenv("CLAUDE_REVIEW_BIN", filepath.Join(h.root, "unused-claude"))
+			cfg.Models.Review["codex"]["model"] = "agent-model"
+			cfg.Models.ReviewRoles["PMQA"]["large_model"] = "role-model"
+			cfg.CombinedReview = map[string]map[string]string{}
+			for _, scale := range config.TaskScales {
+				cfg.ReviewMode[scale] = tc.mode
+				if tc.combinedAgent != "" {
+					cfg.CombinedReview[scale] = map[string]string{"agent": tc.combinedAgent, "model": scale + "-combined"}
+				}
+			}
+			testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+			t.Setenv("CODEX_REVIEW_MODEL", "")
+			task := "Review the change"
+			if tc.spec {
+				task = filepath.Join(h.root, "spec.md")
+				testassert.NoErr(t, os.WriteFile(task, []byte("# Task\n\n- TYPE: Bug\n- SIZE: small\n"), 0600))
+			}
+			args := []string{h.repo, h.base, h.head, "PMQA", task}
+			if tc.explicit {
+				args = append([]string{"codex"}, args...)
+			}
+			if code, _, stderr := captureRun(t, args); code != 0 {
+				t.Fatalf("review: %d %s", code, stderr)
+			}
+			testassert.Contains(t, readFile(t, h.argvLog), tc.wantModel)
+		})
+	}
+}
+
 func TestRemoteCombinedReviewUsesBoundCardScaleAndIndependentSettings(t *testing.T) {
 	session, _, args, launches := remoteCombinedHarness(t, nil)
 	setIndependentCombinedSettings(t)

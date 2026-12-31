@@ -114,8 +114,9 @@ func TestFlowSelfReviewHasNoReviewer(t *testing.T) {
 	if step := chart.Steps[2]; step.Role != "PMQA" || step.Mode != "self" || step.Agent != "" || step.Model != "" || step.Effort != "" || step.Loop == nil {
 		t.Fatalf("self step = %+v", step)
 	}
-	if chart.Stages[1].Nodes[0].Agent != "claude" {
-		t.Fatalf("security node = %+v", chart.Stages[1].Nodes[0])
+	want := flowNodeJSON{Role: "Security", Mode: "required", Agent: "codex", Model: "gpt-5.4", Effort: "high"}
+	if got := chart.Stages[1].Nodes[0]; got != want {
+		t.Fatalf("security node = %+v, want %+v", got, want)
 	}
 }
 
