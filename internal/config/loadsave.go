@@ -384,7 +384,33 @@ func Effective(cfg *Config) (*Config, error) {
 	}
 
 	defaults.Server, defaults.Project, defaults.Host = cfg.Server, cfg.Project, cfg.Host
+	defaults.RulesAutoUpdate = cfg.RulesAutoUpdate
 	return defaults, nil
+}
+
+func RulesAutoUpdateEnabled() bool {
+	path, err := ConfigPath()
+	if err != nil {
+		return true
+	}
+	return rulesAutoUpdateEnabledAt(path)
+}
+
+func rulesAutoUpdateEnabledAt(path string) bool {
+	data, err := readConfigBytes(path)
+	if err != nil || data == nil {
+		return true
+	}
+	tree, err := parseJSONTree(data)
+	if err != nil || tree == nil || tree.kind != '{' {
+		return true
+	}
+	if node, ok := tree.get("rules_auto_update"); ok {
+		if value, ok := node.scalar.(bool); ok {
+			return value
+		}
+	}
+	return true
 }
 
 func encodeConfig(cfg *Config) ([]byte, error) {

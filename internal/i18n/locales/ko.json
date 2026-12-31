@@ -250,6 +250,7 @@
   "config.launcher": "런처",
   "config.auto_dismiss": "작업 완료 시 에이전트 자동 종료",
   "config.auto_dismiss_must_be_a_boolean": "auto_dismiss는 불리언이어야 합니다",
+  "config.rules_auto_update_must_be_a_boolean": "rules_auto_update는 불리언이어야 합니다",
   "remote.auto_dismiss_failed": "자동 종료를 시작할 수 없습니다. kander dismiss {{.V0}} 명령을 직접 실행하세요. 이유: {{.V1}}",
   "config.extended_launch_timeouts": "시작 시간 제한 연장",
   "config.extended_launch_timeouts_must_be_a_boolean": "extended_launch_timeouts는 불리언이어야 합니다",

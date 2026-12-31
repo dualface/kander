@@ -250,6 +250,7 @@
   "config.launcher": "launcher",
   "config.auto_dismiss": "Auto-dismiss task agents on completion",
   "config.auto_dismiss_must_be_a_boolean": "auto_dismiss must be a boolean",
+  "config.rules_auto_update_must_be_a_boolean": "rules_auto_update must be a boolean",
   "remote.auto_dismiss_failed": "Could not start automatic dismissal. Run kander dismiss {{.V0}} manually. Reason: {{.V1}}",
   "config.extended_launch_timeouts": "extended launch timeouts",
   "config.extended_launch_timeouts_must_be_a_boolean": "extended_launch_timeouts must be a boolean",

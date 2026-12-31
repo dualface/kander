@@ -199,3 +199,44 @@ func TestRetiredRulesKeyLoadsCleanlyWithAnyValue(t *testing.T) {
 		})
 	}
 }
+
+func TestRulesAutoUpdateConfigOverlayAndRepair(t *testing.T) {
+	r := setupRepo(t)
+	scopeDoc := scopeDocument(t)
+	writeJSONFile(t, r.scope, scopeDoc)
+
+	cfg := mustLoad(t, false)
+	testassert.True(t, cfg.RulesAutoUpdate, "default rules_auto_update must be true")
+	testassert.True(t, RulesAutoUpdateEnabled(), "RulesAutoUpdateEnabled default")
+
+	scopeDoc["rules_auto_update"] = false
+	writeJSONFile(t, r.scope, scopeDoc)
+	cfg = mustLoad(t, false)
+	testassert.False(t, cfg.RulesAutoUpdate, "global rules_auto_update=false")
+	testassert.False(t, RulesAutoUpdateEnabled(), "RulesAutoUpdateEnabled false")
+
+	writeJSONFile(t, r.overlay, map[string]any{"rules_auto_update": true, "launcher": "tmux"})
+	merged := mustLoad(t, false)
+	testassert.False(t, merged.RulesAutoUpdate, "project overlay rules_auto_update must be ignored")
+	testassert.Len(t, merged.Ignored, 0, "overlay rules_auto_update must not produce ignored notice")
+	testassert.Eq(t, merged.Launcher, "tmux")
+
+	writeJSONFile(t, r.overlay, map[string]any{"rules_auto_update": "not-a-bool", "launcher": "tmux"})
+	merged = mustLoad(t, false)
+	testassert.False(t, merged.RulesAutoUpdate, "invalid-type overlay rules_auto_update must be ignored without error")
+
+	scopeDoc["launcher"] = "invalid-launcher"
+	writeJSONFile(t, r.scope, scopeDoc)
+	repaired, res := mustRepair(t)
+	testassert.True(t, res.Changed)
+	testassert.False(t, repaired.RulesAutoUpdate, "Repair must preserve rules_auto_update=false")
+	testassert.False(t, mustLoadScope(t, false).RulesAutoUpdate, "persisted Repair config must preserve rules_auto_update=false")
+
+	testassert.NoErr(t, testassert.ErrOf(Save(repaired)))
+	testassert.False(t, mustLoadScope(t, false).RulesAutoUpdate, "Save must preserve rules_auto_update=false")
+
+	badScope := scopeDocument(t)
+	badScope["rules_auto_update"] = "invalid"
+	writeJSONFile(t, r.scope, badScope)
+	testassert.Err(t, testassert.ErrOf(LoadScope(false)), "non-bool global rules_auto_update must fail validation")
+}

@@ -244,5 +244,6 @@
   },
   "language": "en",
   "agent_language": "en",
-  "auto_dismiss": true
+  "auto_dismiss": true,
+  "rules_auto_update": true
 }

@@ -150,6 +150,7 @@ type Config struct {
 
 	ExtendedLaunchTimeouts bool `json:"extended_launch_timeouts"`
 	AutoDismiss            bool `json:"auto_dismiss"`
+	RulesAutoUpdate        bool `json:"rules_auto_update"`
 
 	Ignored []Ignored `json:"-"`
 
@@ -250,6 +251,7 @@ func DefaultConfig() *Config {
 		ChatAgent:       agent,
 		Launcher:        DefaultLauncher(),
 		AutoDismiss:     true,
+		RulesAutoUpdate: true,
 		Reviewers:       DefaultReviewers(),
 		ReviewStages:    DefaultReviewStages(),
 		ReviewMode:      DefaultReviewMode(),
@@ -697,6 +699,10 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	if err != nil {
 		return nil, err
 	}
+	rulesAutoUpdate, err := launchSwitch(obj, "rules_auto_update", true, "config.rules_auto_update_must_be_a_boolean")
+	if err != nil {
+		return nil, err
+	}
 	reviewersRaw, ok := asObject(obj["reviewers"])
 	if !ok {
 		return nil, configErrorf("config.reviewers_must_be_a_json_object")
@@ -781,6 +787,7 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		Agents:                 hostSettings,
 		ExtendedLaunchTimeouts: extendedTimeouts,
 		AutoDismiss:            autoDismiss,
+		RulesAutoUpdate:        rulesAutoUpdate,
 	}
 	cfg.Ignored = scanIgnored(obj)
 	applyChatFallbacks(cfg, obj)

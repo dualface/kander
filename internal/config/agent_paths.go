@@ -315,6 +315,7 @@ func ScopeAgentConfigDir(paths InstallPaths, name string) (string, error) {
 }
 
 func dropOverlayScopeOnlyTreeFields(overlay *jsonTree) {
+	overlay.deleteKey("rules_auto_update")
 	for _, field := range ScopeOnlyAgentFields {
 		dropOverlayAgentTreeField(overlay, field)
 	}

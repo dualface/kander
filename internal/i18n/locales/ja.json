@@ -250,6 +250,7 @@
   "config.launcher": "起動方式",
   "config.auto_dismiss": "タスク完了時にエージェントを自動終了",
   "config.auto_dismiss_must_be_a_boolean": "auto_dismiss はブール値で指定してください",
+  "config.rules_auto_update_must_be_a_boolean": "rules_auto_update はブール値で指定してください",
   "remote.auto_dismiss_failed": "自動終了を開始できません。kander dismiss {{.V0}} を手動で実行してください。理由: {{.V1}}",
   "config.extended_launch_timeouts": "起動タイムアウト延長",
   "config.extended_launch_timeouts_must_be_a_boolean": "extended_launch_timeouts は boolean でなければなりません",

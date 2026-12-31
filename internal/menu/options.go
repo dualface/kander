@@ -739,6 +739,7 @@ func cloneSessionConfig(existing *config.Config) *config.Config {
 	cfg.Launcher = existing.Launcher
 	cfg.ExtendedLaunchTimeouts = existing.ExtendedLaunchTimeouts
 	cfg.AutoDismiss = existing.AutoDismiss
+	cfg.RulesAutoUpdate = existing.RulesAutoUpdate
 	cfg.TUI = existing.TUI
 	cfg.Language = existing.Language
 	cfg.AgentLanguage = existing.AgentLanguage

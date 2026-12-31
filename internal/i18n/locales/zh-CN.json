@@ -250,6 +250,7 @@
   "config.launcher": "启动方式",
   "config.auto_dismiss": "任务完成后自动遣散 Agent",
   "config.auto_dismiss_must_be_a_boolean": "auto_dismiss 必须是布尔值",
+  "config.rules_auto_update_must_be_a_boolean": "rules_auto_update 必须是布尔值",
   "remote.auto_dismiss_failed": "无法启动自动遣散，请手动运行 kander dismiss {{.V0}}。原因是 {{.V1}}",
   "config.extended_launch_timeouts": "延长启动超时",
   "config.extended_launch_timeouts_must_be_a_boolean": "extended_launch_timeouts 必须是 boolean",
