@@ -62,7 +62,3 @@ func (c *Client) DownloadRulesPackage(ctx context.Context, name string) ([]byte,
 func (c *Client) ReportHostRules(ctx context.Context, report api.HostRulesReport) (api.HostRulesRecord, error) {
 	return doJSON[api.HostRulesRecord](ctx, c, call{method: http.MethodPost, path: api.HostRulesRoute, body: report})
 }
-
-func (c *Client) RulesStatus(ctx context.Context) (api.RulesStatus, error) {
-	return doJSON[api.RulesStatus](ctx, c, call{method: http.MethodGet, path: api.RulesStatusRoute})
-}
