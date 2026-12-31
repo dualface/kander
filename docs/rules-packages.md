@@ -1,0 +1,101 @@
+# Rules packages
+
+Kander can update the workflow rules under `~/.agents/kander/` from a rules package without replacing the `kander` binary. When an applicable, newer rules package is active, `kander doctor` and version refresh keep it instead of overwriting it with the embedded rules, `kander help` compares installed contracts against the package hashes, and `kander uninstall` cleans it up.
+
+## Versioning and applicability
+
+A rules package bundles the complete set of workflow rules for a released Kander version plus subsequent rules-only updates.
+
+- **`rules_version`**: released Kander version (no leading `v`, non-development version).
+- **`revision`**: integer starting at `1` for packages of the same `rules_version`.
+- **`min_kander_version`**: minimum running Kander version compatible with the package.
+- **Display and filename form**: `<rules_version>-r<revision>` (for example `2.1.0-r1`). Never pass this display string to `version.Compare`, which treats `-r1` as a prerelease below `<rules_version>`.
+- **Embedded rules**: the rules compiled into the running binary are equivalent to `rules_version = running` and `revision = 0`.
+- **Development builds**: builds where `version.IsDev` is true, the version cannot be parsed, or the version carries a `-N-g<hex>` git-describe suffix. Development builds always use embedded rules.
+
+`rulespack.Applicable(runningVersion, rulesVersion, revision, minKanderVersion)` returns `true` if and only if all four conditions hold:
+
+1. `runningVersion` is not a development build.
+2. `version.Compare(rulesVersion, runningVersion) >= 0`.
+3. `version.Compare(runningVersion, minKanderVersion) >= 0`.
+4. The package is newer than embedded rules: `version.Compare(rulesVersion, runningVersion) > 0`, or `rulesVersion` equals `runningVersion` and `revision >= 1`.
+
+Two rules packages are ordered by `rules_version` first and `revision` second (`rulespack.CompareVersions`).
+
+### Online rules update eligibility
+
+`install.SupportsOnlineRulesUpdate()` reports whether the current process supports online rules updates and why not when disabled:
+
+- **Unsupported**: development builds, embedding hosts with any `Options.Install` control enabled (`IgnoreHomebrewKander`, `NoServer`, `NoWorkerService`), and Microsoft Store (MSIX) installations.
+- **Supported**: direct, Homebrew, WinGet, and unrestricted embedding installations running a release version.
+
+## Archive format and validation
+
+`internal/rulespack` depends only on the standard library and `internal/version`.
+
+- **Asset name**: `kander-rules-<rules_version>-r<revision>.tar.gz` (`rulespack.AssetName` / `rulespack.ParseAssetName`).
+- **Archive entries**: regular files only (`tar.TypeReg`). The first entry must be `manifest.json`; every remaining entry must be `rules/<name>` where `<name>` matches the relative slash-separated form of `rules.Names()`.
+- **`manifest.json`**:
+  - `schema`: integer `1`
+  - `rules_version`, `revision`, `min_kander_version`
+  - `created_at`: RFC 3339 timestamp
+  - `base_commit`: commit of the base release tag
+  - `source_commits`: `main` commits applied in order
+  - `changelog`: English Markdown summary
+  - `files`: map of rule file names to lowercase hexadecimal SHA-256 digests
+- **Deterministic packing**: `rulespack.Pack` sorts entries, normalizes gzip and tar headers (zero timestamps, fixed mode), and writes deterministic JSON so identical inputs produce byte-for-byte identical archives.
+- **Integrity and strict validation**: Rules packages are not cryptographically signed; callers pass the expected archive SHA-256 (from the GitHub Release asset digest or server offer) to `rulespack.Parse` or `rulespack.Read`. Parsing rejects:
+  - archive SHA-256 mismatch (`rulespack.ErrDigestMismatch`)
+  - unsupported `schema` (anything other than `1`)
+  - file hash mismatches with `manifest.json`
+  - missing or unlisted files between `manifest.json` and the archive
+  - invalid rule filenames (absolute paths, `..`, backslashes, drive prefixes, NUL bytes, non-`.md`, duplicate or case-colliding names)
+  - non-regular tar entries (directories, symlinks, hardlinks, devices) or `manifest.json` not first
+  - limit violations (`rulespack.ErrOversized`): archive > 8 MiB, total unpacked > 32 MiB, single file > 2 MiB, or file count > 1000
+
+## Local state and active source
+
+Three metadata files live inside `~/.agents/kander/`:
+
+- `kander-rules-version.json`: written only when a rules package is installed. Holds `schema`, `rules_version`, `revision`, `min_kander_version`, `package_sha256`, and `files` (same rule-name to SHA-256 map as `manifest.json`). Embedded rules do not write a version file.
+- `kander-rules-state.json`: tracks `kander_version` (last syncing Kander binary version), `source` (`"package"` while installed or mid-install), `files` (installed file hashes), and `pending` (hashes being written during an in-progress package install).
+- `kander-rules.lock`: host-level exclusive lock shared by package installation, `kander doctor`, and version refresh. Contenders that cannot acquire the lock within 5 seconds fail with `install.ErrRulesBusy` without writing files.
+
+`install.ActiveRulesSource` (backed by `rulespack.ActiveVersionFile`) classifies the rules directory as `RulesSourcePackage` only when all of the following hold:
+
+1. `kander-rules-version.json` exists, parses as valid JSON, and passes schema and field validation.
+2. Its version fields satisfy `rulespack.Applicable` for the running binary.
+3. `kander-rules-state.json` exists, has no non-empty `pending` map, and its `files` map equals `kander-rules-version.json`'s `files` map exactly.
+
+Otherwise the active source is `RulesSourceEmbedded`. Invalid JSON, missing fields, hash mismatches, or an older Kander overwriting rules and `kander-rules-state.json` are treated the same as having no version file.
+
+## Installation and recovery
+
+`install.InstallRulesPackage(ctx, paths, pkg)` rejects packages before writing any rule or metadata file with distinguishable sentinel errors:
+
+- `install.ErrRulesBusy`: rules lock held for more than 5 seconds
+- `install.ErrRulesPackageNotApplicable`: package is not applicable to the running version
+- `install.ErrRulesPackageMissingFiles`: package omits one or more files in the running binary's `rules.Names()`
+- `install.ErrRulesStateNewerKander`: `kander-rules-state.json` records a `kander_version` newer than the running binary
+- `install.ErrRulesPackageOlder`: package is older than the currently active rules package
+- `install.ErrRulesPackageAlreadyCurrent`: same version and revision as the active package and all files on disk match its hashes (if any file is missing or modified, reinstalling the same package is allowed)
+
+### Write order and crash recovery
+
+1. Acquire `kander-rules.lock` and validate applicability, required files, state `kander_version`, active version, and destination paths.
+2. Remove any existing `kander-rules-version.json`.
+3. Record target hashes in `kander-rules-state.json`'s `pending` field (with `source: "package"`).
+4. For each file in the package, back up locally modified files (`<name>.backup-<timestamp>`) before replacing them, then write each changed or missing file atomically.
+5. Delete unmodified obsolete files no longer present in the package (preserving user-edited obsolete files).
+6. Write final `kander-rules-state.json` (`kander_version = running`, `source: "package"`, `files = package files`, clearing `pending`).
+7. Write `kander-rules-version.json` atomically last.
+
+Because `kander-rules-version.json` is removed first and written last, any interruption or write failure before step 7 leaves no version file on disk. On the next `kander doctor` or version refresh, Kander falls back to embedded rules, treats hashes matching either `files` or `pending` as Kander-written (so no spurious backups are created for Kander-written files), restores all embedded rules, and deletes unmodified package-only files.
+
+## Doctor, version refresh, help, and uninstall
+
+- **`kander doctor` and version refresh**:
+  - When `ActiveRulesSource` is `RulesSourcePackage`: leaves all rule files untouched, records `kander_version` in `kander-rules-state.json` if needed, displays the active rules version (e.g. `2.1.0-r1`) in `doctor`, and reports any missing or locally modified rule files with a prompt to run `kander update`.
+  - When `ActiveRulesSource` is `RulesSourceEmbedded` (for example after upgrading above `rules_version`, downgrading below `min_kander_version`, or after an older Kander overwrote `kander-rules-state.json`): removes `kander-rules-version.json`, restores embedded rules, removes unmodified package-only files, and records `kander_version`.
+- **`kander help <command>`**: help text still comes from the binary. When a rules package is active, `notifyContract` compares the installed contract file against `kander-rules-version.json`'s `files` hash so unmodified packaged contracts do not emit `contract_outdated`.
+- **`kander uninstall`**: removes `kander-rules-version.json` and `kander-rules.lock`. Files that exist only in a rules package are removed only when their on-disk SHA-256 matches the recorded hash (otherwise kept as user files). Embedded rules keep their existing uninstall behavior.

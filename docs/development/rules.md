@@ -23,4 +23,4 @@ Installation extracts the same rule files to `~/.agents/kander/` for every proje
 
 All released rules apply to all projects. Configuration cannot turn them off. The scope file and project overlay accept the retired `rules` key with any value and issue no ignored notice. Saving either file or repairing the scope file with doctor drops it, like `install_rules` (`config.DropRetiredKeys`). Project policy uses `config.WithoutRetiredPolicyKeys`. See [Project policy](../project-policy.md).
 
-For related changes, see [completion reports](board.md#completion-reports) and [installation and legacy cleanup](installation.md).
+For related changes, see [completion reports](board.md#completion-reports), [installation and legacy cleanup](installation.md), and [rules packages](../rules-packages.md).
