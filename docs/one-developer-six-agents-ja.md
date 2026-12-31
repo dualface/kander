@@ -80,7 +80,7 @@
 
 ## 試してみる
 
-Kander 2.0 をインストールして実行します（macOS は `brew install dualface/tap/kander`、Windows は `winget install Dualface.Kander`、または [リリース](https://github.com/dualface/kander/releases) からダウンロード）。
+Kander 2.0 をインストールして実行します（macOS は `brew install dualface/tap/kander`、Windows は `winget install --id 9PP6KKPM43KV -e --source msstore`、または [リリース](https://github.com/dualface/kander/releases) からダウンロード）。
 
 ```bash
 kander install

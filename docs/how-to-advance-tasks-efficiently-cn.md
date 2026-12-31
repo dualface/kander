@@ -12,7 +12,7 @@
 
 ## 如何安装
 
-1. 安装 [Kander 2.0](https://github.com/dualface/kander/releases)（macOS 可用 `brew install dualface/tap/kander`，Windows 可用 `winget install Dualface.Kander`），运行 `kander install` 配置服务端。
+1. 安装 [Kander 2.0](https://github.com/dualface/kander/releases)（macOS 可用 `brew install dualface/tap/kander`，Windows 可用 `winget install --id 9PP6KKPM43KV -e --source msstore`），运行 `kander install` 配置服务端。
 2. 在 Git 仓库里运行 `kander init --project my-project`，把 `my-project` 换成项目名。按提示提交规则入口文件。[入门指南](getting-started-cn.md)
 
 ## 任务卡从何而来?

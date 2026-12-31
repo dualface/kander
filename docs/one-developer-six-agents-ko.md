@@ -80,7 +80,7 @@
 
 ## 직접 사용해 보기
 
-Kander 2.0을 설치한 후 실행합니다(macOS는 `brew install dualface/tap/kander`, Windows는 `winget install Dualface.Kander`, 또는 [릴리스](https://github.com/dualface/kander/releases)에서 다운로드).
+Kander 2.0을 설치한 후 실행합니다(macOS는 `brew install dualface/tap/kander`, Windows는 `winget install --id 9PP6KKPM43KV -e --source msstore`, 또는 [릴리스](https://github.com/dualface/kander/releases)에서 다운로드).
 
 ```bash
 kander install

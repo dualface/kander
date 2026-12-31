@@ -48,15 +48,16 @@ func TestPublishedReleaseWorkflow(t *testing.T) {
 	testassert.Contains(t, text, "\non:\n  release:\n    types: [published]\n\npermissions:\n  contents: read\n")
 	testassert.NotContains(t, text, "target_commitish")
 	jobs := workflowJobs(t, text)
-	testassert.MapLen(t, jobs, 5)
-	for _, name := range []string{"homebrew", "msix", "winget", "notify-commercial"} {
+	testassert.MapLen(t, jobs, 4)
+	for _, name := range []string{"homebrew", "msix", "notify-commercial"} {
 		testassert.Contains(t, jobs[name], "    needs: resolve\n", "%s", name)
 	}
 	testassert.Eq(t, strings.Count(text, "contents: write"), 1)
 	testassert.Contains(t, jobs["msix"], "    permissions:\n      contents: write\n    uses: ./.github/workflows/msix.yml\n")
 	testassert.Contains(t, jobs["msix"], "if: ${{ !contains(needs.resolve.outputs.tag, '-') }}")
 	testassert.Contains(t, jobs["homebrew"], `./scripts/release.sh --skip-tag --no-test "${TAG}"`)
-	testassert.Contains(t, jobs["winget"], `./scripts/sync-winget.sh --skip-wait "${TAG}"`)
+	testassert.NotContains(t, text, "sync-winget.sh")
+	testassert.NotContains(t, text, "WINGET_TOKEN")
 	testassert.Contains(t, jobs["resolve"], `commit="$(git rev-parse HEAD)"`)
 	testassert.Contains(t, jobs["resolve"], `git rev-parse "${GITHUB_SHA}^{commit}"`)
 	testassert.Contains(t, jobs["notify-commercial"], "    permissions: {}\n")

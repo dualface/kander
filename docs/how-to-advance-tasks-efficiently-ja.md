@@ -12,7 +12,7 @@
 
 ## インストール方法
 
-1. [Kander 2.0](https://github.com/dualface/kander/releases) をインストールし（macOS は `brew install dualface/tap/kander`、Windows は `winget install Dualface.Kander`）、`kander install` でサーバーを設定します。
+1. [Kander 2.0](https://github.com/dualface/kander/releases) をインストールし（macOS は `brew install dualface/tap/kander`、Windows は `winget install --id 9PP6KKPM43KV -e --source msstore`）、`kander install` でサーバーを設定します。
 2. Git リポジトリで `my-project` をプロジェクト名に置き換えて `kander init --project my-project` を実行し、案内に従ってルールの参照をコミットします。[入門ガイド](getting-started-ja.md) / [導入手順](install-and-permissions.md#installation)
 
 ## タスクカードはどこから来るのか?

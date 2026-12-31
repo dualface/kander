@@ -12,7 +12,7 @@
 
 ## 설치하기
 
-1. [Kander 2.0](https://github.com/dualface/kander/releases)을 설치하고(macOS는 `brew install dualface/tap/kander`, Windows는 `winget install Dualface.Kander`) `kander install`로 서버를 설정합니다.
+1. [Kander 2.0](https://github.com/dualface/kander/releases)을 설치하고(macOS는 `brew install dualface/tap/kander`, Windows는 `winget install --id 9PP6KKPM43KV -e --source msstore`) `kander install`로 서버를 설정합니다.
 2. Git 저장소에서 `my-project`를 프로젝트 이름으로 바꿔 `kander init --project my-project`를 실행합니다. 안내에 따라 규칙 참조가 들어간 파일을 커밋합니다. [입문 가이드](getting-started-ko.md)
 
 ## 작업 카드는 어떻게 만드나요?

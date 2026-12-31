@@ -107,7 +107,7 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 
 Windows
 
-WinGet(`winget install Dualface.Kander`)으로 설치하거나 [GitHub Releases](https://github.com/dualface/kander/releases)에서 `kander-windows-amd64.zip` 또는 `kander-windows-arm64.zip`을 내려받아 압축을 풀고 `kander.exe`를 실행합니다.
+WinGet(`winget install --id 9PP6KKPM43KV -e --source msstore`)으로 설치하거나 [GitHub Releases](https://github.com/dualface/kander/releases)에서 `kander-windows-amd64.zip` 또는 `kander-windows-arm64.zip`을 내려받아 압축을 풀고 `kander.exe`를 실행합니다.
 
 > Homebrew로 Kander 1.x를 설치했다면 `brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r`로 업그레이드할 수 있습니다. 프리릴리스 `kander-beta`를 사용 중이었다면 먼저 `brew uninstall kander-beta && hash -r`를 실행한 뒤 `dualface/tap/kander`를 설치하세요.
 

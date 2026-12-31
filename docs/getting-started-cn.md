@@ -107,7 +107,7 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 
 Windows：
 
-使用 WinGet（`winget install Dualface.Kander`），或前往 [GitHub Releases](https://github.com/dualface/kander/releases) 下载 `kander-windows-amd64.zip` / `kander-windows-arm64.zip` 解压后运行 `kander.exe`。
+使用 WinGet（`winget install --id 9PP6KKPM43KV -e --source msstore`），或前往 [GitHub Releases](https://github.com/dualface/kander/releases) 下载 `kander-windows-amd64.zip` / `kander-windows-arm64.zip` 解压后运行 `kander.exe`。
 
 > 如果本机之前通过 Homebrew 装过 Kander 1.x，运行 `brew update && brew trust dualface/tap && brew upgrade dualface/tap/kander && hash -r` 即可升级；如果之前装过预发布版 `kander-beta`，先执行 `brew uninstall kander-beta && hash -r`，再安装 `dualface/tap/kander`。
 

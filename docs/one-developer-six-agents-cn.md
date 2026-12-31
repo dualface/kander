@@ -94,7 +94,7 @@
 ## 试试看
 
 ```bash
-# 安装 Kander 2.0（macOS: brew install dualface/tap/kander；Windows: winget install Dualface.Kander；或从 https://github.com/dualface/kander/releases 下载）
+# 安装 Kander 2.0（macOS: brew install dualface/tap/kander；Windows: winget install --id 9PP6KKPM43KV -e --source msstore；或从 https://github.com/dualface/kander/releases 下载）
 kander install
 cd your-project
 kander init --project your-project

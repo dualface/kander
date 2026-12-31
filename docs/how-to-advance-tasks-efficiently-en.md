@@ -12,7 +12,7 @@ Author: [dualface](https://github.com/dualface)
 
 ## How to Install
 
-1. Install [Kander 2.0](https://github.com/dualface/kander/releases) (`brew install dualface/tap/kander` on macOS, `winget install Dualface.Kander` on Windows, or download a release archive) and run `kander install` to configure the server.
+1. Install [Kander 2.0](https://github.com/dualface/kander/releases) (`brew install dualface/tap/kander` on macOS, `winget install --id 9PP6KKPM43KV -e --source msstore` on Windows, or download a release archive) and run `kander install` to configure the server.
 2. In your Git checkout, replace `my-project` with your project name and run `kander init --project my-project`. Commit the rule references listed by the command. See [Installation](install-and-permissions.md#installation).
 
 ## Where Do Task Cards Come From?

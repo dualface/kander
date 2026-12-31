@@ -75,36 +75,6 @@ jobs:
     with:
       tag: ${{ needs.resolve.outputs.tag }}
 
-  winget:
-    needs: resolve
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-
-      - name: Submit WinGet package
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          if [ -z "${WINGET_TOKEN}" ]; then
-            echo "::notice::WINGET_TOKEN is not set; no WinGet pull request is opened or updated for this release."
-            exit 0
-          fi
-          export GH_TOKEN="${WINGET_TOKEN}"
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          gh auth setup-git
-          status=0
-          ./scripts/sync-winget.sh --skip-wait "${TAG}" || status=$?
-          if [ "${status}" -ne 0 ]; then
-            echo "::warning::Opening or updating the WinGet pull request failed (exit ${status}, see the log above). Fix the pull request that the log names, or check whether WINGET_TOKEN has expired or lacks the public_repo and workflow scopes, then run scripts/sync-winget.sh ${TAG} by hand."
-            exit 0
-          fi
-
   notify-commercial:
     needs: resolve
     runs-on: ubuntu-latest
