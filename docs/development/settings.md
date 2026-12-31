@@ -24,6 +24,8 @@ go-i18n message catalogs and template rendering; one general catalog per languag
 
 - `host.name` is optional and names this host to its servers for starts directed at it (`kander start --host`); it must match `api.HostNamePattern` (an ASCII letter or digit, then up to 62 ASCII letters, digits, or `-`), and a missing value means the host part of the client ID. It is read from the scope `config.json` only (`remote.HostName`); see [Distributed server](../distributed-server.md#hosts-and-start-orders).
 
+- `rules_auto_update` is an optional boolean that defaults to `true` and controls automatic online rules package checks and updates. It takes effect only in the global `config.json` and is ignored in project `.kander-config.json` overlays; see [Rules packages](../rules-packages.md).
+
 ## Launch and chat
 
 - `auto_dismiss` is an optional boolean that defaults to `true`. The Execution & Models settings in the TUI and Web support both the global setting and a project overlay. Each new standalone task execution keeps its launch setting. Its first successful `move done` can start a detached `dismiss` that waits for the report, checks the same execution and uses the manual dismissal receipt. See [Automatic dismissal](../launch-and-delivery.md#automatic-dismissal).

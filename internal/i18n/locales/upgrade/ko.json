@@ -22,6 +22,7 @@
   "upgrade.oversize": "업데이트 다운로드가 크기 제한을 초과했습니다.",
   "upgrade.rules_current": "규칙 {{.V0}} 버전이 최신입니다.",
   "upgrade.rules_failed": "규칙 업데이트에 실패했습니다. {{.V0}}",
+  "upgrade.rules_repair_missing": "릴리스 목록에서 규칙 패키지 {{.V0}}을(를) 찾을 수 없어 누락되거나 수정된 규칙 파일을 복구할 수 없습니다.",
   "upgrade.rules_updated": "규칙을 {{.V0}}에서 {{.V1}} 버전으로 업데이트했습니다(변경 파일 {{.V2}}개).",
   "upgrade.rules_updated_backed_up": "규칙을 {{.V0}}에서 {{.V1}} 버전으로 업데이트했습니다(변경 파일 {{.V2}}개, 백업 {{.V3}}개).",
   "upgrade.section_command": "업그레이드 명령",

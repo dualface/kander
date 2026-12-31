@@ -22,6 +22,7 @@
   "upgrade.oversize": "升級下載超出大小限制。",
   "upgrade.rules_current": "規則 {{.V0}} 已是最新。",
   "upgrade.rules_failed": "規則更新失敗。{{.V0}}",
+  "upgrade.rules_repair_missing": "發布清單中找不到規則套件 {{.V0}}，無法修復遺失或遭修改的規則檔案。",
   "upgrade.rules_updated": "規則已從 {{.V0}} 更新至 {{.V1}}（變更 {{.V2}} 個檔案）。",
   "upgrade.rules_updated_backed_up": "規則已從 {{.V0}} 更新至 {{.V1}}（變更 {{.V2}} 個檔案，已備份 {{.V3}} 個）。",
   "upgrade.section_command": "升級指令",

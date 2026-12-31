@@ -2,11 +2,15 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/dualface/kander/v2/internal/rulespack"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/dualface/kander/v2/internal/version"
 	"github.com/dualface/kander/v2/rules"
 )
 
@@ -239,4 +243,62 @@ func TestRulesAutoUpdateConfigOverlayAndRepair(t *testing.T) {
 	badScope["rules_auto_update"] = "invalid"
 	writeJSONFile(t, r.scope, badScope)
 	testassert.Err(t, testassert.ErrOf(LoadScope(false)), "non-bool global rules_auto_update must fail validation")
+}
+
+func TestRulesEmbeddedFallbackHintWithActivePackage(t *testing.T) {
+	prevVersion := version.Version
+	version.Version = "2.1.0"
+	t.Cleanup(func() { version.Version = prevVersion })
+
+	writeActivePkg := func(t *testing.T, rulesDir string, files map[string]string) {
+		t.Helper()
+		vf := rulespack.VersionFile{
+			Schema:           rulespack.SchemaVersion,
+			RulesVersion:     "2.1.0",
+			Revision:         1,
+			MinKanderVersion: "2.1.0",
+			PackageSHA256:    strings.Repeat("a", 64),
+			Files:            files,
+		}
+		vfBytes, err := json.Marshal(vf)
+		testassert.NoErr(t, err)
+		stateBytes, err := json.Marshal(map[string]any{
+			"kander_version": "2.1.0",
+			"files":          vf.Files,
+		})
+		testassert.NoErr(t, err)
+		testkit.WriteFile(t, filepath.Join(rulesDir, rulespack.VersionFileName), string(vfBytes))
+		testkit.WriteFile(t, filepath.Join(rulesDir, rulespack.StateFileName), string(stateBytes))
+	}
+
+	dummyHash := strings.Repeat("b", 64)
+	for _, lang := range Languages {
+		t.Run("lang_"+lang, func(t *testing.T) {
+			BindConfigLanguage(&Config{Language: lang})
+			t.Cleanup(func() { BindConfigLanguage(nil) })
+
+			paths := InstallPaths{RulesDir: t.TempDir()}
+			writeActivePkg(t, paths.RulesDir, map[string]string{
+				"templates/prompt/waiting.md": dummyHash,
+				"templates/review/tiers.md":   dummyHash,
+			})
+
+			var warn bytes.Buffer
+			_, err := RenderRulesTemplate(paths, "templates/prompt/waiting.md", map[string]string{}, &warn)
+			testassert.NoErr(t, err)
+			testassert.Contains(t, warn.String(), "kander update", "lang=%s warn=%q", lang, warn.String())
+			testassert.NotContains(t, warn.String(), "kander doctor", "lang=%s warn=%q", lang, warn.String())
+
+			warn.Reset()
+			_, err = RenderRulesTemplateSet(paths, "templates/review", "tiers.md", map[string]any{}, &warn)
+			testassert.NoErr(t, err)
+			testassert.Contains(t, warn.String(), "kander update", "lang=%s set warn=%q", lang, warn.String())
+			testassert.NotContains(t, warn.String(), "kander doctor", "lang=%s set warn=%q", lang, warn.String())
+
+			warn.Reset()
+			_, err = ReadRulesFile(paths, "snippets/README.md", &warn)
+			testassert.NoErr(t, err)
+			testassert.Contains(t, warn.String(), "kander doctor", "unlisted file must suggest doctor: lang=%s warn=%q", lang, warn.String())
+		})
+	}
 }

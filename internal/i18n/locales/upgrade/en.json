@@ -22,6 +22,7 @@
   "upgrade.oversize": "The update download exceeds the size limit.",
   "upgrade.rules_current": "Rules {{.V0}} are up to date.",
   "upgrade.rules_failed": "Rules update failed. {{.V0}}",
+  "upgrade.rules_repair_missing": "Rules package {{.V0}} was not found in releases; cannot repair missing or modified rule files.",
   "upgrade.rules_updated": "Updated rules from {{.V0}} to {{.V1}} ({{.V2}} files changed).",
   "upgrade.rules_updated_backed_up": "Updated rules from {{.V0}} to {{.V1}} ({{.V2}} files changed, {{.V3}} backed up).",
   "upgrade.section_command": "Upgrade command",

@@ -1,6 +1,9 @@
 package install
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -332,5 +336,225 @@ func TestUpdateRulesRepairAndFailures(t *testing.T) {
 		testassert.NotEq(t, codeBrew, 0)
 		testassert.True(t, strings.Contains(stdoutBrew, "Kander 2.0.8 is up to date"), "brew stdout missing up_to_date message: %q", stdoutBrew)
 		testassert.True(t, strings.Contains(stderrBrew, "HTTP 503"), "brew stderr missing 503 reason: %q", stderrBrew)
+	})
+}
+
+func buildRawRulesArchive(t *testing.T, manifestJSON []byte) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	gw.Header.ModTime = time.Time{}
+	gw.Header.OS = 255
+	tw := tar.NewWriter(gw)
+	hdr := &tar.Header{
+		Typeflag: tar.TypeReg,
+		Name:     rulespack.ManifestEntryName,
+		Size:     int64(len(manifestJSON)),
+		Mode:     0o644,
+		ModTime:  time.Unix(0, 0).UTC(),
+	}
+	testassert.NoErr(t, tw.WriteHeader(hdr))
+	_, err := tw.Write(manifestJSON)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, tw.Close())
+	testassert.NoErr(t, gw.Close())
+	data := buf.Bytes()
+	return data, rulespack.SHA256Hex(data)
+}
+
+func TestUpdateRulesHigherVersionFailuresAndRepairMissing(t *testing.T) {
+	runUpdateCLI := func(u updater, args ...string) (int, string, string) {
+		cmd := &cobra.Command{
+			Use: "update",
+			RunE: func(c *cobra.Command, _ []string) error {
+				res, err := u.run(c.Context())
+				return finishUpdate(res, err, os.Stdout)
+			},
+		}
+		return commandtest.Capture(func() int { return commandtest.Run(cmd, args...) })
+	}
+
+	t.Run("higher version download or parse failure continues to install applicable package", func(t *testing.T) {
+		for _, mode := range []string{"download_error", "parse_error"} {
+			t.Run(mode, func(t *testing.T) {
+				u, _ := directFixture(t, "linux", "amd64")
+				version.Version = "2.0.1"
+				appArchive, appDigest, appName := buildTestRulesArchive(t, "2.0.1", 1, "2.0.1", "applicable content")
+				higherName, err := rulespack.AssetName("2.2.0", 1)
+				testassert.NoErr(t, err)
+
+				higherAssets := map[string][]byte{"/" + appName: appArchive}
+				higherDigest := strings.Repeat("a", 64)
+				higherSize := 128
+				if mode == "parse_error" {
+					badData := []byte("not-a-valid-gzip-archive")
+					higherAssets["/"+higherName] = badData
+					higherDigest = rulespack.SHA256Hex(badData)
+					higherSize = len(badData)
+				}
+
+				u.rulesClient = rulesReleaseServer(t, func(base string) string {
+					return fmt.Sprintf(`[
+						{"tag_name":"v2.2.0","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q,"size":%d,"digest":"sha256:%s"}]},
+						{"tag_name":"v2.0.1","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q,"size":%d,"digest":"sha256:%s"}]}
+					]`, higherName, base+"/"+higherName, higherSize, higherDigest, appName, base+"/"+appName, len(appArchive), appDigest)
+				}, higherAssets)
+
+				code, stdout, stderr := runUpdateCLI(u)
+				testassert.Eq(t, code, 0, "stdout=%q stderr=%q", stdout, stderr)
+				testassert.Contains(t, stdout, "2.0.1-r1")
+			})
+		}
+	})
+
+	t.Run("higher version download failure with no applicable package returns error", func(t *testing.T) {
+		u, _ := directFixture(t, "linux", "amd64")
+		version.Version = "2.0.1"
+		higherName, err := rulespack.AssetName("2.2.0", 1)
+		testassert.NoErr(t, err)
+		u.rulesClient = rulesReleaseServer(t, func(base string) string {
+			return fmt.Sprintf(`[{"tag_name":"v2.2.0","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q,"size":128,"digest":"sha256:%s"}]}]`,
+				higherName, base+"/"+higherName, strings.Repeat("b", 64))
+		}, map[string][]byte{})
+
+		code, stdout, stderr := runUpdateCLI(u)
+		testassert.NotEq(t, code, 0, "stdout=%q stderr=%q", stdout, stderr)
+		testassert.Contains(t, stderr, "HTTP 404")
+	})
+
+	t.Run("higher version unsupported schema is skipped as inapplicable", func(t *testing.T) {
+		u, _ := directFixture(t, "linux", "amd64")
+		version.Version = "2.0.1"
+		higherName, err := rulespack.AssetName("2.2.0", 1)
+		testassert.NoErr(t, err)
+		futureManifest := []byte(`{"schema":2,"rules_version":"2.2.0","revision":1,"min_kander_version":"2.2.0","created_at":"2026-12-31T12:00:00Z","files":["future-shape"]}`)
+		futureArchive, futureDigest := buildRawRulesArchive(t, futureManifest)
+
+		u.rulesClient = rulesReleaseServer(t, func(base string) string {
+			return fmt.Sprintf(`[{"tag_name":"v2.2.0","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q,"size":%d,"digest":"sha256:%s"}]}]`,
+				higherName, base+"/"+higherName, len(futureArchive), futureDigest)
+		}, map[string][]byte{"/" + higherName: futureArchive})
+
+		r, err := u.run(t.Context())
+		testassert.NoErr(t, err)
+		testassert.True(t, r.Rules != nil, "expected rules result")
+		testassert.Eq(t, r.Rules.Status, "up_to_date")
+		code, stdout, stderr := runUpdateCLI(u)
+		testassert.Eq(t, code, 0, "stdout=%q stderr=%q", stdout, stderr)
+	})
+
+	t.Run("equal version download or parse failure still errors and leaves rules unchanged", func(t *testing.T) {
+		for _, mode := range []string{"download_error", "unsupported_schema"} {
+			t.Run(mode, func(t *testing.T) {
+				u, _ := directFixture(t, "linux", "amd64")
+				version.Version = "2.0.1"
+				paths, err := config.GlobalInstallPaths()
+				testassert.NoErr(t, err)
+				sentinel := filepath.Join(paths.RulesDir, "KANDER-AGENTS.md")
+				testkit.WriteFile(t, sentinel, "existing rules\n")
+
+				eqName, err := rulespack.AssetName("2.0.1", 1)
+				testassert.NoErr(t, err)
+				assets := map[string][]byte{}
+				digest := strings.Repeat("c", 64)
+				size := 128
+				if mode == "unsupported_schema" {
+					futureManifest := []byte(`{"schema":2,"rules_version":"2.0.1","revision":1,"min_kander_version":"2.0.1","created_at":"2026-12-31T12:00:00Z","files":{}}`)
+					archive, sum := buildRawRulesArchive(t, futureManifest)
+					assets["/"+eqName] = archive
+					digest = sum
+					size = len(archive)
+				}
+
+				u.rulesClient = rulesReleaseServer(t, func(base string) string {
+					return fmt.Sprintf(`[{"tag_name":"v2.0.1","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q,"size":%d,"digest":"sha256:%s"}]}]`,
+						eqName, base+"/"+eqName, size, digest)
+				}, assets)
+
+				code, _, _ := runUpdateCLI(u)
+				testassert.NotEq(t, code, 0)
+				testassert.Eq(t, testkit.ReadFile(t, sentinel), "existing rules\n")
+			})
+		}
+	})
+
+	t.Run("missing or modified file when installed package absent from releases errors instead of up_to_date", func(t *testing.T) {
+		for _, mode := range []string{"missing", "modified"} {
+			t.Run(mode, func(t *testing.T) {
+				u, _ := directFixture(t, "linux", "amd64")
+				config.BindConfigLanguage(&config.Config{Language: "en"})
+				t.Cleanup(func() { config.BindConfigLanguage(nil) })
+				version.Version = "2.0.1"
+				archive, digest, assetName := buildTestRulesArchive(t, "2.0.1", 1, "2.0.1", "v1 content")
+				u.rulesClient = rulesReleaseServer(t, func(base string) string {
+					return fmt.Sprintf(`[{"tag_name":"v2.0.1","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q,"size":%d,"digest":"sha256:%s"}]}]`,
+						assetName, base+"/"+assetName, len(archive), digest)
+				}, map[string][]byte{"/" + assetName: archive})
+
+				r, err := u.run(t.Context())
+				testassert.NoErr(t, err)
+				testassert.Eq(t, r.Rules.Status, "updated")
+
+				paths, err := config.GlobalInstallPaths()
+				testassert.NoErr(t, err)
+				targetFile := filepath.Join(paths.RulesDir, "KANDER-AGENTS.md")
+				if mode == "missing" {
+					testassert.NoErr(t, os.Remove(targetFile))
+				} else {
+					testkit.WriteFile(t, targetFile, "tampered\n")
+				}
+
+				u.rulesClient = rulesReleaseServer(t, func(string) string { return `[]` }, map[string][]byte{})
+				code, stdout, stderr := runUpdateCLI(u)
+				testassert.NotEq(t, code, 0, "stdout=%q stderr=%q", stdout, stderr)
+				testassert.Contains(t, stderr, "2.0.1-r1")
+				testassert.NotContains(t, stdout, "up to date\nRules 2.0.1-r1 are up to date")
+				testassert.NotContains(t, stdout, "Rules 2.0.1-r1 are up to date")
+			})
+		}
+	})
+
+	t.Run("higher version download failure takes precedence over repair missing", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			installedVer string
+		}{
+			{name: "installed_higher_version_present_in_releases", installedVer: "2.2.0"},
+			{name: "installed_equal_version_absent_from_releases", installedVer: "2.0.1"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				u, _ := directFixture(t, "linux", "amd64")
+				config.BindConfigLanguage(&config.Config{Language: "en"})
+				t.Cleanup(func() { config.BindConfigLanguage(nil) })
+				version.Version = "2.0.1"
+
+				archive, digest, assetName := buildTestRulesArchive(t, tc.installedVer, 1, "2.0.1", "installed content")
+				u.rulesClient = rulesReleaseServer(t, func(base string) string {
+					return fmt.Sprintf(`[{"tag_name":"v%s","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q,"size":%d,"digest":"sha256:%s"}]}]`,
+						tc.installedVer, assetName, base+"/"+assetName, len(archive), digest)
+				}, map[string][]byte{"/" + assetName: archive})
+				r, err := u.run(t.Context())
+				testassert.NoErr(t, err)
+				testassert.Eq(t, r.Rules.Status, "updated")
+
+				paths, err := config.GlobalInstallPaths()
+				testassert.NoErr(t, err)
+				testassert.NoErr(t, os.Remove(filepath.Join(paths.RulesDir, "KANDER-AGENTS.md")))
+
+				higherName, err := rulespack.AssetName("2.2.0", 1)
+				testassert.NoErr(t, err)
+				u.rulesClient = rulesReleaseServer(t, func(base string) string {
+					return fmt.Sprintf(`[{"tag_name":"v2.2.0","draft":false,"prerelease":false,"assets":[{"name":%q,"browser_download_url":%q,"size":128,"digest":"sha256:%s"}]}]`,
+						higherName, base+"/"+higherName, strings.Repeat("d", 64))
+				}, map[string][]byte{})
+
+				code, stdout, stderr := runUpdateCLI(u)
+				testassert.NotEq(t, code, 0, "stdout=%q stderr=%q", stdout, stderr)
+				testassert.Contains(t, stderr, "HTTP 404")
+				if tc.installedVer == "2.2.0" {
+					testassert.NotContains(t, stderr, "was not found in releases")
+				}
+			})
+		}
 	})
 }
