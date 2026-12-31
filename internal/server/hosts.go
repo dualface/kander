@@ -188,8 +188,12 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 
 func (s *Server) recordHeartbeatContext(ctx context.Context, hb api.HostHeartbeat) (api.Host, error) {
 	s.hosts.mu.Lock()
-	defer s.hosts.mu.Unlock()
-	return s.commitHeartbeatLocked(ctx, hb)
+	host, err := s.commitHeartbeatLocked(ctx, hb)
+	s.hosts.mu.Unlock()
+	if err == nil {
+		s.flushPendingRulesEvents(ctx, hb)
+	}
+	return host, err
 }
 
 func (s *Server) commitHeartbeatLocked(ctx context.Context, hb api.HostHeartbeat) (api.Host, error) {

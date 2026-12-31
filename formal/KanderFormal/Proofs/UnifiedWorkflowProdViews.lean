@@ -292,7 +292,7 @@ def selectRead (u : UnifiedState) (metadata : ReadMetadata) (now : Nat) (exp : N
   | .getIssuesIndex => .issues (c.issueImport,u.anchor)
   | .getEvents | .getAllEvents => .events (events.page req.cursor)
   | .getProjectEventsHistory | .getAllEventsHistory => .history events.history
-  | .getHosts => .hosts c.hostReg
+  | .getHosts | .getRulesOffer | .getRulesPackage | .getRulesStatus => .hosts c.hostReg
   | .getStartOrder => .order (response (metadata.orderDirectory.find? (·.orderID == req.orderID)))
   | .getTaskHandoff => .handoff (response (task.map fun _ => c.handoff))
   | .getStartAuthorizations | .getHandoffIntents => .handoff (.found c.handoff)

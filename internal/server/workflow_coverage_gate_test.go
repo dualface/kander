@@ -330,6 +330,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			{"../internal/servicectl/logcap.go", filepath.Join("..", "servicectl", "logcap.go"), "LogCapper.Run"},
 			{"../internal/server/events.go", "events.go", "Server.runEventRetention"},
 			{"../internal/server/event_hooks.go", "event_hooks.go", "Server.runHookDispatcher"},
+			{"../internal/server/rules_updates.go", "rules_updates.go", "Server.runRulesUpdates"},
 			{"../internal/server/project_reopen.go", "project_reopen.go", "reopenProject"},
 		}
 		codeLoopLinks := make(map[string]bool, len(astLoops))
@@ -392,6 +393,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			"server.go:openWithRegistry:go:s.runStartOrderSweeps":                                             {count: 1, docLink: "../internal/server/start_orders.go"},
 			"server.go:openWithRegistry:wg.Go:s.eventWorkers.Go(s.runEventRetention)":                         {count: 1, docLink: "../internal/server/events.go#Server.runEventRetention"},
 			"server.go:openWithRegistry:wg.Go:s.hookWorkers.Go(s.runHookDispatcher)":                          {count: 1, docLink: "../internal/server/event_hooks.go#Server.runHookDispatcher"},
+			"server.go:openWithRegistry:wg.Go:s.rulesWorkers.Go(s.runRulesUpdates)":                           {count: 1, docLink: "../internal/server/rules_updates.go#Server.runRulesUpdates"},
 			"server.go:openWithRegistry:wg.Go:s.openWorkers.Go(s.reopenProject)":                              {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"server.go:openProjectsParallel:wg.Go:wg.Go(func())":                                              {count: 1},
 			"startup_leases.go:enforceStartupLeasePublicationBarrier:wg.Go:s.openWorkers.Go(s.reopenProject)": {count: 1, docLink: "../internal/server/project_reopen.go"},

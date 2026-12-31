@@ -154,6 +154,7 @@ func runStart(o servicectl.StartOptions, foreground bool, runForeground func(con
 					AllowExecHooks:             true,
 					AllowPrivateWebhookTargets: true,
 				},
+				RulesAutoUpdate: true,
 			}
 			config.LogIgnored(options.Logger, cfg)
 			if command.JSON() {

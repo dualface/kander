@@ -34,6 +34,7 @@ func TestProtocol11EventConstants(t *testing.T) {
 		EventStartOrderChanged,
 		EventProjectChanged,
 		EventHostChanged,
+		EventRulesChanged,
 	}
 	wantKinds := []string{
 		"task_changed",
@@ -43,6 +44,7 @@ func TestProtocol11EventConstants(t *testing.T) {
 		"start_order_changed",
 		"project_changed",
 		"host_changed",
+		"rules_changed",
 	}
 	for i := range kinds {
 		if kinds[i] != wantKinds[i] {
@@ -95,15 +97,16 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 		EventTypeScheduledStartChanged,
 		EventTypeStartAuthorizationCreated,
 		EventTypeStartAuthorizationRevoked,
+		EventTypeRulesUpdated,
 	}
-	if len(allTypes) != 43 {
-		t.Fatalf("expected 43 canonical event types, got %d", len(allTypes))
+	if len(allTypes) != 44 {
+		t.Fatalf("expected 44 canonical event types, got %d", len(allTypes))
 	}
-	if len(canonicalEventTypes) != 43 {
-		t.Fatalf("canonicalEventTypes map has %d entries; want 43", len(canonicalEventTypes))
+	if len(canonicalEventTypes) != 44 {
+		t.Fatalf("canonicalEventTypes map has %d entries; want 44", len(canonicalEventTypes))
 	}
-	if len(canonicalEventDomains) != 13 {
-		t.Fatalf("canonicalEventDomains map has %d entries; want 13", len(canonicalEventDomains))
+	if len(canonicalEventDomains) != 14 {
+		t.Fatalf("canonicalEventDomains map has %d entries; want 14", len(canonicalEventDomains))
 	}
 
 	seen := make(map[string]struct{}, len(allTypes))
@@ -130,7 +133,7 @@ func TestCanonicalEventTypesAndFilters(t *testing.T) {
 	domains := []string{
 		"project", "task", "claim", "request",
 		"delivery", "review", "integration", "issue", "residual",
-		"host", "start_order", "handoff", "start_authorization",
+		"host", "start_order", "handoff", "start_authorization", "rules",
 	}
 	for _, d := range domains {
 		pattern := d + ".*"

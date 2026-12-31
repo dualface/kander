@@ -170,8 +170,10 @@ A patrol that finds nothing new still costs tokens and context, so the timer wak
 
 ```sh
 kander event list --limit 1 --json
-sleep 900 && kander event tail --cursor <epoch>:<head_seq> --type 'task.created,task.moved,task.confirmed,claim.released,claim.taken_over,claim.observation_changed,request.*,residual.recorded,handoff.*,start_order.changed,start_authorization.scheduled_start_changed' --limit 1 --timeout 9900 --json
+sleep 900 && kander event tail --cursor <epoch>:<head_seq> --type 'task.created,task.moved,task.confirmed,claim.released,claim.taken_over,claim.observation_changed,request.*,residual.recorded,handoff.*,start_order.changed,start_authorization.scheduled_start_changed,rules.updated' --limit 1 --timeout 9900 --json
 ```
+
+- **Rules updates.** If an older server rejects the `--type` filter because it does not recognize `rules.updated`, remove `rules.updated` from `--type` and run the command again. When the leader receives a `rules.updated` event for this host, reread only the files listed in `changed_files` that this leader session has already read.
 
 - **Cursor.** The first command gives `epoch` and `head_seq`. Take them immediately before a patrol reads the board, and arm the next timer with them after the leader has acted on the patrol. The second command also returns events that arrived before it started, so none is lost.
 - **Fallback.** Some failures produce no board event: a host that went down, a lapsed lease, or an executor that hangs while it still shows `working`. While work is [in flight](#finish-the-work-in-flight), pass `--timeout` as three hours minus the interval, in seconds and at least 60, so that a quiet period ends in one patrol. Without work in flight, omit `--timeout`.

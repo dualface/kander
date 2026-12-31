@@ -33,6 +33,7 @@ type Options struct {
 	EventMaxAge        time.Duration
 	EventMaxRows       int64
 	MinPinnedEventSeq  func() uint64
+	RulesAutoUpdate    bool
 }
 
 type Hooks struct {
@@ -114,6 +115,7 @@ func Open(options Options) (*Server, error) {
 		EventMaxAge:        options.EventMaxAge,
 		EventMaxRows:       options.EventMaxRows,
 		MinPinnedEventSeq:  options.MinPinnedEventSeq,
+		RulesAutoUpdate:    options.RulesAutoUpdate,
 		Remarks: func(code, text string) {
 			level := slog.LevelWarn
 			if code == "board_journal_partitioned" {

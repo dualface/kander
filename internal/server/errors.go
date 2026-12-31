@@ -64,6 +64,7 @@ var codeStatus = map[string]int{
 	api.CodeRemoteRequired:           http.StatusUnprocessableEntity,
 	api.CodeTaskNotTodo:              http.StatusConflict,
 	api.CodeHostUnknown:              http.StatusNotFound,
+	api.CodeRulesPackageUnknown:      http.StatusNotFound,
 	api.CodeHostOffline:              http.StatusConflict,
 	api.CodeHostUnsupported:          http.StatusUnprocessableEntity,
 	api.CodeHostProjectMissing:       http.StatusUnprocessableEntity,

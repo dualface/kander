@@ -22,6 +22,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/hooks"
+	"github.com/dualface/kander/v2/internal/rulesource"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
@@ -66,6 +67,14 @@ type Options struct {
 	EventMaxAge             time.Duration
 	EventMaxRows            int64
 	MinPinnedEventSeq       func() uint64
+	RulesAutoUpdate         bool
+	rulesCheckInterval      time.Duration
+	rulesAfter              func(time.Duration) (<-chan time.Time, func())
+	rulesListReleases       func(context.Context, string) (rulesource.ReleaseListResult, error)
+	rulesDownloadAsset      func(context.Context, rulesource.Asset) ([]byte, error)
+	rulesAutoUpdateConfig   func() bool
+	rulesCheckDone          func()
+	rulesWriteFault         func(string, []byte) error
 	resetEventsFault        func(stage, name string) error
 	migrationFault          func(stage string) error
 	startupProgressInterval time.Duration
@@ -138,6 +147,16 @@ type Server struct {
 	gcWorkers               sync.WaitGroup
 	gcReported              func()
 	hosts                   hostBook
+	rules                   rulesUpdateBook
+	rulesUpdatesEnabled     bool
+	rulesCheckInterval      time.Duration
+	rulesAfter              func(time.Duration) (<-chan time.Time, func())
+	rulesListReleases       func(context.Context, string) (rulesource.ReleaseListResult, error)
+	rulesDownloadAsset      func(context.Context, rulesource.Asset) ([]byte, error)
+	rulesAutoUpdateConfig   func() bool
+	rulesCheckDone          func()
+	rulesWriteFault         func(string, []byte) error
+	rulesWorkers            sync.WaitGroup
 	sweepWorkers            sync.WaitGroup
 	events                  *eventHub
 	eventWorkers            sync.WaitGroup
@@ -209,6 +228,14 @@ func openWithRegistry(o Options, readProjects func(*Server) (registry, error)) (
 		uploadSlots:             make(chan struct{}, maxImportUploads),
 		importLockWait:          ImportTimeout,
 		removeUploadStage:       removeUploadStaging,
+		rulesUpdatesEnabled:     o.RulesAutoUpdate,
+		rulesCheckInterval:      cmp.Or(o.rulesCheckInterval, defaultRulesCheckInterval),
+		rulesAfter:              o.rulesAfter,
+		rulesListReleases:       o.rulesListReleases,
+		rulesDownloadAsset:      o.rulesDownloadAsset,
+		rulesAutoUpdateConfig:   o.rulesAutoUpdateConfig,
+		rulesCheckDone:          o.rulesCheckDone,
+		rulesWriteFault:         o.rulesWriteFault,
 	}
 	s.closeOnce = sync.OnceValue(s.close)
 	upload := api.DefaultImportUploadLimits()
@@ -332,6 +359,9 @@ func openWithRegistry(o Options, readProjects func(*Server) (registry, error)) (
 			if s.eventHooks != nil {
 				s.hookWorkers.Go(s.runHookDispatcher)
 			}
+			if s.rulesUpdatesEnabled {
+				s.rulesWorkers.Go(s.runRulesUpdates)
+			}
 			s.mu.Lock()
 			for _, u := range s.unopened {
 				s.openWorkers.Go(func() { s.reopenProject(u) })
@@ -362,6 +392,7 @@ func (s *Server) close() error {
 	s.mu.Unlock()
 	s.uploadWorkers.Wait()
 	s.gcWorkers.Wait()
+	s.rulesWorkers.Wait()
 	s.eventWorkers.Wait()
 	s.hookWorkers.Wait()
 	var err error
@@ -461,6 +492,7 @@ func (s *Server) load(reg registry) error {
 	if err := s.loadHosts(); err != nil {
 		return err
 	}
+	s.loadRulesUpdates()
 	s.bindingRevisions = reg.BindingRevisions
 	if s.bindingRevisions == nil {
 		s.bindingRevisions = map[string]uint64{}

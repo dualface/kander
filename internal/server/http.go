@@ -402,6 +402,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 	s.issueResultRoutes(mux)
 	s.publicationRoutes(mux)
 	s.hostRoutes(mux)
+	s.rulesRoutes(mux)
 	s.startOrderRoutes(mux)
 	s.handoffRoutes(mux)
 }

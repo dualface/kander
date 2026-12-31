@@ -55,6 +55,7 @@ const (
 	EventTypeScheduledStartChanged     = "start_authorization.scheduled_start_changed"
 	EventTypeStartAuthorizationCreated = "start_authorization.created"
 	EventTypeStartAuthorizationRevoked = "start_authorization.revoked"
+	EventTypeRulesUpdated              = "rules.updated"
 )
 
 var canonicalEventTypes = map[string]struct{}{
@@ -101,6 +102,7 @@ var canonicalEventTypes = map[string]struct{}{
 	EventTypeScheduledStartChanged:     {},
 	EventTypeStartAuthorizationCreated: {},
 	EventTypeStartAuthorizationRevoked: {},
+	EventTypeRulesUpdated:              {},
 }
 
 var canonicalEventDomains = map[string]struct{}{
@@ -117,6 +119,7 @@ var canonicalEventDomains = map[string]struct{}{
 	"start_order":         {},
 	"handoff":             {},
 	"start_authorization": {},
+	"rules":               {},
 }
 
 func ValidEventType(t string) bool {

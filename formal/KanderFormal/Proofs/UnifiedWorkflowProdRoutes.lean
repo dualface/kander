@@ -15,13 +15,13 @@ inductive ProdWriteEntry where
   | postReviewsBatchAggregate | postReviewsClose | postReviewsAction | postReviewsRuntimePrepare
   | postReviewsRuntimeAction | postTaskObservation | postTaskDeliveries | postIntegrationClaim
   | postIntegrationRenew | postIntegrationAction | postIssuesImport | postIssuesResultsSave
-  | postPublications | postPublicationConfirm | postHostHeartbeat | postStartOrders
+  | postPublications | postPublicationConfirm | postHostHeartbeat | postHostRules | postStartOrders
   | postStartOrderAccept | postStartOrderFail | postStartOrderCancel | postTaskHandoff
   | postTaskHandoffStopWrite | postStartAuthorizations | postHandoffFinish | postScheduleCheckFailure
   | postStartAuthorizationRevoke | postHandoffIntents | loopWorkerServe | loopSessionIntegrate
   | loopArchiveCleanupCompaction | loopStartOrderSweeper | loopWorkerHostAgent | loopIssueResultClient
   | loopOfflineImport | loopStartupOpenReopen | loopClientGC | loopWorkerReclaim
-  | loopOfflineGC
+  | loopOfflineGC | loopRulesUpdates
   deriving DecidableEq, Repr
 
 def ProdWriteEntry.all : List ProdWriteEntry := [
@@ -35,15 +35,15 @@ def ProdWriteEntry.all : List ProdWriteEntry := [
     .postReviewsBatchAggregate, .postReviewsClose, .postReviewsAction, .postReviewsRuntimePrepare,
     .postReviewsRuntimeAction, .postTaskObservation, .postTaskDeliveries, .postIntegrationClaim,
     .postIntegrationRenew, .postIntegrationAction, .postIssuesImport, .postIssuesResultsSave,
-    .postPublications, .postPublicationConfirm, .postHostHeartbeat, .postStartOrders,
+    .postPublications, .postPublicationConfirm, .postHostHeartbeat, .postHostRules, .postStartOrders,
     .postStartOrderAccept, .postStartOrderFail, .postStartOrderCancel, .postTaskHandoff,
     .postTaskHandoffStopWrite, .postStartAuthorizations, .postHandoffFinish, .postScheduleCheckFailure,
     .postStartAuthorizationRevoke, .postHandoffIntents, .loopWorkerServe, .loopSessionIntegrate,
     .loopArchiveCleanupCompaction, .loopStartOrderSweeper, .loopWorkerHostAgent, .loopIssueResultClient,
     .loopOfflineImport, .loopStartupOpenReopen, .loopClientGC, .loopWorkerReclaim,
-    .loopOfflineGC ]
+    .loopOfflineGC, .loopRulesUpdates ]
 
-theorem prodWriteEntry_count : ProdWriteEntry.all.length = 66 := by decide
+theorem prodWriteEntry_count : ProdWriteEntry.all.length = 68 := by decide
 
 theorem prodWriteEntry_complete (e : ProdWriteEntry) : e ∈ ProdWriteEntry.all := by
   cases e <;> decide
@@ -57,7 +57,7 @@ inductive ProdReadEntry where
   | getReviewBatch | getReviewBatchView | getReviewRun | getReviewEvidence
   | getReviewEvidenceIncremental | getReviewEvidenceStatus | getReviewProgress | getPublication
   | getIssuesIndex | getEvents | getAllEvents | getProjectEventsHistory
-  | getAllEventsHistory | getHosts | getStartOrder | getTaskHandoff
+  | getAllEventsHistory | getHosts | getRulesOffer | getRulesPackage | getRulesStatus | getStartOrder | getTaskHandoff
   | getStartAuthorizations | getHandoffIntents | queryReviewsMembers | queryCheck
   | querySnapshot | queryIssuesResultsView | embeddedTaskAccess | embeddedSubscribe
   | embeddedSubscribeAll
@@ -72,12 +72,12 @@ def ProdReadEntry.all : List ProdReadEntry := [
     .getReviewBatch, .getReviewBatchView, .getReviewRun, .getReviewEvidence,
     .getReviewEvidenceIncremental, .getReviewEvidenceStatus, .getReviewProgress, .getPublication,
     .getIssuesIndex, .getEvents, .getAllEvents, .getProjectEventsHistory,
-    .getAllEventsHistory, .getHosts, .getStartOrder, .getTaskHandoff,
+    .getAllEventsHistory, .getHosts, .getRulesOffer, .getRulesPackage, .getRulesStatus, .getStartOrder, .getTaskHandoff,
     .getStartAuthorizations, .getHandoffIntents, .queryReviewsMembers, .queryCheck,
     .querySnapshot, .queryIssuesResultsView, .embeddedTaskAccess, .embeddedSubscribe,
     .embeddedSubscribeAll ]
 
-theorem prodReadEntry_count : ProdReadEntry.all.length = 45 := by decide
+theorem prodReadEntry_count : ProdReadEntry.all.length = 48 := by decide
 
 theorem prodReadEntry_complete (e : ProdReadEntry) : e ∈ ProdReadEntry.all := by
   cases e <;> decide
@@ -400,7 +400,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   | .postTaskHandoff => OnlyHandoffCommit u u' ∨ OnlyHandoffReplay u u'
   | .postTaskHandoffStopWrite => HandoffStep HandoffStopWriteEvent u u'
   | .postStartAuthorizations => OnlyHandoffGrantAuth u u'
-  | .postHandoffFinish | .postScheduleCheckFailure => u' = u
+  | .postHandoffFinish | .postScheduleCheckFailure | .postHostRules | .loopRulesUpdates => u' = u
   | .postStartAuthorizationRevoke => HandoffRevokeAuthStep u u'
   | .postHandoffIntents => u' = u ∨ OnlyHandoffReconcileIntent u u'
   | .loopStartOrderSweeper => OnlyStandaloneOrderEnd OrderSweep u u' ∨ OnlyHandoffOrderRelease .sweep u u' ∨

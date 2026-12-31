@@ -281,6 +281,7 @@ var productionEntries = map[string]string{
 	"POST /api/v1/projects/{project}/publications":                                     "ProdWriteEntry.postPublications",
 	"POST /api/v1/projects/{project}/publications/{publication}/confirm":               "ProdWriteEntry.postPublicationConfirm",
 	"POST /api/v1/hosts/heartbeat":                                                     "ProdWriteEntry.postHostHeartbeat",
+	"POST /api/v1/hosts/rules":                                                         "ProdWriteEntry.postHostRules",
 	"POST /api/v1/projects/{project}/start-orders":                                     "ProdWriteEntry.postStartOrders",
 	"POST /api/v1/projects/{project}/start-orders/{order}/accept":                      "ProdWriteEntry.postStartOrderAccept",
 	"POST /api/v1/projects/{project}/start-orders/{order}/fail":                        "ProdWriteEntry.postStartOrderFail",
@@ -325,6 +326,9 @@ var productionEntries = map[string]string{
 	"GET /api/v1/projects/{project}/events/history":                                    "ProdReadEntry.getProjectEventsHistory",
 	"GET /api/v1/events/history":                                                       "ProdReadEntry.getAllEventsHistory",
 	"GET /api/v1/hosts":                                                                "ProdReadEntry.getHosts",
+	"GET /api/v1/rules/offer":                                                          "ProdReadEntry.getRulesOffer",
+	"GET /api/v1/rules/packages/{package}":                                             "ProdReadEntry.getRulesPackage",
+	"GET /api/v1/rules/status":                                                         "ProdReadEntry.getRulesStatus",
 	"GET /api/v1/projects/{project}/start-orders/{order}":                              "ProdReadEntry.getStartOrder",
 	"GET /api/v1/projects/{project}/tasks/{task}/handoff":                              "ProdReadEntry.getTaskHandoff",
 	"GET /api/v1/projects/{project}/start-authorizations":                              "ProdReadEntry.getStartAuthorizations",
@@ -408,6 +412,7 @@ func TestWorkflowEntryCoverageMatchesLean(t *testing.T) {
 		"[OfflineGC.Run]": "OfflineGC", "[Server.gcRoute]": "", "[servicectl.LogCapper.Run]": "",
 		"[Server.runEventRetention]": "",
 		"[Server.runHookDispatcher]": "",
+		"[Server.runRulesUpdates]":   "RulesUpdates",
 		"[offline command]":          "OfflineImport", "[project.open]": "StartupOpenReopen",
 	}
 	for line := range strings.SplitSeq(table, "\n") {

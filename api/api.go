@@ -424,6 +424,7 @@ const (
 	EventStartOrderChanged    = "start_order_changed"
 	EventProjectChanged       = "project_changed"
 	EventHostChanged          = "host_changed"
+	EventRulesChanged         = "rules_changed"
 )
 
 type Event struct {
