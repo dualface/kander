@@ -325,6 +325,7 @@ These entry points can change the observable delivery outcome. The AST gate chec
 | `hooks.go:startHooks:go:h.supervise` | 1 | Rescans `host.json` and workstation hook definitions until cancellation or handover. |
 | `host.go:startHostAgent:go:h.supervise` | 1 | Rescans host registrations until cancellation. |
 | `host.go:startHostAgent:go:h.execute` | 1 | Four consumers share the accepted order queue and pause together for handover. |
+| `host.go:startHostAgent:wg.Go:h.wg.Go(h.rules.runNotifications)` | 1 | Sends pending rules-update `note` requests to active local tasks, joined on host agent shutdown or handover. |
 | `host.go:reconcileLoops:go:h.heartbeats` | 1 | One heartbeat per registered server. |
 | `scheduled_handoff.go:recoverHandoffs:wg.Go:h.wg.Go(func())` | 1 | Up to four signed local handoff submissions, joined on shutdown. |
 | `start_checks.go:takeChecks:wg.Go:h.wg.Go(func())` | 1 | At most eight concurrent Git and original-host checks, joined on shutdown. |
