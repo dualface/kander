@@ -281,7 +281,9 @@ func reportRegistrations(c *client.Client, home string, record remote.HostRecord
 			hint(config.Text("host.registration_unchecked", reg.Project, reg.ServerURL, err.Error()))
 		case err != nil:
 			healthy = false
-			warning(config.Text("host.registration_mismatch", reg.Project, reg.EffectiveProjectID(), reg.ServerURL, err.Error(), reg.Root))
+			var mismatch remote.RegistrationError
+			renamed := errors.As(err, &mismatch) && mismatch.Renamed
+			warning(config.Text("host.registration_mismatch", reg.Project, reg.EffectiveProjectID(), reg.ServerURL, err.Error(), reg.Root, renamed))
 		}
 	}
 	return healthy

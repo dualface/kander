@@ -107,7 +107,7 @@ func TestRegistrationUndecidedSeparatesOutagesFromMismatches(t *testing.T) {
 		{canceled, errors.New("git interrupted"), true},
 		{t.Context(), &api.Error{Code: api.CodeNotReady}, true},
 		{t.Context(), &api.Error{Code: api.CodeNotFound}, false},
-		{t.Context(), RegistrationError{"renamed"}, false},
+		{t.Context(), RegistrationError{Reason: "renamed", Renamed: true}, false},
 		{t.Context(), ErrUnsafeOrigin, false},
 	} {
 		testassert.Eq(t, RegistrationUndecided(tc.ctx, tc.err), tc.want, "%v", tc.err)
