@@ -405,8 +405,6 @@ func summarizeRulesStatusForPackage(pkg api.RulesPackageSummary, hosts []api.Rul
 func computeRulesStatusDigest(s *rulesStatusSummary) string {
 	type hostDigest struct {
 		ClientID          string              `json:"client_id"`
-		Name              string              `json:"name"`
-		KanderVersion     string              `json:"kander_version"`
 		Kind              rulesStatusHostKind `json:"kind"`
 		Code              string              `json:"code"`
 		Message           string              `json:"message"`
@@ -431,10 +429,11 @@ func computeRulesStatusDigest(s *rulesStatusSummary) string {
 		Hosts:            make([]hostDigest, 0, len(s.Hosts)),
 	}
 	for _, h := range s.Hosts {
+		if h.Kind == rulesHostDev {
+			continue
+		}
 		p.Hosts = append(p.Hosts, hostDigest{
 			ClientID:          h.ClientID,
-			Name:              h.Name,
-			KanderVersion:     h.KanderVersion,
 			Kind:              h.Kind,
 			Code:              h.Code,
 			Message:           h.Message,

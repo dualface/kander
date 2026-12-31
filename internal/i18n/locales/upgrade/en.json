@@ -21,6 +21,7 @@
   "upgrade.note_windows_powershell": "Run the command in PowerShell (5.1 or 7). It verifies the SHA-256 checksum before running kander.exe install.",
   "upgrade.oversize": "The update download exceeds the size limit.",
   "upgrade.rules_current": "Rules {{.V0}} are up to date.",
+  "upgrade.rules_failed": "Rules update failed. {{.V0}}",
   "upgrade.rules_updated": "Updated rules from {{.V0}} to {{.V1}} ({{.V2}} files changed).",
   "upgrade.rules_updated_backed_up": "Updated rules from {{.V0}} to {{.V1}} ({{.V2}} files changed, {{.V3}} backed up).",
   "upgrade.section_command": "Upgrade command",

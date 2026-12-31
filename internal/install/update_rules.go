@@ -11,6 +11,13 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
+type rulesUpdateError struct {
+	err error
+}
+
+func (e *rulesUpdateError) Error() string { return e.err.Error() }
+func (e *rulesUpdateError) Unwrap() error { return e.err }
+
 func (u updater) maybeUpdateRules(ctx context.Context, r *updateResult) error {
 	supports := u.supportsRules
 	if supports == nil {
@@ -21,7 +28,13 @@ func (u updater) maybeUpdateRules(ctx context.Context, r *updateResult) error {
 	}
 	rulesRes, err := u.updateRules(ctx, r.Current)
 	if err != nil {
-		return err
+		r.Rules = &updateRulesResult{
+			Status:       "failed",
+			Previous:     rulesRes.Previous,
+			ChangedFiles: 0,
+			Message:      config.Text("upgrade.rules_failed", err.Error()),
+		}
+		return &rulesUpdateError{err: err}
 	}
 	r.Rules = &rulesRes
 	return nil
@@ -81,7 +94,7 @@ func (u updater) updateRules(ctx context.Context, runningVersion string) (update
 	client := u.effectiveRulesClient()
 	listRes, err := client.FetchReleases(ctx, "")
 	if err != nil {
-		return updateRulesResult{}, err
+		return updateRulesResult{Previous: prevVersion}, err
 	}
 
 	runningIsStable := !isPrereleaseUpdateVersion(running)
@@ -116,11 +129,11 @@ func (u updater) updateRules(ctx context.Context, runningVersion string) (update
 
 		data, err := client.DownloadAsset(ctx, asset)
 		if err != nil {
-			return updateRulesResult{}, err
+			return updateRulesResult{Previous: prevVersion}, err
 		}
 		pkg, err := rulespack.Parse(data, asset.SHA256)
 		if err != nil {
-			return updateRulesResult{}, err
+			return updateRulesResult{Previous: prevVersion}, err
 		}
 		if !rulespack.Applicable(running, pkg.Manifest.RulesVersion, pkg.Manifest.Revision, pkg.Manifest.MinKanderVersion) {
 			continue
@@ -136,7 +149,7 @@ func (u updater) updateRules(ctx context.Context, runningVersion string) (update
 			}, nil
 		}
 		if err != nil {
-			return updateRulesResult{}, err
+			return updateRulesResult{Previous: prevVersion}, err
 		}
 		changed := len(installRes.Added) + len(installRes.Updated) + len(installRes.Removed)
 		newVersion := installRes.Version.DisplayVersion()

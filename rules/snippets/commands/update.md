@@ -51,7 +51,7 @@ kander update 20261118-example-task --document spec.md --file /tmp/spec.md --exp
 
 ## Output
 
-- Without a task ID, the installation method and outcome, followed by the rules package outcome when checked. With `--json`, `method` (homebrew, store, winget, direct), `current`, `message`, and `status` (`updated`, `up_to_date`, `store_opened`, or `manual`). The last two require user action. `target` gives the resulting version for Homebrew and direct installs. `formula` identifies the Homebrew formula. `command` gives the WinGet command. When rules packages were checked, `rules` holds `status` (`updated` or `up_to_date`), `previous`, `current`, `changed_files`, optional `backed_up`, and `message`.
+- Without a task ID, the installation method and outcome, followed by the rules package outcome when checked. With `--json`, `method` (homebrew, store, winget, direct), `current`, `message`, and `status` (`updated`, `up_to_date`, `store_opened`, or `manual`). The last two require user action. `target` gives the resulting version for Homebrew and direct installs. `formula` identifies the Homebrew formula. `command` gives the WinGet command. When rules packages were checked, `rules` holds `status` (`updated`, `up_to_date`, or `failed`), `previous`, `current`, `changed_files`, optional `backed_up`, and `message`.
 - With a task ID, the new revision. With `--json`: `task_id`, `document`, and `revision`.
 
 ## Rejections

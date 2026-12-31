@@ -21,6 +21,7 @@
   "upgrade.note_windows_powershell": "PowerShell(5.1 또는 7)에서 명령을 실행하세요. kander.exe install을 실행하기 전에 SHA-256 체크섬을 검증합니다.",
   "upgrade.oversize": "업데이트 다운로드가 크기 제한을 초과했습니다.",
   "upgrade.rules_current": "규칙 {{.V0}} 버전이 최신입니다.",
+  "upgrade.rules_failed": "규칙 업데이트에 실패했습니다. {{.V0}}",
   "upgrade.rules_updated": "규칙을 {{.V0}}에서 {{.V1}} 버전으로 업데이트했습니다(변경 파일 {{.V2}}개).",
   "upgrade.rules_updated_backed_up": "규칙을 {{.V0}}에서 {{.V1}} 버전으로 업데이트했습니다(변경 파일 {{.V2}}개, 백업 {{.V3}}개).",
   "upgrade.section_command": "업그레이드 명령",

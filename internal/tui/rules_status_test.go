@@ -335,6 +335,22 @@ func TestRulesStatusDialogSanitizationScrollAndSeenPersistence(t *testing.T) {
 	_, _ = (program{app: app2}).Update(app2.takePending()())
 	testassert.True(t, app2.rulesStatusBanner() == nil, "banner must stay hidden after TUI restart with same digest")
 
+	stDevChanged := st
+	stDevChanged.Hosts = append([]api.RulesStatusHost(nil), st.Hosts...)
+	stDevChanged.Hosts[2].KanderVersion = "2.1.0-4-g5678def"
+	app2.CheckRulesStatus = func(context.Context) (api.RulesStatus, error) { return stDevChanged, nil }
+	app2.startRulesStatusCheck()
+	_, _ = (program{app: app2}).Update(app2.takePending()())
+	testassert.True(t, app2.rulesStatusBanner() == nil, "banner must stay hidden when only dev host version changes")
+
+	stVerChanged := st
+	stVerChanged.Hosts = append([]api.RulesStatusHost(nil), st.Hosts...)
+	stVerChanged.Hosts[0].KanderVersion = "2.1.1"
+	app2.CheckRulesStatus = func(context.Context) (api.RulesStatus, error) { return stVerChanged, nil }
+	app2.startRulesStatusCheck()
+	_, _ = (program{app: app2}).Update(app2.takePending()())
+	testassert.True(t, app2.rulesStatusBanner() == nil, "banner must stay hidden when only host KanderVersion changes with unchanged report")
+
 	stChanged := st
 	stChanged.Hosts = append([]api.RulesStatusHost(nil), st.Hosts...)
 	stChanged.Hosts[1].Report = &api.HostRulesRecord{
@@ -434,6 +450,7 @@ func TestRulesStatusHelpAndLocales(t *testing.T) {
 		"rules_status.status_entry_short",
 		"rules_status.title",
 		"upgrade.rules_current",
+		"upgrade.rules_failed",
 		"upgrade.rules_updated",
 		"upgrade.rules_updated_backed_up",
 	}

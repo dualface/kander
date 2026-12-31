@@ -61,15 +61,29 @@ func RunUpdate(ctx context.Context) error {
 		probe:    probeKanderVersion,
 	}
 	result, err := u.run(ctx)
+	return finishUpdate(result, err, os.Stdout)
+}
+
+func finishUpdate(result updateResult, err error, out *os.File) error {
 	if err != nil {
+		var rulesErr *rulesUpdateError
+		if errors.As(err, &rulesErr) {
+			if command.JSON() {
+				return command.Exit(command.ResultStatus(result, 1))
+			}
+			if result.Message != "" {
+				fmt.Fprintln(out, result.Message)
+			}
+			return command.Coded("update_failed", errors.New(config.Text("upgrade.rules_failed", rulesErr.Error())))
+		}
 		return command.Coded("update_failed", errors.New(config.Text("upgrade.failed", err.Error())))
 	}
 	if command.JSON() {
 		return command.Exit(command.Result(result))
 	}
-	fmt.Fprintln(os.Stdout, result.Message)
+	fmt.Fprintln(out, result.Message)
 	if result.Rules != nil && result.Rules.Message != "" {
-		fmt.Fprintln(os.Stdout, result.Rules.Message)
+		fmt.Fprintln(out, result.Rules.Message)
 	}
 	return nil
 }

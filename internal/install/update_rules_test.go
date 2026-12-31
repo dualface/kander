@@ -1,6 +1,7 @@
 package install
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/rulesource"
 	"github.com/dualface/kander/v2/internal/rulespack"
@@ -261,5 +265,72 @@ func TestUpdateRulesRepairAndFailures(t *testing.T) {
 		_, err := u.run(t.Context())
 		testassert.Err(t, err)
 		testassert.Eq(t, testkit.ReadFile(t, path), "2.0.0")
+	})
+
+	t.Run("io-failure on rules fetch preserves winget and homebrew binary output and JSON fields", func(t *testing.T) {
+		setupInstallHome(t)
+		config.BindConfigLanguage(&config.Config{Language: "en"})
+		t.Cleanup(func() { config.BindConfigLanguage(nil) })
+
+		srv503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(srv503.Close)
+		failClient := &rulesource.Client{
+			ReleaseListURL: srv503.URL,
+			ListClient:     srv503.Client(),
+			DownloadClient: srv503.Client(),
+			HostAllowed:    func(*url.URL) bool { return true },
+		}
+
+		runWithUpdater := func(u updater, args ...string) (int, string, string) {
+			cmd := &cobra.Command{
+				Use: "update",
+				RunE: func(c *cobra.Command, _ []string) error {
+					res, err := u.run(c.Context())
+					return finishUpdate(res, err, os.Stdout)
+				},
+			}
+			return commandtest.Capture(func() int { return commandtest.Run(cmd, args...) })
+		}
+
+		old := version.Version
+		version.Version = "2.0.8"
+		t.Cleanup(func() { version.Version = old })
+
+		root, exe := wingetFixture(t, WingetPackageStable)
+		SetWingetPackageRootsForTest(t, root)
+		mockCurrentBinary(t, exe)
+		wingetU := updater{rulesClient: failClient}
+
+		code, stdout, stderr := runWithUpdater(wingetU)
+		testassert.NotEq(t, code, 0)
+		wantCmd := "winget upgrade --id " + WingetPackageStable + " --exact"
+		testassert.True(t, strings.Contains(stdout, wantCmd), "winget stdout missing command: %q", stdout)
+		testassert.True(t, strings.Contains(stderr, "HTTP 503"), "winget stderr missing 503 reason: %q", stderr)
+
+		codeJSON, stdoutJSON, _ := runWithUpdater(wingetU, "--json")
+		testassert.NotEq(t, codeJSON, 0)
+		var decoded map[string]any
+		testassert.NoErr(t, json.Unmarshal([]byte(stdoutJSON), &decoded))
+		testassert.Eq(t, fmt.Sprint(decoded["method"]), string(InstallMethodWinget))
+		testassert.Eq(t, fmt.Sprint(decoded["status"]), "manual")
+		testassert.Eq(t, fmt.Sprint(decoded["command"]), wantCmd)
+		rulesObj, ok := decoded["rules"].(map[string]any)
+		testassert.True(t, ok, "expected rules object in failed JSON: %s", stdoutJSON)
+		testassert.Eq(t, fmt.Sprint(rulesObj["status"]), "failed")
+		testassert.True(t, strings.Contains(fmt.Sprint(rulesObj["message"]), "HTTP 503"), "rules.message missing 503: %v", rulesObj["message"])
+
+		prefix := t.TempDir()
+		mockCurrentBinary(t, writeFakeKander(t, filepath.Join(prefix, "Cellar", BrewFormulaStable, "2.0.8", "bin")))
+		brewU := updater{
+			brew:        func(context.Context, string, ...string) error { return nil },
+			probe:       func(string) string { return "2.0.8" },
+			rulesClient: failClient,
+		}
+		codeBrew, stdoutBrew, stderrBrew := runWithUpdater(brewU)
+		testassert.NotEq(t, codeBrew, 0)
+		testassert.True(t, strings.Contains(stdoutBrew, "Kander 2.0.8 is up to date"), "brew stdout missing up_to_date message: %q", stdoutBrew)
+		testassert.True(t, strings.Contains(stderrBrew, "HTTP 503"), "brew stderr missing 503 reason: %q", stderrBrew)
 	})
 }
