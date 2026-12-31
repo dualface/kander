@@ -12,7 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/svcinstall"
-	"github.com/dualface/kander/v2/rules"
 )
 
 type V1Detection struct {
@@ -405,7 +404,7 @@ func hasLegacyFlatRules(paths config.InstallPaths) bool {
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || kfs.IsReparsePoint(dir) {
 		return false
 	}
-	names := append(rules.Names(), stateFileName)
+	names := knownRuleRootFileNames(dir)
 	for _, name := range names {
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		info, err := os.Lstat(path)

@@ -194,6 +194,9 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 		healthy = false
 	}
 	success(config.Text("menu.install_mode_global"))
+	if !reportRulesPackage(paths, run.ReadOnly, steps) {
+		healthy = false
+	}
 	for name, path := range findCommands() {
 		if path != "" {
 			success(name + "  " + path)
@@ -247,6 +250,37 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	initProjects = projectsMissingReferences(paths)
 	init = init || len(initProjects) > 0 || steps.Cleanup.GlobalRulesChanged
 	return healthy, init, initProjects
+}
+
+func reportRulesPackage(paths config.InstallPaths, readOnly bool, steps *SetupResult) bool {
+	rulesVersion := ""
+	var pkgReport install.RulesReport
+	if !readOnly && steps != nil && steps.RulesVersion != "" {
+		rulesVersion = steps.RulesVersion
+		pkgReport = steps.PackageRulesReport
+	} else {
+		source, err := install.ActiveRulesSource(paths)
+		if err != nil || source.Kind != install.RulesSourcePackage || source.Version == nil {
+			return true
+		}
+		rulesVersion = source.Version.DisplayVersion()
+		pkgReport, err = install.InspectPackageRules(paths, *source.Version)
+		if err != nil {
+			warning(err.Error())
+			return false
+		}
+	}
+	success(config.Text("doctor.rules_package_version", rulesVersion))
+	healthy := true
+	if len(pkgReport.Missing) > 0 {
+		healthy = false
+		warning(config.Text("doctor.rules_package_missing", rulesVersion, strings.Join(pkgReport.Missing, ", ")))
+	}
+	if len(pkgReport.Modified) > 0 {
+		healthy = false
+		warning(config.Text("doctor.rules_package_modified", rulesVersion, strings.Join(pkgReport.Modified, ", ")))
+	}
+	return healthy
 }
 
 func reportLauncherHints(tools TerminalTools) bool {

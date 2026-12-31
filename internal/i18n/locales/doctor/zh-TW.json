@@ -24,5 +24,8 @@
   "doctor.hook_invalid": "Hook 定義（{{.V0}}）{{.V1}} 無效：{{.V2}}",
   "doctor.hook_exec_missing": "Hook（{{.V0}}）{{.V1}} 的可執行檔 {{.V2}} 未找到。",
   "doctor.hooks_loaded": "Hook（{{.V0}}）：在 {{.V2}} 中已載入 {{.V1}} 個有效定義",
-  "doctor.hook_worker_service_hint": "偵測到已啟用的本機工作站 Hook，但尚未安裝 Kander worker 系統服務。建議執行 `kander service install worker` 以保持工作站 Hook 持續執行。"
+  "doctor.hook_worker_service_hint": "偵測到已啟用的本機工作站 Hook，但尚未安裝 Kander worker 系統服務。建議執行 `kander service install worker` 以保持工作站 Hook 持續執行。",
+  "doctor.rules_package_version": "規則套件  {{.V0}}",
+  "doctor.rules_package_missing": "規則套件 {{.V0}} 缺少檔案：{{.V1}}。請執行 `kander update` 恢復。",
+  "doctor.rules_package_modified": "規則套件 {{.V0}} 中有檔案被本機修改：{{.V1}}。請執行 `kander update` 恢復。"
 }

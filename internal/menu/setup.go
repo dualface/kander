@@ -1,7 +1,9 @@
 package menu
 
 import (
+	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,17 +75,19 @@ type FileRecord struct {
 }
 
 type SetupResult struct {
-	Files            []FileRecord
-	Services         []ServiceOutcome
-	Failures         []string
-	reportedFailures []int
-	Pending          []string
-	Cleanup          install.LegacyCleanup
-	ConfigChanges    []string
-	ConfigRepaired   bool
-	ConfigBackupPath string
-	HostUnhealthy    bool
-	Completed        bool
+	Files              []FileRecord
+	Services           []ServiceOutcome
+	Failures           []string
+	reportedFailures   []int
+	Pending            []string
+	Cleanup            install.LegacyCleanup
+	ConfigChanges      []string
+	ConfigRepaired     bool
+	ConfigBackupPath   string
+	HostUnhealthy      bool
+	Completed          bool
+	RulesVersion       string
+	PackageRulesReport install.RulesReport
 }
 
 func (r *SetupResult) add(group string, op FileOp, path, note string) {
@@ -142,6 +146,56 @@ func RunInstallSteps(opts SetupOptions) SetupResult {
 }
 
 func (r *SetupResult) syncRules(paths config.InstallPaths) {
+	unlock, err := install.LockRulesDir(context.Background(), paths)
+	if err != nil {
+		r.fail(err)
+		return
+	}
+	defer unlock()
+
+	source, err := install.ActiveRulesSource(paths)
+	if err != nil {
+		r.fail(err)
+		return
+	}
+	if source.Kind == install.RulesSourcePackage && source.Version != nil {
+		r.RulesVersion = source.Version.DisplayVersion()
+		stateChanged, err := install.RecordRulesKanderVersion(paths)
+		if err != nil {
+			r.fail(err)
+			return
+		}
+		report, err := install.InspectPackageRules(paths, *source.Version)
+		if err != nil {
+			r.fail(err)
+			return
+		}
+		r.PackageRulesReport = report
+		if len(report.Missing) > 0 {
+			r.Pending = append(r.Pending, config.Text("doctor.rules_package_missing", r.RulesVersion, strings.Join(report.Missing, ", ")))
+		}
+		if len(report.Modified) > 0 {
+			r.Pending = append(r.Pending, config.Text("doctor.rules_package_modified", r.RulesVersion, strings.Join(report.Modified, ", ")))
+		}
+		for _, name := range slices.Sorted(maps.Keys(source.Version.Files)) {
+			r.add(fileGroupRules, FileKeep, rulePath(paths, name), "")
+		}
+		if stateChanged {
+			r.add(fileGroupState, FileUpdate, install.RulesStatePath(paths), "")
+		}
+		return
+	}
+
+	extraVersionFiles := install.ReadVersionFileHashes(paths)
+	removedVersion, err := install.RemoveRulesVersion(paths)
+	if err != nil {
+		r.fail(err)
+		return
+	}
+	if removedVersion {
+		r.add(fileGroupState, FileDelete, install.RulesVersionPath(paths), "")
+	}
+
 	before, err := install.InspectRules(paths)
 	if err != nil {
 		r.fail(err)
@@ -151,7 +205,7 @@ func (r *SetupResult) syncRules(paths config.InstallPaths) {
 	if _, err := os.Lstat(install.RulesStatePath(paths)); os.IsNotExist(err) {
 		stateOp = FileCreate
 	}
-	repair, err := install.RepairRules(paths)
+	repair, err := install.RepairEmbeddedRulesFromVersion(paths, extraVersionFiles)
 	if err != nil {
 		r.fail(errors.New(config.Text("install.failed_to_extract_rules", err.Error())))
 	}

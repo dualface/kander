@@ -26,5 +26,9 @@
   "install.brew_suggest_install": "用 Homebrew 版安裝",
   "install.brew_suggest_upgrade": "用 brew 升級",
   "install.brew_suggest_remove": "不再需要時，可以刪除",
-  "install.brew_press_enter": "按 Enter 開啟看板。"
+  "install.brew_press_enter": "按 Enter 開啟看板。",
+  "install.rules_busy": "規則目錄正忙，另一個 kander 處理程序正在更新規則，請稍後重試。",
+  "install.rules_update_unsupported_dev": "開發版（{{.V0}}）始終使用內嵌規則。",
+  "install.rules_update_unsupported_embedded": "目前嵌入宿主策略已停用線上規則更新。",
+  "install.rules_update_unsupported_store": "Microsoft Store 版暫不支援線上更新規則。"
 }

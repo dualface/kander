@@ -24,5 +24,8 @@
   "doctor.hook_invalid": "Hook 定義（{{.V0}}）{{.V1}} が無効です: {{.V2}}",
   "doctor.hook_exec_missing": "Hook（{{.V0}}）{{.V1}} の実行ファイル {{.V2}} が見つかりません。",
   "doctor.hooks_loaded": "Hook（{{.V0}}）: {{.V2}} に {{.V1}} 件の有効な定義",
-  "doctor.hook_worker_service_hint": "有効なワークステーション Hook が見つかりましたが、Kander worker サービスがインストールされていません。`kander service install worker` を実行してください。"
+  "doctor.hook_worker_service_hint": "有効なワークステーション Hook が見つかりましたが、Kander worker サービスがインストールされていません。`kander service install worker` を実行してください。",
+  "doctor.rules_package_version": "ルールパッケージ  {{.V0}}",
+  "doctor.rules_package_missing": "ルールパッケージ {{.V0}} のファイルが不足しています: {{.V1}}。復元するには `kander update` を実行してください。",
+  "doctor.rules_package_modified": "ルールパッケージ {{.V0}} のファイルがローカルで変更されています: {{.V1}}。復元するには `kander update` を実行してください。"
 }

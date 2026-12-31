@@ -24,5 +24,8 @@
   "doctor.hook_invalid": "훅 정의({{.V0}}) {{.V1}}이(가) 잘못되었습니다: {{.V2}}",
   "doctor.hook_exec_missing": "훅({{.V0}}) {{.V1}}의 실행 파일 {{.V2}}을(를) 찾을 수 없습니다.",
   "doctor.hooks_loaded": "훅({{.V0}}): {{.V2}}에서 유효한 정의 {{.V1}}개 로드됨",
-  "doctor.hook_worker_service_hint": "활성화된 워크스테이션 훅이 있지만 Kander 워커 서비스가 설치되어 있지 않습니다. 워크스테이션 훅을 계속 활성 상태로 유지하려면 `kander service install worker`를 실행하세요."
+  "doctor.hook_worker_service_hint": "활성화된 워크스테이션 훅이 있지만 Kander 워커 서비스가 설치되어 있지 않습니다. 워크스테이션 훅을 계속 활성 상태로 유지하려면 `kander service install worker`를 실행하세요.",
+  "doctor.rules_package_version": "규칙 패키지  {{.V0}}",
+  "doctor.rules_package_missing": "규칙 패키지 {{.V0}}의 파일이 누락되었습니다: {{.V1}}. 복구하려면 `kander update`를 실행하세요.",
+  "doctor.rules_package_modified": "규칙 패키지 {{.V0}}의 파일이 로컬에서 수정되었습니다: {{.V1}}. 복구하려면 `kander update`를 실행하세요."
 }

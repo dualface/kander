@@ -26,5 +26,9 @@
   "install.brew_suggest_install": "Homebrew 版でインストールする",
   "install.brew_suggest_upgrade": "brew でアップグレードする",
   "install.brew_suggest_remove": "不要になったら削除できます",
-  "install.brew_press_enter": "Enter キーでボードを開きます。"
+  "install.brew_press_enter": "Enter キーでボードを開きます。",
+  "install.rules_busy": "ルールディレクトリは使用中です。別の kander プロセスがルールを更新しています。しばらくしてから再試行してください。",
+  "install.rules_update_unsupported_dev": "開発ビルド（{{.V0}}）は常に組み込みルールを使用します。",
+  "install.rules_update_unsupported_embedded": "ホストのインストールポリシーによりオンラインルール更新は無効です。",
+  "install.rules_update_unsupported_store": "Microsoft Store 版ではオンラインルール更新に対応していません。"
 }

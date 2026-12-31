@@ -19,6 +19,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/rulespack"
 	"github.com/dualface/kander/v2/rules"
 )
 
@@ -174,7 +175,14 @@ func walkManagedDir(dir string, classify func(path, rel string, entry fs.DirEntr
 }
 
 func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
-	known := map[string]struct{}{stateFileName: {}, startupStateFileName: {}, globalCleanupFileName: {}, globalCleanupLockName: {}}
+	known := map[string]struct{}{
+		stateFileName:             {},
+		rulespack.VersionFileName: {},
+		rulesLockFileName:         {},
+		startupStateFileName:      {},
+		globalCleanupFileName:     {},
+		globalCleanupLockName:     {},
+	}
 	for _, name := range rules.Names() {
 		known[name] = struct{}{}
 	}
@@ -183,6 +191,7 @@ func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 		retired[name] = struct{}{}
 	}
 	state, _ := loadRulesState(config.InstallPaths{RulesDir: dir})
+	versionFiles := loadRawVersionFileNames(dir)
 	return walkManagedDir(dir, func(path, rel string, entry fs.DirEntry) UninstallItem {
 		if _, ok := known[rel]; ok && entry.Type().IsRegular() {
 			return UninstallItem{Action: UninstallRemove, Path: path, rules: true}
@@ -192,6 +201,19 @@ func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 				got := fileHash(data)
 				if stamped, managed := state.Files[rel]; (managed && got == stamped) || (!managed && isPreviousOfficial(rel, got)) {
 					return UninstallItem{Action: UninstallRemove, Path: path, rules: true, verifiedDigest: got}
+				}
+			}
+		}
+		if entry.Type().IsRegular() && !kfs.IsReparsePoint(path) {
+			_, inVersion := versionFiles[rel]
+			_, inState := state.Files[rel]
+			_, inPending := state.Pending[rel]
+			if inVersion || inState || inPending {
+				if data, exists, err := readAnchoredIfExists(path); err == nil && exists {
+					got := fileHash(data)
+					if (inVersion && versionFiles[rel] == got) || (inState && state.Files[rel] == got) || (inPending && state.Pending[rel] == got) {
+						return UninstallItem{Action: UninstallRemove, Path: path, rules: true, verifiedDigest: got}
+					}
 				}
 			}
 		}

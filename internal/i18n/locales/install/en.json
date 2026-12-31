@@ -26,5 +26,9 @@
   "install.brew_suggest_install": "Install with the Homebrew kander",
   "install.brew_suggest_upgrade": "Upgrade with brew",
   "install.brew_suggest_remove": "Delete this binary when you no longer need it",
-  "install.brew_press_enter": "Press Enter to open the board."
+  "install.brew_press_enter": "Press Enter to open the board.",
+  "install.rules_busy": "Rules directory is busy; another kander process is updating rules. Try again shortly.",
+  "install.rules_update_unsupported_dev": "Development build ({{.V0}}) always uses embedded rules.",
+  "install.rules_update_unsupported_embedded": "Online rules updates are disabled by the host install policy.",
+  "install.rules_update_unsupported_store": "Microsoft Store edition does not support online rules updates."
 }

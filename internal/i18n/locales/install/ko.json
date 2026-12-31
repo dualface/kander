@@ -26,5 +26,9 @@
   "install.brew_suggest_install": "Homebrew kander로 설치",
   "install.brew_suggest_upgrade": "brew로 업그레이드",
   "install.brew_suggest_remove": "더 이상 필요 없으면 이 바이너리 삭제",
-  "install.brew_press_enter": "Enter를 눌러 보드를 엽니다."
+  "install.brew_press_enter": "Enter를 눌러 보드를 엽니다.",
+  "install.rules_busy": "규칙 디렉터리가 사용 중입니다. 다른 kander 프로세스가 규칙을 업데이트하고 있습니다. 잠시 후 다시 시도하세요.",
+  "install.rules_update_unsupported_dev": "개발 빌드({{.V0}})는 항상 내장 규칙을 사용합니다.",
+  "install.rules_update_unsupported_embedded": "호스트 설치 정책에 의해 온라인 규칙 업데이트가 비활성화되어 있습니다.",
+  "install.rules_update_unsupported_store": "Microsoft Store 버전에서는 온라인 규칙 업데이트를 지원하지 않습니다."
 }

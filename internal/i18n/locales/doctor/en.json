@@ -24,5 +24,8 @@
   "doctor.hook_invalid": "Hook definition ({{.V0}}) {{.V1}} is invalid: {{.V2}}",
   "doctor.hook_exec_missing": "Hook ({{.V0}}) {{.V1}} executable {{.V2}} was not found.",
   "doctor.hooks_loaded": "Hooks ({{.V0}}): {{.V1}} valid definition(s) in {{.V2}}",
-  "doctor.hook_worker_service_hint": "Enabled workstation hooks were found, but the Kander worker service is not installed. Run `kander service install worker` to keep workstation hooks active."
+  "doctor.hook_worker_service_hint": "Enabled workstation hooks were found, but the Kander worker service is not installed. Run `kander service install worker` to keep workstation hooks active.",
+  "doctor.rules_package_version": "Rules package  {{.V0}}",
+  "doctor.rules_package_missing": "Rules package {{.V0}} is missing file(s): {{.V1}}. Run `kander update` to restore them.",
+  "doctor.rules_package_modified": "Rules package {{.V0}} has locally modified file(s): {{.V1}}. Run `kander update` to restore them."
 }

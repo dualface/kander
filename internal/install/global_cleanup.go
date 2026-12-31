@@ -10,7 +10,6 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
-	"github.com/dualface/kander/v2/rules"
 )
 
 const (
@@ -45,7 +44,7 @@ func migrateLegacyRules(paths config.InstallPaths) LegacyRulesMigration {
 	if dir == "" || !agentRulesTargetsResolve(paths) {
 		return out
 	}
-	names := append(rules.Names(), stateFileName)
+	names := knownRuleRootFileNames(dir)
 	for _, name := range names {
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		info, err := os.Lstat(path)

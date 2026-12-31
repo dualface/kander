@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,10 +13,12 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/rulespack"
+	"github.com/dualface/kander/v2/internal/version"
 	"github.com/dualface/kander/v2/rules"
 )
 
-const stateFileName = "kander-rules-state.json"
+const stateFileName = rulespack.StateFileName
 
 var previousOfficialHashes = map[string][]string{
 	"KANDER-AGENTS.md":              {"2b4acbb0278eca67217ec1b8a7c0fc023f425992895b6594435becde4ee16656", "aa3bd6f2c4a48f8fe77262b5c0a60ece0edfcc7eccfa0a91341ef8f84337f235"},
@@ -36,7 +39,10 @@ func isPreviousOfficial(name, digest string) bool {
 }
 
 type rulesState struct {
-	Files map[string]string `json:"files"`
+	KanderVersion string            `json:"kander_version,omitempty"`
+	Source        string            `json:"source,omitempty"`
+	Files         map[string]string `json:"files"`
+	Pending       map[string]string `json:"pending,omitempty"`
 }
 
 type RulesReport struct {
@@ -115,8 +121,10 @@ func InspectRules(paths config.InstallPaths) (RulesReport, error) {
 			}
 			continue
 		}
-		if stamped := state.Files[name]; stamped != "" {
-			if got != stamped {
+		stamped := state.Files[name]
+		pending := state.Pending[name]
+		if stamped != "" || pending != "" {
+			if got != stamped && got != pending {
 				report.Modified = append(report.Modified, name)
 			} else if got != want {
 				report.Outdated = append(report.Outdated, name)
@@ -229,7 +237,82 @@ func (r *RulesRepair) removeRetired(paths config.InstallPaths, state rulesState)
 	return changed, nil
 }
 
+func (r *RulesRepair) removePackageExtras(paths config.InstallPaths, state *rulesState, extraVersionFiles map[string]string) (bool, error) {
+	if state.Source != rulesSourcePackage && len(state.Pending) == 0 && len(extraVersionFiles) == 0 {
+		return false, nil
+	}
+	embedded := make(map[string]struct{}, len(rules.Names()))
+	for _, name := range rules.Names() {
+		embedded[name] = struct{}{}
+	}
+	candidates := map[string]struct{}{}
+	for name := range state.Files {
+		if _, ok := embedded[name]; !ok && rulespack.ValidateRuleName(name) == nil {
+			candidates[name] = struct{}{}
+		}
+	}
+	for name := range state.Pending {
+		if _, ok := embedded[name]; !ok && rulespack.ValidateRuleName(name) == nil {
+			candidates[name] = struct{}{}
+		}
+	}
+	for name := range extraVersionFiles {
+		if _, ok := embedded[name]; !ok && rulespack.ValidateRuleName(name) == nil {
+			candidates[name] = struct{}{}
+		}
+	}
+	changed := false
+	for _, name := range slices.Sorted(maps.Keys(candidates)) {
+		path := filepath.Join(paths.RulesDir, filepath.FromSlash(name))
+		info, err := os.Lstat(path)
+		if err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+		if err == nil && info.Mode().IsRegular() && !fs.IsReparsePoint(path) {
+			data, exists, err := readAnchoredIfExists(path)
+			if err != nil {
+				return false, err
+			}
+			if exists {
+				got := fileHash(data)
+				if (state.Files[name] != "" && got == state.Files[name]) ||
+					(state.Pending[name] != "" && got == state.Pending[name]) ||
+					(extraVersionFiles[name] != "" && got == extraVersionFiles[name]) {
+					removed, err := removeAnchored(path)
+					if err != nil {
+						return false, err
+					}
+					if removed {
+						r.Removed = append(r.Removed, name)
+					}
+				}
+			}
+		}
+		if _, ok := state.Files[name]; ok {
+			delete(state.Files, name)
+			changed = true
+		}
+	}
+	if len(state.Pending) > 0 {
+		state.Pending = nil
+		changed = true
+	}
+	if state.Source != "" {
+		state.Source = ""
+		changed = true
+	}
+	return changed, nil
+}
+
 func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
+	return repairRulesWithExtras(paths, nil)
+}
+
+func RepairEmbeddedRulesFromVersion(paths config.InstallPaths, extraVersionFiles map[string]string) (RulesRepair, error) {
+	return repairRulesWithExtras(paths, extraVersionFiles)
+}
+
+func repairRulesWithExtras(paths config.InstallPaths, extraVersionFiles map[string]string) (RulesRepair, error) {
 	var result RulesRepair
 	report, err := InspectRules(paths)
 	if err != nil {
@@ -252,6 +335,13 @@ func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
 	changed, err := result.removeRetired(paths, state)
 	if err != nil {
 		return result, err
+	}
+	extrasChanged, err := result.removePackageExtras(paths, &state, extraVersionFiles)
+	if err != nil {
+		return result, err
+	}
+	if extrasChanged {
+		changed = true
 	}
 	repair := append(append([]string{}, report.Missing...), report.Outdated...)
 	for _, name := range repair {
@@ -278,7 +368,11 @@ func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
 		}
 	}
 	for _, name := range rules.Names() {
-		if _, ok := state.Files[name]; ok {
+		want, err := rules.Hash(name)
+		if err != nil {
+			return result, err
+		}
+		if state.Files[name] == want {
 			continue
 		}
 		data, ok, err := readInstalledRule(paths, name)
@@ -288,14 +382,14 @@ func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
 		if !ok {
 			continue
 		}
-		want, err := rules.Hash(name)
-		if err != nil {
-			return result, err
-		}
 		if fileHash(data) != want {
 			continue
 		}
 		state.Files[name] = want
+		changed = true
+	}
+	if running := version.String(); state.KanderVersion != running {
+		state.KanderVersion = running
 		changed = true
 	}
 	if !changed {
@@ -386,6 +480,9 @@ func ReplaceModifiedRules(paths config.InstallPaths, names []string) (ModifiedRu
 	if !changed {
 		return result, nil
 	}
+	state.KanderVersion = version.String()
+	state.Pending = nil
+	state.Source = ""
 	return result, saveRulesState(paths, state)
 }
 

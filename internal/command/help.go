@@ -3,11 +3,15 @@ package command
 import (
 	"bytes"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/rulespack"
+	"github.com/dualface/kander/v2/internal/version"
 	"github.com/dualface/kander/v2/rules"
 )
 
@@ -147,9 +151,29 @@ func notifyContract(file string) {
 		Notify("contract_missing", fmt.Sprintf("The installed contract %s is missing; run `kander doctor` to install it.", file))
 		return
 	}
+	if vf, ok := activeRulesPackageIn(dir); ok {
+		if wantHash, listed := vf.Files[file]; listed {
+			if rulespack.SHA256Hex(installed) != wantHash {
+				Notify("contract_outdated", fmt.Sprintf("The installed contract %s differs from the installed rules package %s; run `kander update` to restore it.", file, vf.DisplayVersion()))
+			}
+			return
+		}
+	}
 	if embedded, err := rules.File(file); err == nil && !bytes.Equal(installed, embedded) {
 		Notify("contract_outdated", fmt.Sprintf("The installed contract %s differs from the copy in this binary; run `kander doctor` to update it.", file))
 	}
+}
+
+func activeRulesPackageIn(dir string) (rulespack.VersionFile, bool) {
+	versionData, ok, err := fs.ReadRegularFileIfExists(dir, filepath.Join(dir, rulespack.VersionFileName))
+	if err != nil || !ok {
+		return rulespack.VersionFile{}, false
+	}
+	stateData, ok, err := fs.ReadRegularFileIfExists(dir, filepath.Join(dir, rulespack.StateFileName))
+	if err != nil || !ok {
+		return rulespack.VersionFile{}, false
+	}
+	return rulespack.ActiveVersionFile(version.String(), versionData, stateData)
 }
 
 func buildIndex(root *cobra.Command) indexHelp {
