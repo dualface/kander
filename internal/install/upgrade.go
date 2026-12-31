@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/rulesource"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -53,8 +53,8 @@ const (
 )
 
 const (
-	defaultUpgradeReleaseListURL = "https://api.github.com/repos/dualface/kander/releases?per_page=100"
-	maxUpgradeReleaseList        = 8 << 20
+	defaultUpgradeReleaseListURL = rulesource.DefaultReleaseListURL
+	maxUpgradeReleaseList        = rulesource.MaxReleaseListBytes
 	upgradeCheckTimeout          = 5 * time.Second
 	upgradeCheckCacheFile        = "upgrade-check.json"
 	upgradeCheckCacheSchema      = 1
@@ -78,27 +78,13 @@ var (
 )
 
 func newUpgradeHTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout: timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !upgradeHostAllowed(req.URL) {
-				return errors.New("upgrade check redirected to an untrusted host")
-			}
-			return nil
-		},
-	}
+	return rulesource.NewHTTPClient(timeout, func(u *url.URL) bool {
+		return upgradeHostAllowed(u)
+	})
 }
 
 func isAllowedUpgradeHost(u *url.URL) bool {
-	if u == nil || u.Scheme != "https" {
-		return false
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
-		return true
-	default:
-		return false
-	}
+	return rulesource.IsAllowedHost(u)
 }
 
 func classifyReleaseVersion(raw string) (string, versionKind) {
@@ -320,40 +306,23 @@ func fetchUpgradeReleases(ctx context.Context) ([]byte, error) {
 }
 
 func fetchUpgradeFile(ctx context.Context, client *http.Client, address string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil, err
-	}
+	accept := ""
 	if address == upgradeReleaseListURL {
-		req.Header.Set("Accept", "application/vnd.github+json")
+		accept = "application/vnd.github+json"
 	}
-	req.Header.Set("User-Agent", "kander/"+version.String())
-	resp, err := client.Do(req)
+	res, err := rulesource.Fetch(ctx, address, rulesource.FetchOptions{
+		Client:      client,
+		HostAllowed: upgradeHostAllowed,
+		Accept:      accept,
+		Limit:       limit,
+	})
 	if err != nil {
-		var requestError *url.Error
-		if errors.As(err, &requestError) {
-			err = requestError.Err
+		if errors.Is(err, rulesource.ErrOversized) {
+			return nil, errors.New(config.Text("upgrade.oversize"))
 		}
 		return nil, fmt.Errorf("request upgrade check: %w", err)
 	}
-	defer resp.Body.Close()
-	if resp.Request == nil || !upgradeHostAllowed(resp.Request.URL) {
-		return nil, errors.New("upgrade check response came from an untrusted host")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("upgrade check returned HTTP %d", resp.StatusCode)
-	}
-	if resp.ContentLength > limit {
-		return nil, errors.New(config.Text("upgrade.oversize"))
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("read upgrade check response: %w", err)
-	}
-	if int64(len(data)) > limit {
-		return nil, errors.New(config.Text("upgrade.oversize"))
-	}
-	return data, nil
+	return res.Body, nil
 }
 
 func CheckUpgradeReminder(ctx context.Context) (*UpgradeReminder, error) {

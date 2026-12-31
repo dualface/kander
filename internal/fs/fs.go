@@ -294,6 +294,10 @@ func WriteTextAtomic(root, path, text string, replace bool) error {
 	return writeBytesAtomic(root, path, []byte(text), replace, writePrivate)
 }
 
+func WriteBytesAtomic(root, path string, data []byte, replace bool) error {
+	return writeBytesAtomic(root, path, data, replace, writePrivate)
+}
+
 func WriteTextAtomicPrivate(root, path, text string, replace bool) error {
 	return writeBytesAtomic(root, path, []byte(text), replace, writePrivateStrict)
 }
