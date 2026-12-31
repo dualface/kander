@@ -1,12 +1,17 @@
 package worker
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/install"
@@ -18,53 +23,138 @@ func TestRulesUpdateVersionSkewRouteNotFoundAndReconnect(t *testing.T) {
 	stubWorkerVersion(t, "2.0.8")
 	home := filepath.Join(t.TempDir(), "client")
 	rulesDir := seedEmbeddedRulesDir(t)
-
-	srv, hs := newFakeRulesServer(t)
-	srv.offerStatus = http.StatusNotFound
-	srv.offerErrCode = api.CodeRouteNotFound
-
-	agent := newTestRulesHost(t, home, rulesDir, nil)
-	var unsupported bool
-	_, _, err := agent.beatWithRules(t.Context(), hs.URL, &unsupported)
-	testassert.NoErr(t, err)
-	testassert.True(t, unsupported)
-
-	srv.clearRequests()
-	_, _, err = agent.beatWithRules(t.Context(), hs.URL, &unsupported)
-	testassert.NoErr(t, err)
-	testassert.DeepEq(t, srv.getRequests(), []string{
-		"GET /api/v1/version",
-		"POST " + api.HostHeartbeatRoute,
-	})
-
-	srv.mu.Lock()
-	srv.heartbeatFail = true
-	srv.mu.Unlock()
-	_, _, err = agent.beatWithRules(t.Context(), hs.URL, &unsupported)
-	testassert.Err(t, err)
-	unsupported = false
-
 	pkgName, archive, sum := buildWorkerRulesArchive(t, "2.0.8", 1, "2.0.8", "r1", map[string]string{
 		"KANDER-CODE-RULES.md": "# r1\n",
 	})
-	srv.mu.Lock()
-	srv.heartbeatFail = false
-	srv.offerStatus = 0
-	srv.offerErrCode = ""
-	srv.pkgData[pkgName] = archive
-	srv.offer = api.RulesOffer{
-		Enabled: true,
-		Status:  api.RulesOfferAvailable,
-		Package: &api.RulesPackageSummary{Name: pkgName, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive)), SHA256: sum},
-	}
-	srv.requests = nil
-	srv.mu.Unlock()
 
-	_, _, err = agent.beatWithRules(t.Context(), hs.URL, &unsupported)
-	testassert.NoErr(t, err)
-	testassert.False(t, unsupported)
-	testassert.Len(t, srv.getReports(), 1)
-	testassert.Eq(t, srv.getReports()[0].Result, api.RulesResultInstalled)
+	var (
+		mu              sync.Mutex
+		phase           int
+		offersBeforeErr int
+		offersAfterErr  int
+		events          []string
+		installedReport *api.HostRulesReport
+	)
+	doneCh := make(chan struct{}, 1)
+
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		curPhase := phase
+		mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
+			_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion, ServerVersion: "2.0.8"})
+		case r.Method == http.MethodGet && r.URL.Path == api.RulesOfferRoute:
+			mu.Lock()
+			events = append(events, "offer")
+			if curPhase < 3 {
+				offersBeforeErr++
+				mu.Unlock()
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeRouteNotFound, Message: "route not found"})
+				return
+			}
+			offersAfterErr++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(api.RulesOffer{
+				Enabled: true,
+				Status:  api.RulesOfferAvailable,
+				Package: &api.RulesPackageSummary{Name: pkgName, RulesVersion: "2.0.8", Revision: 1, MinKanderVersion: "2.0.8", Size: int64(len(archive)), SHA256: sum},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == api.RulesPackagesRoute+"/"+pkgName:
+			mu.Lock()
+			events = append(events, "download")
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(archive)
+		case r.Method == http.MethodPost && r.URL.Path == api.HostRulesRoute:
+			var rep api.HostRulesReport
+			_ = json.NewDecoder(r.Body).Decode(&rep)
+			mu.Lock()
+			events = append(events, "report:"+rep.Result)
+			repCopy := rep
+			installedReport = &repCopy
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(api.HostRulesRecord{
+				ClientID:     rep.ClientID,
+				Name:         rep.Name,
+				Package:      rep.Package,
+				Result:       rep.Result,
+				Installed:    rep.Installed,
+				ChangedFiles: rep.ChangedFiles,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == api.HostHeartbeatRoute:
+			mu.Lock()
+			phase++
+			step := phase
+			if step == 3 {
+				events = append(events, "heartbeat:fail")
+				mu.Unlock()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeNotReady, Message: "disconnect"})
+				return
+			}
+			events = append(events, "heartbeat:ok")
+			shouldStop := step >= 4
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(api.HostHeartbeatResult{})
+			if shouldStop {
+				select {
+				case doneCh <- struct{}{}:
+				default:
+				}
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeRouteNotFound, Message: "route not found"})
+		}
+	}))
+	defer hs.Close()
+
+	agent := newTestRulesHost(t, home, rulesDir, func(o *Options) {
+		o.After = func(time.Duration) <-chan time.Time {
+			ch := make(chan time.Time, 1)
+			ch <- time.Now()
+			return ch
+		}
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	agent.wg.Add(1)
+	go agent.heartbeats(ctx, hs.URL)
+
+	select {
+	case <-doneCh:
+		cancel()
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("heartbeats loop did not finish reconnect sequence")
+	}
+	agent.wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	testassert.Eq(t, offersBeforeErr, 1, "expected exactly 1 offer query before disconnect, events=%v", events)
+	testassert.True(t, offersAfterErr >= 1, "expected offer query after reconnect, events=%v", events)
+	testassert.NotNil(t, installedReport, "expected installed report after reconnect, events=%v", events)
+	testassert.Eq(t, installedReport.Result, api.RulesResultInstalled)
+	testassert.Eq(t, installedReport.Package, pkgName)
+
+	wantPrefix := []string{
+		"offer",
+		"heartbeat:ok",
+		"heartbeat:ok",
+		"heartbeat:fail",
+		"offer",
+		"download",
+		"report:installed",
+		"heartbeat:ok",
+	}
+	testassert.True(t, len(events) >= len(wantPrefix), "events=%v", events)
+	testassert.DeepEq(t, events[:len(wantPrefix)], wantPrefix)
 }
 
 func TestRulesUpdateNotificationsFilteringDedupRejectionAndTruncation(t *testing.T) {
