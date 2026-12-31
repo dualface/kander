@@ -45,6 +45,7 @@ type statusAction int
 
 const (
 	statusActionUpgrade statusAction = iota
+	statusActionRulesStatus
 	statusActionChat
 	statusActionOptions
 	statusActionHelp
@@ -73,6 +74,8 @@ func (a *App) handleStatusMouse(x, y, bstate int) bool {
 				switch hit.action {
 				case statusActionUpgrade:
 					a.openUpgradeDialog()
+				case statusActionRulesStatus:
+					a.openRulesStatusDialog()
 				case statusActionChat:
 					a.openChat()
 				case statusActionOptions:

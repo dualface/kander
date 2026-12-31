@@ -125,6 +125,12 @@ func attachRemoteBoard(app *App, session *remote.Session) {
 		return launch.StartChat(launch.ChatRequest{Root: filepath.Join(remote.ProjectDir(cwd), "task-context"), Message: message})
 	}
 	app.StartTask = runTaskStart
+	app.CheckRulesStatus = func(ctx context.Context) (api.RulesStatus, error) {
+		reqCtx, cancel := context.WithTimeout(ctx, rulesStatusFetchTimeout)
+		defer cancel()
+		return session.Client.RulesStatus(reqCtx)
+	}
+	app.startRulesStatusCheck()
 }
 
 func remoteSnapshot(session *remote.Session, task api.Task) board.Snapshot {

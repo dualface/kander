@@ -4,7 +4,7 @@
 
 Upgrade Kander without a project, or publish a card document by revision.
 
-Without a task ID, upgrade the installed Homebrew formula or verified direct binary, open Microsoft Store updates, or show the WinGet command.
+Without a task ID, upgrade the installed Homebrew formula or verified direct binary, open Microsoft Store updates, or show the WinGet command. When the binary is already up to date (`up_to_date`), managed by WinGet (`manual`), or opened in Microsoft Store on an eligible install, also check GitHub Releases for the latest applicable rules package, verify its `digest`, and install or repair it when `install.SupportsOnlineRulesUpdate()` allows online rules updates.
 
 Agents edit cards only with the task-ID form. Never write card files directly.
 
@@ -51,7 +51,7 @@ kander update 20261118-example-task --document spec.md --file /tmp/spec.md --exp
 
 ## Output
 
-- Without a task ID, the installation method and outcome. With `--json`, `method` (homebrew, store, winget, direct), `current`, `message`, and `status` (`updated`, `up_to_date`, `store_opened`, or `manual`). The last two require user action. `target` gives the resulting version for Homebrew and direct installs. `formula` identifies the Homebrew formula. `command` gives the WinGet command.
+- Without a task ID, the installation method and outcome, followed by the rules package outcome when checked. With `--json`, `method` (homebrew, store, winget, direct), `current`, `message`, and `status` (`updated`, `up_to_date`, `store_opened`, or `manual`). The last two require user action. `target` gives the resulting version for Homebrew and direct installs. `formula` identifies the Homebrew formula. `command` gives the WinGet command. When rules packages were checked, `rules` holds `status` (`updated` or `up_to_date`), `previous`, `current`, `changed_files`, optional `backed_up`, and `message`.
 - With a task ID, the new revision. With `--json`: `task_id`, `document`, and `revision`.
 
 ## Rejections

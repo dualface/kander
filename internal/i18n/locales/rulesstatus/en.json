@@ -1,0 +1,21 @@
+{
+  "rules_status.help_entry": "Rules package update results",
+  "rules_status.keys_hint": "↑↓ scroll · Esc close",
+  "rules_status.no_changelog": "No changelog provided.",
+  "rules_status.result_current": "Up to date",
+  "rules_status.result_dev": "Development build, using embedded rules",
+  "rules_status.result_failed": "Failed",
+  "rules_status.result_failed_detail": "Failed ({{.V0}}): {{.V1}}",
+  "rules_status.result_failed_msg": "Failed: {{.V0}}",
+  "rules_status.result_installed": "Updated",
+  "rules_status.result_installed_files": "Updated ({{.V0}} files changed)",
+  "rules_status.result_kander_too_old": "Upgrade Kander first (current {{.V0}}, requires {{.V1}})",
+  "rules_status.result_unreported": "No report",
+  "rules_status.result_unsupported": "Online rules update not supported",
+  "rules_status.result_unsupported_msg": "Online rules update not supported: {{.V0}}",
+  "rules_status.section_changelog": "Changelog",
+  "rules_status.section_hosts": "Host results",
+  "rules_status.status_entry": "n rules {{.V0}} ({{.V1}} ok, {{.V2}} pending)",
+  "rules_status.status_entry_short": "n {{.V0}} {{.V1}}/{{.V2}}",
+  "rules_status.title": "Rules Update {{.V0}}"
+}

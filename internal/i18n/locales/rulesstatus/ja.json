@@ -1,0 +1,21 @@
+{
+  "rules_status.help_entry": "ルールパッケージの更新結果",
+  "rules_status.keys_hint": "↑↓ スクロール · Esc 閉じる",
+  "rules_status.no_changelog": "変更履歴はありません。",
+  "rules_status.result_current": "最新",
+  "rules_status.result_dev": "開発版のため組み込みルールを使用",
+  "rules_status.result_failed": "失敗",
+  "rules_status.result_failed_detail": "失敗（{{.V0}}）: {{.V1}}",
+  "rules_status.result_failed_msg": "失敗: {{.V0}}",
+  "rules_status.result_installed": "更新済み",
+  "rules_status.result_installed_files": "更新済み（変更 {{.V0}} 件）",
+  "rules_status.result_kander_too_old": "先に Kander を更新してください（現在 {{.V0}}、必要 {{.V1}}）",
+  "rules_status.result_unreported": "未報告",
+  "rules_status.result_unsupported": "オンラインルール更新に非対応",
+  "rules_status.result_unsupported_msg": "オンラインルール更新に非対応: {{.V0}}",
+  "rules_status.section_changelog": "変更履歴",
+  "rules_status.section_hosts": "ホストごとの結果",
+  "rules_status.status_entry": "n ルール {{.V0}} ({{.V1}} 成功, {{.V2}} 未更新)",
+  "rules_status.status_entry_short": "n {{.V0}} {{.V1}}/{{.V2}}",
+  "rules_status.title": "ルール更新 {{.V0}}"
+}

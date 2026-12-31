@@ -53,7 +53,7 @@ func (a *App) hasWhatsNewBlocker() bool {
 	return a.ImportPrompt != nil || a.WhatsNew != nil ||
 		a.TaskActions != nil || a.Chat != nil || a.Options != nil ||
 		a.StartConfirmation != nil || a.Takeover != nil || a.Issues != nil ||
-		a.Overview != nil || a.UpgradeDialog != nil || a.Detail != nil ||
+		a.Overview != nil || a.UpgradeDialog != nil || a.RulesStatusDialog != nil || a.Detail != nil ||
 		a.Help || a.Searching
 }
 

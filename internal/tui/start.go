@@ -186,6 +186,7 @@ func (a *App) requestQuit() {
 	a.cancelImportInspect()
 	a.cancelImportRun()
 	a.cancelUpgradeCheck()
+	a.cancelRulesStatus()
 	a.Running = false
 }
 

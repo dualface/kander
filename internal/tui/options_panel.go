@@ -240,6 +240,8 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		a.applyImportRunResult(result)
 	case upgradeCheckResult:
 		a.applyUpgradeCheck(result)
+	case rulesStatusResult:
+		a.applyRulesStatus(result)
 	default:
 		if panel := a.Options; panel != nil {
 			return panel.applyOptionsWork(payload)

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -144,9 +145,13 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 		{a.Context.StatusOptions, statusActionOptions},
 		{a.Context.StatusHelp, statusActionHelp},
 	}
-	entries := baseEntries
+	entries := append([]statusEntry(nil), baseEntries...)
+	rulesBanner := a.rulesStatusBanner()
+	if rulesBanner != nil {
+		entries = append([]statusEntry{{t("rules_status.status_entry", rulesBanner.DisplayVersion, rulesBanner.Succeeded, rulesBanner.NotUpdated), statusActionRulesStatus}}, entries...)
+	}
 	if a.UpgradeReminder != nil {
-		entries = append([]statusEntry{{t("upgrade.status_entry", "v"+a.UpgradeReminder.Target), statusActionUpgrade}}, baseEntries...)
+		entries = append([]statusEntry{{t("upgrade.status_entry", "v"+a.UpgradeReminder.Target), statusActionUpgrade}}, entries...)
 	}
 	formatRight := func(items []statusEntry) string {
 		labels := make([]string, len(items))
@@ -156,6 +161,17 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 		return strings.Join(labels, " | ") + " "
 	}
 	right := formatRight(entries)
+	if displayWidth(right) > w && rulesBanner != nil {
+		rulesIdx := slices.IndexFunc(entries, func(e statusEntry) bool { return e.action == statusActionRulesStatus })
+		if rulesIdx >= 0 {
+			entries[rulesIdx].label = t("rules_status.status_entry_short", rulesBanner.DisplayVersion, rulesBanner.Succeeded, rulesBanner.NotUpdated)
+			right = formatRight(entries)
+			if displayWidth(right) > w {
+				entries = slices.Delete(entries, rulesIdx, rulesIdx+1)
+				right = formatRight(entries)
+			}
+		}
+	}
 	if displayWidth(right) > w && a.UpgradeReminder != nil {
 		shortLabel := "u v" + a.UpgradeReminder.Target
 		entries[0].label = shortLabel

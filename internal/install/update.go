@@ -16,26 +16,39 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/rulesource"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
 const updateLockName = ".kander-update.lock"
 
+type updateRulesResult struct {
+	Status       string `json:"status"`
+	Previous     string `json:"previous,omitempty"`
+	Current      string `json:"current,omitempty"`
+	ChangedFiles int    `json:"changed_files"`
+	BackedUp     int    `json:"backed_up,omitzero"`
+	Message      string `json:"message,omitempty"`
+}
+
 type updateResult struct {
-	Method  InstallMethod `json:"method"`
-	Current string        `json:"current"`
-	Status  string        `json:"status"`
-	Target  string        `json:"target,omitempty"`
-	Formula string        `json:"formula,omitempty"`
-	Command string        `json:"command,omitempty"`
-	Message string        `json:"message"`
+	Method  InstallMethod      `json:"method"`
+	Current string             `json:"current"`
+	Status  string             `json:"status"`
+	Target  string             `json:"target,omitempty"`
+	Formula string             `json:"formula,omitempty"`
+	Command string             `json:"command,omitempty"`
+	Message string             `json:"message"`
+	Rules   *updateRulesResult `json:"rules,omitempty"`
 }
 
 type updater struct {
-	download *http.Client
-	brew     func(context.Context, string, ...string) error
-	store    func() error
-	probe    func(string) string
+	download      *http.Client
+	brew          func(context.Context, string, ...string) error
+	store         func() error
+	probe         func(string) string
+	rulesClient   *rulesource.Client
+	supportsRules func() (bool, string)
 }
 
 func RunUpdate(ctx context.Context) error {
@@ -55,6 +68,9 @@ func RunUpdate(ctx context.Context) error {
 		return command.Exit(command.Result(result))
 	}
 	fmt.Fprintln(os.Stdout, result.Message)
+	if result.Rules != nil && result.Rules.Message != "" {
+		fmt.Fprintln(os.Stdout, result.Rules.Message)
+	}
 	return nil
 }
 
@@ -74,11 +90,17 @@ func (u updater) run(ctx context.Context) (updateResult, error) {
 		}
 		r.Status = "store_opened"
 		r.Message = config.Text("upgrade.store")
+		if err := u.maybeUpdateRules(ctx, &r); err != nil {
+			return r, err
+		}
 		return r, nil
 	case InstallMethodWinget:
 		r.Status = "manual"
 		r.Command = "winget upgrade --id " + source.packageID + " --exact"
 		r.Message = config.Text("upgrade.winget", r.Command)
+		if err := u.maybeUpdateRules(ctx, &r); err != nil {
+			return r, err
+		}
 		return r, nil
 	}
 	current, kind := classifyReleaseVersion(r.Current)
@@ -102,6 +124,9 @@ func (u updater) run(ctx context.Context) (updateResult, error) {
 	if r.Target == current {
 		r.Status = "up_to_date"
 		r.Message = config.Text("upgrade.current", label, current)
+		if err := u.maybeUpdateRules(ctx, &r); err != nil {
+			return r, err
+		}
 	} else {
 		r.Status = "updated"
 		r.Message = config.Text("upgrade.updated", label, current, r.Target)

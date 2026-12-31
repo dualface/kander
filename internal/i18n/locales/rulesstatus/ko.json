@@ -1,0 +1,21 @@
+{
+  "rules_status.help_entry": "규칙 패키지 업데이트 결과",
+  "rules_status.keys_hint": "↑↓ 스크롤 · Esc 닫기",
+  "rules_status.no_changelog": "변경 기록이 없습니다.",
+  "rules_status.result_current": "최신",
+  "rules_status.result_dev": "개발 빌드, 내장 규칙 사용",
+  "rules_status.result_failed": "실패",
+  "rules_status.result_failed_detail": "실패({{.V0}}): {{.V1}}",
+  "rules_status.result_failed_msg": "실패: {{.V0}}",
+  "rules_status.result_installed": "업데이트됨",
+  "rules_status.result_installed_files": "업데이트됨(변경 파일 {{.V0}}개)",
+  "rules_status.result_kander_too_old": "먼저 Kander를 업그레이드하세요(현재 {{.V0}}, 필요 {{.V1}})",
+  "rules_status.result_unreported": "미보고",
+  "rules_status.result_unsupported": "온라인 규칙 업데이트 미지원",
+  "rules_status.result_unsupported_msg": "온라인 규칙 업데이트 미지원: {{.V0}}",
+  "rules_status.section_changelog": "변경 기록",
+  "rules_status.section_hosts": "호스트별 결과",
+  "rules_status.status_entry": "n 규칙 {{.V0}} ({{.V1}} 성공, {{.V2}} 미갱신)",
+  "rules_status.status_entry_short": "n {{.V0}} {{.V1}}/{{.V2}}",
+  "rules_status.title": "규칙 업데이트 {{.V0}}"
+}

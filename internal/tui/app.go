@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/focus"
@@ -109,6 +110,18 @@ type App struct {
 	upgradeCheckQueued bool
 	upgradeCheckSeq    uint64
 	upgradeCheckCancel context.CancelFunc
+
+	CheckRulesStatus      func(context.Context) (api.RulesStatus, error)
+	ReadRulesStatusSeen   func() string
+	WriteRulesStatusSeen  func(string) error
+	RulesStatus           *rulesStatusSummary
+	RulesStatusDialog     *rulesStatusDialog
+	rulesStatusQueued     bool
+	rulesStatusSeq        uint64
+	rulesStatusCancel     context.CancelFunc
+	rulesStatusLastCheck  time.Time
+	rulesStatusSeenDigest string
+	rulesStatusSeenLoaded bool
 
 	WhatsNew           *whatsNewDialog
 	whatsNewAutoArmed  bool
@@ -335,6 +348,10 @@ func (a *App) View() string {
 		a.ShowCursor = false
 		box, popup := a.renderUpgradeDialog()
 		base = overlay(base, popup, box.X, box.Y, p)
+	case a.RulesStatusDialog != nil:
+		a.ShowCursor = false
+		box, popup := a.renderRulesStatusDialog()
+		base = overlay(base, popup, box.X, box.Y, p)
 	case a.Help:
 		box, popup := a.renderHelp()
 		base = overlay(base, popup, box.X, box.Y, p)
@@ -342,7 +359,7 @@ func (a *App) View() string {
 		box, popup := a.renderWelcome()
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
-	if a.ImportPrompt == nil && a.WhatsNew == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && a.UpgradeDialog == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
+	if a.ImportPrompt == nil && a.WhatsNew == nil && a.TaskActions == nil && a.Chat == nil && a.Options == nil && a.Overview == nil && a.UpgradeDialog == nil && a.RulesStatusDialog == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
 		box, popup := a.renderStartPopup([]string{a.startNotice.full})
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
@@ -815,6 +832,8 @@ func (a *App) handleBoardKey(key string) {
 		a.openChat()
 	case "u":
 		a.openUpgradeDialog()
+	case "n":
+		a.openRulesStatusDialog()
 	case "w":
 		a.openWhatsNew()
 	}
@@ -897,6 +916,8 @@ func (a *App) HandleKey(key string) {
 		a.handleWhatsNewKey(key)
 	case a.UpgradeDialog != nil:
 		a.handleUpgradeDialogKey(key)
+	case a.RulesStatusDialog != nil:
+		a.handleRulesStatusKey(key)
 	case a.Help:
 		a.Help = false
 	case a.Overview != nil:

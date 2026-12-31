@@ -43,6 +43,10 @@ func (c *Client) ServerInfo(ctx context.Context) (api.ServerInfo, error) {
 	return doJSON[api.ServerInfo](ctx, c, call{method: http.MethodGet, path: "/api/v1/server"})
 }
 
+func (c *Client) RulesStatus(ctx context.Context) (api.RulesStatus, error) {
+	return doJSON[api.RulesStatus](ctx, c, call{method: http.MethodGet, path: api.RulesStatusRoute})
+}
+
 func (c *Client) noRedirectClient(timeout time.Duration) *http.Client {
 	h := *c.http
 	if timeout < 0 {

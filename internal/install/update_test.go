@@ -46,7 +46,8 @@ func TestUpdatePackageManagers(t *testing.T) {
 			root, exe := wingetFixture(t, id)
 			SetWingetPackageRootsForTest(t, root)
 			mockCurrentBinary(t, exe)
-			r, err := (updater{}).run(t.Context())
+			u := updater{supportsRules: func() (bool, string) { return false, "" }}
+			r, err := u.run(t.Context())
 			if err != nil || r.Status != "manual" || r.Method != InstallMethodWinget || r.Command != "winget upgrade --id "+id+" --exact" {
 				t.Fatalf("%+v %v", r, err)
 			}

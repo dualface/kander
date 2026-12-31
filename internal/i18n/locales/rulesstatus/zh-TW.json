@@ -1,0 +1,21 @@
+{
+  "rules_status.help_entry": "規則包更新結果",
+  "rules_status.keys_hint": "↑↓ 捲動 · Esc 關閉",
+  "rules_status.no_changelog": "無更新日誌。",
+  "rules_status.result_current": "已是最新",
+  "rules_status.result_dev": "開發版，使用內嵌規則",
+  "rules_status.result_failed": "失敗",
+  "rules_status.result_failed_detail": "失敗（{{.V0}}）：{{.V1}}",
+  "rules_status.result_failed_msg": "失敗：{{.V0}}",
+  "rules_status.result_installed": "已更新",
+  "rules_status.result_installed_files": "已更新（變更 {{.V0}} 個檔案）",
+  "rules_status.result_kander_too_old": "需先升級 Kander（目前 {{.V0}}，需要 {{.V1}}）",
+  "rules_status.result_unreported": "未回報",
+  "rules_status.result_unsupported": "不支援線上更新規則",
+  "rules_status.result_unsupported_msg": "不支援線上更新規則：{{.V0}}",
+  "rules_status.section_changelog": "更新日誌",
+  "rules_status.section_hosts": "各主機結果",
+  "rules_status.status_entry": "n 規則 {{.V0}} ({{.V1}} 成功, {{.V2}} 未更新)",
+  "rules_status.status_entry_short": "n {{.V0}} {{.V1}}/{{.V2}}",
+  "rules_status.title": "規則包更新 {{.V0}}"
+}
