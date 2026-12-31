@@ -66,16 +66,24 @@ func (u *rulesUpdater) maybeWakeNotify() {
 	}
 }
 
-func (u *rulesUpdater) snapshotNotifyTargets(changedFiles []string) ([]rulesNotifyTarget, error) {
+type notifyScanStatus int
+
+const (
+	notifyScanSkipped notifyScanStatus = iota
+	notifyScanSucceeded
+	notifyScanFailed
+)
+
+func (u *rulesUpdater) snapshotNotifyTargets(changedFiles []string) ([]rulesNotifyTarget, notifyScanStatus) {
 	if u.o.Home == "" || len(notifyRelevantFiles(changedFiles)) == 0 {
-		return nil, nil
+		return nil, notifyScanSkipped
 	}
 	creds, err := u.scanFn(u.o.Home)
 	if err != nil {
 		u.log.Warn("execution credentials could not be read for rules notification", "error", err)
-		return nil, err
+		return nil, notifyScanFailed
 	}
-	return eligibleNotifyTargets(creds), nil
+	return eligibleNotifyTargets(creds), notifyScanSucceeded
 }
 
 func eligibleNotifyTargets(creds []remote.Credential) []rulesNotifyTarget {
@@ -208,7 +216,7 @@ func carryOverPendingNotifications(prev, next *rulesInstalledRecord, nextScanned
 }
 
 func (u *rulesUpdater) notifyPending(ctx context.Context) {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || u.o.Home == "" {
 		return
 	}
 	paths, err := u.rulesPaths()
