@@ -58,7 +58,12 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 ./kander
 ```
 
-**Windows** — WinGet（`winget install Dualface.Kander`、プレリリースは `Dualface.Kander.Beta`）でインストールするか、[Releases](https://github.com/dualface/kander/releases) から `kander-windows-amd64.zip` または `kander-windows-arm64.zip` をダウンロードし、展開して `kander.exe` を実行してください。
+**Windows** — [Microsoft Store](https://apps.microsoft.com/detail/9PP6KKPM43KV) から Kander をインストールします。PowerShell で次のコマンドを実行すると、ストア版をインストールして起動できます。
+
+```powershell
+winget install --id 9PP6KKPM43KV -e --source msstore
+kander
+```
 
 初回起動時にまだインストールされていなければ対話ウィザードが始まります。インストールが完了すればすぐに使えます。Kander 1.x からアップグレードした場合、未取り込みの `kanban/` を検出するとワンキー取り込みダイアログまたはアップグレードウィザードが開き、設定移行・プロジェクト取り込みとバインドを行えます（いつでも `kander migrate` で再実行可能）。詳細は [Kander 2.0 の新機能](docs/whats-new-2.0-ja.md) と [Kander 1.x から 2.0 へのアップグレードガイド](docs/upgrade-v1-to-v2-ja.md) を参照してください。
 

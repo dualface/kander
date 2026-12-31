@@ -59,7 +59,12 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 ./kander
 ```
 
-**Windows** — 使用 WinGet（`winget install Dualface.Kander`，预发布版为 `Dualface.Kander.Beta`）安装，或从 [Releases](https://github.com/dualface/kander/releases) 下载 `kander-windows-amd64.zip` / `kander-windows-arm64.zip` 解压后运行 `kander.exe`。
+**Windows** — 从 [Microsoft Store](https://apps.microsoft.com/detail/9PP6KKPM43KV) 安装 Kander。也可以在 PowerShell 中运行以下命令，安装并启动商店版。
+
+```powershell
+winget install --id 9PP6KKPM43KV -e --source msstore
+kander
+```
 
 首次启动若尚未安装，会进入交互向导。安装完成后即可使用。从 Kander 1.x 升级的用户，在旧项目目录直接运行 `kander` 会弹出旧看板一键导入框，或进入交互式升级向导完成配置迁移与项目绑定（后续也可随时运行 `kander migrate` 重跑）；详见 [Kander 2.0 更新内容](docs/whats-new-2.0-cn.md) 与 [从 Kander 1.x 升级到 2.0 指南](docs/upgrade-v1-to-v2-cn.md)。
 

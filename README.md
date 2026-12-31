@@ -58,7 +58,12 @@ curl -fsSL "https://github.com/dualface/kander/releases/latest/download/kander-l
 ./kander
 ```
 
-**Windows** — install with WinGet (`winget install Dualface.Kander`, or `Dualface.Kander.Beta` for prereleases) or download `kander-windows-amd64.zip` / `kander-windows-arm64.zip` from [Releases](https://github.com/dualface/kander/releases), unzip it, and run `kander.exe`.
+**Windows** — install Kander from the [Microsoft Store](https://apps.microsoft.com/detail/9PP6KKPM43KV). You can also install and launch the Store version from PowerShell.
+
+```powershell
+winget install --id 9PP6KKPM43KV -e --source msstore
+kander
+```
 
 On first launch, if not yet installed, an interactive wizard starts. Once installation finishes, it is ready to use. Upgrading from Kander 1.x? Bare `kander` detects unimported 1.x `kanban/` boards for one-key import or walks you through migrating configuration and projects (re-run anytime with `kander migrate`); see [What's New in Kander 2.0](docs/whats-new-2.0.md) and [Upgrading Kander from 1.x to 2.0](docs/upgrade-v1-to-v2.md).
 
