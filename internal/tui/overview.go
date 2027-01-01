@@ -64,6 +64,7 @@ type overviewState struct {
 	err         string
 	switching   *overviewSwitchState
 	notice      string
+	noticeShort string
 	lastRefresh time.Time
 	mouseDown   bool
 	mouseDownX  int
@@ -283,9 +284,6 @@ func compareOverviewProjects(a, b OverviewProject, prefs overviewPrefs) int {
 	}
 
 	if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.Name, b.Name); c != 0 {
 		return c
 	}
 	return cmp.Compare(a.ID, b.ID)
@@ -670,17 +668,28 @@ func (a *App) reorderOverviewPreservingSelection(keepID string) {
 	a.overviewRestoreSelection(keepID, prevIdx)
 }
 
+func (a *App) clearOverviewNotice() {
+	if a.Overview == nil {
+		return
+	}
+	a.Overview.notice = ""
+	a.Overview.noticeShort = ""
+}
+
 func (a *App) applyOverviewPrefsSaveError(err error) {
 	if a.Overview == nil {
 		return
 	}
 	switch {
 	case err == nil:
-		a.Overview.notice = ""
+		a.clearOverviewNotice()
 	case errors.Is(err, errOverviewPrefsSchemaUnsupported):
 		a.Overview.notice = sanitizeOverviewText(t("tui.overview_prefs_schema_unsupported"))
+		a.Overview.noticeShort = sanitizeOverviewText(t("tui.overview_prefs_schema_unsupported_short"))
 	default:
-		a.Overview.notice = sanitizeOverviewText(t("tui.overview_prefs_save_failed", sanitizeOverviewText(err.Error())))
+		reason := sanitizeOverviewText(err.Error())
+		a.Overview.notice = sanitizeOverviewText(t("tui.overview_prefs_save_failed", reason))
+		a.Overview.noticeShort = sanitizeOverviewText(t("tui.overview_prefs_save_failed_short", reason))
 	}
 }
 
@@ -728,7 +737,7 @@ func (a *App) overviewSelectBy(delta int) {
 	}
 	next := min(max(cur+delta, 0), len(projects)-1)
 	if next != a.Overview.selected {
-		a.Overview.notice = ""
+		a.clearOverviewNotice()
 	}
 	a.Overview.selected = next
 	a.Overview.selectedID = projects[next].ID
@@ -748,7 +757,7 @@ func (a *App) overviewMoveVertical(deltaRows int) {
 	grid := a.currentOverviewGrid()
 	next := grid.moveVertical(a.Overview.selected, deltaRows)
 	if next != a.Overview.selected {
-		a.Overview.notice = ""
+		a.clearOverviewNotice()
 	}
 	a.Overview.selected = next
 	a.Overview.selectedID = projects[next].ID
@@ -756,7 +765,11 @@ func (a *App) overviewMoveVertical(deltaRows int) {
 }
 
 func (a *App) overviewEnsureSelectedVisible() {
-	if a.Overview == nil || !a.Overview.hasSnapshot {
+	if a.Overview == nil {
+		return
+	}
+	if !a.Overview.hasSnapshot {
+		a.clampOverviewScroll()
 		return
 	}
 	grid := a.currentOverviewGrid()
@@ -838,7 +851,7 @@ func (a *App) scrollOverviewWithSelection(delta int) {
 	}
 	if chosen >= 0 {
 		if chosen != a.Overview.selected {
-			a.Overview.notice = ""
+			a.clearOverviewNotice()
 		}
 		a.Overview.selected = chosen
 		a.Overview.selectedID = a.Overview.snapshot.Projects[chosen].ID
@@ -870,7 +883,7 @@ func (a *App) selectOverviewAt(x, y int) {
 	grid := a.currentOverviewGrid()
 	if idx := grid.hitCard(x, contentRow); idx >= 0 {
 		if idx != a.Overview.selected {
-			a.Overview.notice = ""
+			a.clearOverviewNotice()
 		}
 		a.Overview.selected = idx
 		a.Overview.selectedID = a.Overview.snapshot.Projects[idx].ID
@@ -905,7 +918,7 @@ func (a *App) handleOverviewKey(key string) {
 			a.Overview.scroll = 0
 			if a.Overview.hasSnapshot && len(a.Overview.snapshot.Projects) > 0 {
 				if a.Overview.selected != 0 {
-					a.Overview.notice = ""
+					a.clearOverviewNotice()
 				}
 				a.Overview.selected = 0
 				a.Overview.selectedID = a.Overview.snapshot.Projects[0].ID
@@ -918,7 +931,7 @@ func (a *App) handleOverviewKey(key string) {
 			if a.Overview.hasSnapshot && len(a.Overview.snapshot.Projects) > 0 {
 				last := len(a.Overview.snapshot.Projects) - 1
 				if a.Overview.selected != last {
-					a.Overview.notice = ""
+					a.clearOverviewNotice()
 				}
 				a.Overview.selected = last
 				a.Overview.selectedID = a.Overview.snapshot.Projects[last].ID
@@ -927,9 +940,7 @@ func (a *App) handleOverviewKey(key string) {
 	case "enter":
 		a.handleOverviewEnter()
 	case "r", "R":
-		if a.Overview != nil {
-			a.Overview.notice = ""
-		}
+		a.clearOverviewNotice()
 		a.requestOverviewRefresh(true)
 	case "?":
 		a.openHelp()

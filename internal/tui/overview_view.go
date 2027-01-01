@@ -31,7 +31,19 @@ func sanitizeOverviewText(text string) string {
 	return strings.Join(strings.Fields(plain), " ")
 }
 
-func overviewSortModeLabel(mode overviewSortMode) string {
+func overviewSortModeLabel(mode overviewSortMode, short bool) string {
+	if short {
+		switch mode {
+		case overviewSortUnstarted:
+			return t("tui.overview_sort_unstarted_short")
+		case overviewSortRecent:
+			return t("tui.overview_sort_recent_short")
+		case overviewSortName:
+			return t("tui.overview_sort_name_short")
+		default:
+			return t("tui.overview_sort_in_flight_short")
+		}
+	}
 	switch mode {
 	case overviewSortUnstarted:
 		return t("tui.overview_sort_unstarted")
@@ -44,37 +56,65 @@ func overviewSortModeLabel(mode overviewSortMode) string {
 	}
 }
 
-func layoutOverviewSortBar(width int, active overviewSortMode) (string, []overviewSortBarHit) {
-	if !isValidOverviewSortMode(active) {
-		active = overviewSortInFlight
-	}
-	prefix := " " + t("tui.overview_sort_label") + " "
+func buildOverviewSortBarVariant(prefix string, active overviewSortMode, short bool, gap int) (int, []overviewSortBarHit) {
 	cursor := displayWidth(prefix)
 	hits := make([]overviewSortBarHit, 0, len(overviewSortModes))
 	for i, mode := range overviewSortModes {
 		if i > 0 {
-			cursor += 2
+			cursor += gap
 		}
-		label := overviewSortModeLabel(mode)
+		label := overviewSortModeLabel(mode, short)
 		if mode == active {
 			label = "[" + label + "]"
 		}
 		w := displayWidth(label)
-		if cursor >= width {
-			break
-		}
-		end := min(width, cursor+w)
-		if end > cursor {
-			hits = append(hits, overviewSortBarHit{
-				mode:  mode,
-				start: cursor,
-				end:   end,
-				label: label,
-			})
-		}
+		hits = append(hits, overviewSortBarHit{
+			mode:  mode,
+			start: cursor,
+			end:   cursor + w,
+			label: label,
+		})
 		cursor += w
 	}
-	return prefix, hits
+	return cursor, hits
+}
+
+func layoutOverviewSortBar(width int, active overviewSortMode) (string, []overviewSortBarHit) {
+	if !isValidOverviewSortMode(active) {
+		active = overviewSortInFlight
+	}
+	fullPrefix := " " + t("tui.overview_sort_label") + " "
+	variants := []struct {
+		prefix string
+		short  bool
+		gap    int
+	}{
+		{fullPrefix, false, 2},
+		{fullPrefix, false, 1},
+		{fullPrefix, true, 1},
+		{" ", true, 1},
+	}
+	chosenPrefix := variants[len(variants)-1].prefix
+	var chosenHits []overviewSortBarHit
+	for _, v := range variants {
+		total, hits := buildOverviewSortBarVariant(v.prefix, active, v.short, v.gap)
+		chosenPrefix = v.prefix
+		chosenHits = hits
+		if total <= width {
+			break
+		}
+	}
+	clipped := make([]overviewSortBarHit, 0, len(chosenHits))
+	for _, hit := range chosenHits {
+		if hit.start >= width {
+			break
+		}
+		hit.end = min(width, hit.end)
+		if hit.end > hit.start {
+			clipped = append(clipped, hit)
+		}
+	}
+	return chosenPrefix, clipped
 }
 
 func hitOverviewSortBar(width, x int, active overviewSortMode) (overviewSortMode, bool) {
@@ -309,7 +349,27 @@ func (a *App) renderOverviewSummary(p palette, st *overviewState, width int) str
 	if st.err != "" {
 		compactSegs = append(compactSegs, styledOverviewSeg{plain: "!", style: warnStyle})
 	}
-	return renderStyledOverviewSegs(p, width, compactSegs, " ")
+	if styledOverviewSegsWidth(compactSegs, 1) <= width {
+		return renderStyledOverviewSegs(p, width, compactSegs, " ")
+	}
+
+	tightSegs := []styledOverviewSeg{
+		{plain: t("tui.overview_projects_short", itoa(len(st.snapshot.Projects))), style: dimStyle},
+		{plain: t("tui.overview_backlog_short") + itoa(st.snapshot.BacklogCount), style: backlogStyle},
+		{plain: t("tui.overview_todo_short") + itoa(st.snapshot.TodoCount), style: todoStyle},
+		{plain: t("tui.overview_working_short") + itoa(st.snapshot.WorkingCount), style: workStyle},
+		{plain: t("tui.overview_review_short") + itoa(st.snapshot.ReviewCount), style: revStyle},
+	}
+	if st.snapshot.FailedCount > 0 {
+		tightSegs = append(tightSegs, styledOverviewSeg{plain: "!" + itoa(st.snapshot.FailedCount), style: warnStyle})
+	}
+	if st.err != "" {
+		tightSegs = append(tightSegs, styledOverviewSeg{plain: "!", style: warnStyle})
+	}
+	if styledOverviewSegsWidth(tightSegs, 1) <= width {
+		return renderStyledOverviewSegs(p, width, tightSegs, " ")
+	}
+	return renderStyledOverviewSegs(p, width, tightSegs, "")
 }
 
 func overviewProjectPanelState(proj OverviewProject) string {
@@ -651,7 +711,11 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, grid overviewGr
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
 	if st.notice != "" {
-		left := " " + st.notice
+		notice := st.notice
+		if displayWidth(" "+notice) > w && st.noticeShort != "" {
+			notice = st.noticeShort
+		}
+		left := " " + notice
 		if hasRestart {
 			return renderNoticeFooterWithRestart(footerStyle, left, restartBanner, w)
 		}

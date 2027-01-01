@@ -131,12 +131,13 @@ func TestOverviewPrefsIOFailureKeepsInSessionChangeAndLeavesFileIntact(t *testin
 	}
 	app.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) { return snap, nil }
 
+	app.Width, app.Height = 32, 16
 	app.HandleKey("p")
 	app.applyWork(runSingleCmd(t, app.takePending()).(workMsg).payload)
 	app.HandleKey("s")
 
 	testassert.Eq(t, app.overviewPrefs.Sort, overviewSortUnstarted, "in-session sort change must stay active on write failure")
-	testassert.Contains(t, ansi.Strip(app.View()), "disk full", "footer must display write failure reason")
+	testassert.Contains(t, ansi.Strip(app.View()), "disk full", "32-col footer must display write failure reason")
 
 	after, err := os.ReadFile(prefsPath)
 	testassert.NoErr(t, err)
@@ -178,7 +179,7 @@ func TestOverviewPrefsInvalidJSONRecoversOnNextSave(t *testing.T) {
 func TestOverviewPrefsVersionSkewHigherSchemaAndUnknownSort(t *testing.T) {
 	dir := t.TempDir()
 	prefsPath := filepath.Join(dir, overviewPrefsFileName)
-	future := `{"schema":2,"sort":"name","pinned":["p-1"]}` + "\n"
+	future := `{"schema":2,"sort":"name","pinned":{"p-0123456789abcdef":true}}` + "\n"
 	testassert.NoErr(t, os.WriteFile(prefsPath, []byte(future), 0o600))
 
 	snap := OverviewSnapshot{

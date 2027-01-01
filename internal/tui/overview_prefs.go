@@ -106,21 +106,29 @@ func (p *overviewPrefs) setPinned(projectID string, pinned bool) {
 	}
 }
 
+type overviewPrefsHeader struct {
+	Schema int `json:"schema"`
+}
+
 func parseOverviewPrefs(data []byte) overviewPrefs {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return defaultOverviewPrefs()
 	}
-	var rec overviewPrefsRecord
-	if err := json.Unmarshal(data, &rec); err != nil {
+	var header overviewPrefsHeader
+	if err := json.Unmarshal(data, &header); err != nil {
 		return defaultOverviewPrefs()
 	}
-	if rec.Schema > overviewPrefsSchema {
+	if header.Schema > overviewPrefsSchema {
 		return overviewPrefs{
 			Sort:              overviewSortInFlight,
 			UnsupportedSchema: true,
 		}
 	}
-	if rec.Schema <= 0 {
+	if header.Schema <= 0 {
+		return defaultOverviewPrefs()
+	}
+	var rec overviewPrefsRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
 		return defaultOverviewPrefs()
 	}
 	sortMode := rec.Sort

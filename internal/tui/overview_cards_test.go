@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dualface/kander/v2/api"
@@ -282,4 +283,132 @@ func TestOverviewGrid2DNavigationShorterRowClamping(t *testing.T) {
 	testassert.Eq(t, app.Overview.selected, 4)
 	app.HandleKey("k")
 	testassert.Eq(t, app.Overview.selected, 1)
+}
+
+func TestOverviewNarrow32ColSortBarClickableAndVisible(t *testing.T) {
+	snap := OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects:    []OverviewProject{{ID: "p1", Name: "alpha"}},
+	}
+
+	for _, lang := range []string{"en", "cn", "tw", "ja", "ko"} {
+		app := newOverviewTestApp(t, nil)
+		config.BindConfigLanguage(&config.Config{Language: lang})
+		app.Context = tuiPageContext()
+		app.Width, app.Height = 32, 16
+		app.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) { return snap, nil }
+		app.HandleKey("p")
+		app.applyWork(runSingleCmd(t, app.takePending()).(workMsg).payload)
+
+		_, hits := layoutOverviewSortBar(32, app.overviewPrefs.Sort)
+		testassert.Eq(t, len(hits), 4, "lang=%s must expose all 4 clickable sort options at 32 cols", lang)
+		nameHit := hits[3]
+		app.HandleMouse(nameHit.start, overviewSortRow, mouseBtn1Pressed)
+		app.HandleMouse(nameHit.start, overviewSortRow, mouseBtn1Released)
+		testassert.Eq(t, app.overviewPrefs.Sort, overviewSortName, "lang=%s clicking 4th sort option must select name sort", lang)
+
+		sortLine := strings.Split(ansi.Strip(app.View()), "\n")[overviewSortRow]
+		testassert.True(t, ansi.StringWidth(sortLine) <= 32, "lang=%s sort line overflowed 32 cols: %q", lang, sortLine)
+		testassert.Contains(t, sortLine, "["+overviewSortModeLabel(overviewSortName, true)+"]", "lang=%s active name sort must be highlighted at 32 cols: %q", lang, sortLine)
+	}
+}
+
+func TestOverviewNarrow32ColSummaryShowsAllCountsAndFailed(t *testing.T) {
+	appEn := newOverviewTestApp(t, nil)
+	config.BindConfigLanguage(&config.Config{Language: "en"})
+	appEn.Context = tuiPageContext()
+	appEn.Width, appEn.Height = 32, 16
+	appEn.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) {
+		return OverviewSnapshot{
+			GeneratedAt:  time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+			BacklogCount: 100,
+			TodoCount:    100,
+			WorkingCount: 100,
+			ReviewCount:  100,
+			FailedCount:  1,
+			Projects: []OverviewProject{
+				{ID: "p1", Name: "alpha", BacklogCount: 100, TodoCount: 100, WorkingCount: 100, ReviewCount: 100},
+				{ID: "p2", Name: "broken", Err: "timeout"},
+			},
+		}, nil
+	}
+	appEn.HandleKey("p")
+	appEn.applyWork(runSingleCmd(t, appEn.takePending()).(workMsg).payload)
+	summaryEn := strings.Split(ansi.Strip(appEn.View()), "\n")[1]
+	testassert.Contains(t, summaryEn, "P2")
+	testassert.Contains(t, summaryEn, "B100")
+	testassert.Contains(t, summaryEn, "T100")
+	testassert.Contains(t, summaryEn, "W100")
+	testassert.Contains(t, summaryEn, "R100")
+	testassert.Contains(t, summaryEn, "!1")
+
+	appJa := newOverviewTestApp(t, nil)
+	config.BindConfigLanguage(&config.Config{Language: "ja"})
+	appJa.Context = tuiPageContext()
+	appJa.Width, appJa.Height = 32, 16
+	appJa.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) {
+		return OverviewSnapshot{
+			GeneratedAt:  time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+			BacklogCount: 100,
+			TodoCount:    100,
+			WorkingCount: 100,
+			ReviewCount:  100,
+			Projects: []OverviewProject{
+				{ID: "p1", Name: "alpha", BacklogCount: 100, TodoCount: 100, WorkingCount: 100, ReviewCount: 100},
+			},
+		}, nil
+	}
+	appJa.HandleKey("p")
+	appJa.applyWork(runSingleCmd(t, appJa.takePending()).(workMsg).payload)
+	summaryJa := strings.Split(ansi.Strip(appJa.View()), "\n")[1]
+	testassert.Contains(t, summaryJa, "1件")
+	testassert.Contains(t, summaryJa, "バ100")
+	testassert.Contains(t, summaryJa, "未100")
+	testassert.Contains(t, summaryJa, "作100")
+	testassert.Contains(t, summaryJa, "レ100")
+}
+
+func TestOverviewResizeKeepsSelectedCardVisible(t *testing.T) {
+	snap := OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects: []OverviewProject{
+			{ID: "p1", Name: "first-proj", WorkingCount: 3},
+			{ID: "p2", Name: "second-proj", WorkingCount: 2},
+			{ID: "p3", Name: "third-proj", WorkingCount: 1},
+		},
+	}
+
+	app := openOverviewWithSnapshot(t, 98, 10, snap)
+	app.HandleKey("right")
+	app.HandleKey("right")
+	sel, ok := app.overviewSelectedProject()
+	testassert.True(t, ok)
+	testassert.Eq(t, sel.ID, "p3")
+
+	p := program{app: app}
+	_, _ = p.Update(tea.WindowSizeMsg{Width: 44, Height: 10})
+
+	sel, ok = app.overviewSelectedProject()
+	testassert.True(t, ok)
+	testassert.Eq(t, sel.ID, "p3", "selected project must remain p3 after shrink")
+	grid := app.currentOverviewGrid()
+	card := grid.cards[app.Overview.selected]
+	bodyH := app.overviewBodyHeight()
+	testassert.True(t, card.y >= app.Overview.scroll && card.end() < app.Overview.scroll+bodyH, "selected card must stay fully visible after resize")
+	testassert.Contains(t, ansi.Strip(app.View()), "third-proj")
+}
+
+func TestOverviewCaseInsensitiveNameTieBreaksDirectlyByID(t *testing.T) {
+	ts := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	base := []OverviewProject{
+		{ID: "p-0000000000000002", Name: "Golf", BacklogCount: 1, WorkingCount: 1, LastActivity: ts},
+		{ID: "p-0000000000000001", Name: "golf", BacklogCount: 1, WorkingCount: 1, LastActivity: ts},
+	}
+
+	for _, mode := range overviewSortModes {
+		items := append([]OverviewProject(nil), base...)
+		sortOverviewProjects(items, overviewPrefs{Sort: mode})
+		testassert.Eq(t, items[0].ID, "p-0000000000000001", "mode=%s must break case-folded tie directly by project ID", mode)
+		testassert.Eq(t, items[1].ID, "p-0000000000000002", "mode=%s second item mismatch", mode)
+	}
 }
