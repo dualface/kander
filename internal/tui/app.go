@@ -525,30 +525,7 @@ func joinDot(dot string, parts ...string) string {
 }
 
 func (a *App) cardMetaLine(task Task, width int) string {
-	label := a.Context.shortAssessmentLabel(task)
-	suffix := label
-	if prefix := shortTypeLabel(task.Type); prefix != "" {
-		suffix = prefix + "/" + label
-	}
-	dot := " " + a.Glyphs["dot"] + " "
-	stamp := compactTime(orDash(task.Time))
-	owner := a.executionLabel(task)
-	full := joinDot(dot, stamp, owner, suffix)
-	if displayWidth(full) <= width {
-		return full
-	}
-	noType := joinDot(dot, stamp, owner, label)
-	if displayWidth(noType) <= width {
-		return noType
-	}
-	if owner == "" {
-		return label
-	}
-	noTime := label + dot + owner
-	if displayWidth(noTime) <= width || width >= displayWidth(label+dot)+4 {
-		return noTime
-	}
-	return label
+	return a.boardPane().cardMetaLine(task, width)
 }
 
 func orDash(value string) string {
@@ -595,19 +572,7 @@ func cardFlowStatusText(f *board.TaskFlow) string {
 }
 
 func (a *App) boardCardLines(task Task, contentWidth int) []string {
-	title := task.Title
-	if title == "" {
-		title = task.TaskID
-	}
-	lines := []string{
-		clipText(a.agentMarkText(task)+title, contentWidth),
-		clipText(task.TaskID, contentWidth),
-		clipText(a.cardMetaLine(task, contentWidth), contentWidth),
-	}
-	if cardHasStatusLine(task) {
-		lines = append(lines, clipText(cardFlowStatusText(task.Flow), contentWidth))
-	}
-	return lines
+	return a.boardPane().cardLines(task, contentWidth)
 }
 
 func (a *App) detailBodyHeight() int {
@@ -670,98 +635,39 @@ func (a *App) applyDetailSearch() {
 
 func (a *App) page(direction int) { a.pageFocus(direction) }
 
-func (a *App) visibleColumnLayout() []boardLayout {
+func (a *App) boardPane() boardPane {
 	_, width := a.size()
-	states := a.Model.States()
-	visualCount := visibleColumnCount(width, len(states), a.Model.Single, a.Columns, a.MinColumnWidth)
-	desired := effectiveDesiredColumns(len(states), a.Columns)
-	compact := a.Compact && !a.Model.Single && visualCount < desired
-	if !compact {
-		visible := a.Model.VisibleStates(visualCount)
-		return a.buildColumnLayout(visible, visualCount, false)
-	}
-
-	current := a.Model.CurrentState()
-	currentIndex := max(0, slices.Index(states, current))
-	for offset := 0; ; offset++ {
-		layout := a.buildColumnLayout(states[offset:], visualCount, true)
-		if offset == currentIndex || layoutContainsState(layout, current) {
-			a.Model.ColumnOffset = offset
-			return layout
+	var sel *boardPaneSelection
+	if a.MouseSelecting || a.MouseAnchor != nil || a.MouseCursor != nil {
+		sel = &boardPaneSelection{
+			Active: a.MouseSelecting,
+			Anchor: a.MouseAnchor,
+			Cursor: a.MouseCursor,
 		}
 	}
+	return boardPane{
+		Model:          a.Model,
+		States:         a.Model.States(),
+		Rect:           boardRect{X: 0, Y: panelTopRow, Width: width, Height: a.boardBodyHeight() + 2},
+		Columns:        a.Columns,
+		MinColumnWidth: a.MinColumnWidth,
+		Compact:        a.Compact,
+		Single:         a.Model.Single,
+		AgentStatus:    a.agentStatusFor,
+		Context:        a.Context,
+		Glyphs:         a.Glyphs,
+		Selection:      sel,
+	}
+}
+
+func (a *App) visibleColumnLayout() []boardLayout {
+	return a.boardPane().layout()
 }
 
 func layoutContainsState(layout []boardLayout, state string) bool {
 	return slices.ContainsFunc(layout, func(panel boardLayout) bool {
 		return panel.State == state
 	})
-}
-
-func (a *App) buildColumnLayout(states []string, visualCount int, compact bool) []boardLayout {
-	_, width := a.size()
-	visualCount = min(visualCount, len(states))
-	if visualCount < 1 {
-		return nil
-	}
-	geometry := columnGeometry(width, visualCount)
-	tabs := a.columnStripVisible()
-	areaTop := panelTopRow
-	areaHeight := a.boardBodyHeight() + 2
-	if tabs {
-		areaTop = bodyTop
-		areaHeight--
-	}
-	if !compact {
-		layout := make([]boardLayout, len(states))
-		for index, state := range states {
-			layout[index] = boardLayout{
-				State: state, X: geometry[index].X, Y: areaTop,
-				Width: geometry[index].Width, Height: areaHeight, BodyHeight: a.boardBodyHeight(),
-				VisualColumn: index, HasSeparator: geometry[index].HasSeparator, SkipTop: tabs,
-				FirstVisual: index == 0, LastVisual: index == len(states)-1,
-			}
-		}
-		return layout
-	}
-
-	layout := make([]boardLayout, 0, len(states))
-	cursor := 0
-	for visual := range visualCount {
-		remainingColumns := visualCount - visual - 1
-		group := []string{states[cursor]}
-		minimums := []int{panelMinimumHeight(a.Model, states[cursor], tabs)}
-		minimumTotal := minimums[0]
-		cursor++
-		for cursor < len(states) && len(states)-cursor > remainingColumns {
-			minimum := panelMinimumHeight(a.Model, states[cursor], false)
-			if minimumTotal+minimum > areaHeight {
-				break
-			}
-			group = append(group, states[cursor])
-			minimums = append(minimums, minimum)
-			minimumTotal += minimum
-			cursor++
-		}
-
-		heights := stackedPanelHeights(minimums, areaHeight)
-		y := areaTop
-		for index, state := range group {
-			skipTop := tabs && index == 0
-			chrome := 2
-			if skipTop {
-				chrome = 1
-			}
-			layout = append(layout, boardLayout{
-				State: state, X: geometry[visual].X, Y: y,
-				Width: geometry[visual].Width, Height: heights[index], BodyHeight: max(1, heights[index]-chrome),
-				VisualColumn: visual, HasSeparator: geometry[visual].HasSeparator, SkipTop: skipTop,
-				FirstVisual: visual == 0, LastVisual: visual == visualCount-1,
-			})
-			y += heights[index]
-		}
-	}
-	return layout
 }
 
 func (a *App) adjustColumns(delta int) {
@@ -846,42 +752,7 @@ func (a *App) handleBoardKey(key string) {
 }
 
 func (a *App) moveTask(delta int) {
-	state := a.Model.CurrentState()
-	if a.atPanelEdge(state, delta) {
-		if next := a.stackedNeighbor(state, delta); next != "" {
-			a.Model.FocusState(next)
-			a.Model.MoveFocusEdge(delta < 0)
-			return
-		}
-	}
-	a.Model.MoveTask(delta)
-}
-
-func (a *App) atPanelEdge(state string, delta int) bool {
-	tasks := a.Model.TasksFor(state)
-	a.Model.ensureColumnFocus(state, tasks)
-	next := a.Model.SelectedIndexes[state] + delta
-	return next < 0 || next >= len(tasks)
-}
-
-func (a *App) stackedNeighbor(state string, delta int) string {
-	layout := a.visibleColumnLayout()
-	current := slices.IndexFunc(layout, func(panel boardLayout) bool {
-		return panel.State == state
-	})
-	if current < 0 {
-		return ""
-	}
-	column := layout[current].VisualColumn
-	for index := current + delta; index >= 0 && index < len(layout); index += delta {
-		if layout[index].VisualColumn != column {
-			return ""
-		}
-		if len(a.Model.TasksFor(layout[index].State)) > 0 {
-			return layout[index].State
-		}
-	}
-	return ""
+	a.boardPane().moveTask(delta)
 }
 
 func (a *App) handleSearchKey(key string) {

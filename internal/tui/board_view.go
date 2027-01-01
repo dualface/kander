@@ -34,8 +34,8 @@ const panelChrome = 4
 const panelDetailChrome = 4
 
 func (a *App) columnStripVisible() bool {
-	h, w := a.size()
-	return w > 0 && w <= columnStripMaxWidth && h >= minBoardHeight
+	h, _ := a.size()
+	return h >= minBoardHeight && a.boardPane().columnStripVisible()
 }
 
 func (a *App) boardBodyHeight() int {
@@ -55,41 +55,14 @@ func (a *App) renderBoardView() string {
 			styleFor("footer", p).Render(padLine(" "+a.Context.QuitHelp, w)),
 		)
 	}
-	bodyHeight := a.boardBodyHeight()
-	layout := a.visibleColumnLayout()
-	tabs := a.columnStripVisible()
-	columnHeight := bodyHeight + 1
-	if !tabs {
-		columnHeight++
-	}
-
-	blocks := make([]string, 0, len(layout)*2)
-	for start := 0; start < len(layout); {
-		end := start + 1
-		for end < len(layout) && layout[end].VisualColumn == layout[start].VisualColumn {
-			end++
-		}
-		panels := make([]string, 0, end-start)
-		for _, panel := range layout[start:end] {
-			panels = append(panels, a.renderColumnPanel(p, panel, len(layout)))
-		}
-		blocks = append(blocks, lipgloss.JoinVertical(lipgloss.Left, panels...))
-		if layout[start].HasSeparator {
-			blocks = append(blocks, p.fillColumn(1, columnHeight))
-		}
-		start = end
-	}
-	board := lipgloss.JoinHorizontal(lipgloss.Top, blocks...)
-	parts := []string{
+	pane := a.boardPane()
+	board, visible := pane.render(p)
+	return lipgloss.JoinVertical(lipgloss.Left,
 		header,
-
 		p.fillLine(w),
-	}
-	if tabs {
-		parts = append(parts, a.renderColumnTabs(p, w))
-	}
-	parts = append(parts, padBlock(board, w, columnHeight, p), a.renderStatusBar(p, w, len(layout)))
-	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+		board,
+		a.renderStatusBar(p, w, visible),
+	)
 }
 
 func (a *App) renderHeader(p palette, w int) string {
@@ -272,61 +245,7 @@ func (a *App) visibleTaskCount() int {
 }
 
 func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) string {
-	width := col.Width
-	focused := col.State == a.Model.CurrentState()
-	tasks, scroll := columnWindow(a.Model, col.State, col.BodyHeight)
-
-	label := a.Context.stateLabel(col.State)
-	single := a.Model.Single || (col.FirstVisual && col.LastVisual && len(a.Model.States()) > 1)
-	moreLeft := a.Model.ColumnOffset > 0
-	moreRight := a.Model.ColumnOffset+visibleStates < len(a.Model.States())
-	showLeft := (single || col.FirstVisual) && moreLeft
-	showRight := (single || col.LastVisual) && moreRight
-	if single && len(a.Model.States()) > 1 {
-		showLeft, showRight = true, true
-	}
-
-	var lines []string
-	if !col.SkipTop {
-		lines = append(lines, a.panelTop(p, col.State, label, a.countBadge(tasks), width, focused, showLeft, showRight))
-	}
-	contentWidth := max(1, width-panelChrome)
-	body := make([]string, 0, col.BodyHeight)
-	if len(tasks) == 0 {
-		if col.BodyHeight > 1 {
-			body = append(body, "")
-		}
-		body = append(body, styleFor("dim", p).Render(centerText(a.Context.Empty, width-2)))
-	} else {
-		total := columnTotalRows(tasks)
-		end := min(scroll+col.BodyHeight, total)
-		base := 0
-		for _, task := range tasks {
-			slot := cardLineCount(task) + 1
-			if base >= end {
-				break
-			}
-			if base+slot > scroll {
-				card := a.renderCard(p, col.State, task, contentWidth, focused)
-				card = append(card, "")
-				from := max(0, scroll-base)
-				to := min(end-base, len(card))
-				if from < to {
-					body = append(body, card[from:to]...)
-				}
-			}
-			base += slot
-		}
-	}
-	for i := 0; i < col.BodyHeight; i++ {
-		content := ""
-		if i < len(body) {
-			content = body[i]
-		}
-		lines = append(lines, a.panelRow(p, col.State, content, width, focused))
-	}
-	lines = append(lines, a.panelBottom(p, col.State, width, focused))
-	return strings.Join(lines, "\n")
+	return a.boardPane().renderColumnPanel(p, col, visibleStates)
 }
 
 type columnTabCell struct {
@@ -388,112 +307,27 @@ func trimLastRune(value string) string {
 }
 
 func (a *App) columnTabCells(width int) []columnTabCell {
-	if width < 1 {
-		return nil
-	}
-	states := a.Model.States()
-	if len(states) == 0 {
-		return nil
-	}
-	current := a.Model.CurrentState()
-	labels := make([]string, len(states))
-	counts := make([]int, len(states))
-	badges := make([]string, len(states))
-	for i, state := range states {
-		labels[i] = a.Context.stateLabel(state)
-		tasks := a.Model.TasksFor(state)
-		counts[i] = len(tasks)
-		badges[i] = a.countBadge(tasks)
-	}
-	for measureTabLabels(states, labels, current, counts, badges) > width {
-		idle := longestIdleLabel(states, labels, current)
-		if idle < 0 {
-			break
-		}
-		labels[idle] = trimLastRune(labels[idle])
-	}
-	cells := make([]columnTabCell, 0, len(states))
-	x := 0
-	prevSelected := false
-	for i, state := range states {
-		selected := state == current
-		text := columnTabSegment(labels[i], selected, i, prevSelected, counts[i], badges[i])
-		w := displayWidth(text)
-		if x+w > width {
-			remain := width - x
-			if remain < 1 {
-				break
-			}
-			text = clipText(text, remain)
-			w = displayWidth(text)
-			if w < 1 {
-				break
-			}
-		}
-		cells = append(cells, columnTabCell{state: state, x: x, width: w, text: text, selected: selected})
-		x += w
-		prevSelected = selected
-		if x >= width {
-			break
-		}
-	}
-	return cells
-}
-
-func (a *App) renderColumnTabs(p palette, width int) string {
-	cells := a.columnTabCells(width)
-	parts := make([]string, 0, len(cells))
-	for _, cell := range cells {
-		if cell.selected {
-			parts = append(parts, columnStripStyle(p, cell.state, true).Render(cell.text))
-			continue
-		}
-		parts = append(parts, styleFor("dim", p).Render(cell.text))
-	}
-	if len(parts) == 0 {
-		return p.fillLine(width)
-	}
-	return padLineFill(strings.Join(parts, ""), width, p)
+	pane := a.boardPane()
+	pane.Rect.Width = width
+	return pane.columnTabCells()
 }
 
 func (a *App) renderCard(p palette, state string, task Task, contentWidth int, focused bool) []string {
-	selected := focused && task.TaskID != "" && a.Model.SelectedIDs[state] == task.TaskID
-	card := a.boardCardLines(task, contentWidth)
-	out := make([]string, 0, len(card))
-	for offset, text := range card {
-		style := cardStyle(p, state, offset, selected)
-		var spans [][2]int
-		if a.MouseSelecting && a.MouseAnchor != nil && a.MouseCursor != nil &&
-			a.MouseAnchor.Kind == "board" && a.MouseAnchor.TaskID == task.TaskID {
-			spans = selectionSpansForLine(offset, text, [2]int{a.MouseAnchor.Line, a.MouseAnchor.Col}, [2]int{a.MouseCursor.Line, a.MouseCursor.Col}, false, true)
-		}
-		if len(spans) > 0 {
-			style = styleFor("select", p)
-		}
-		body := padLine(clipText(text, contentWidth), contentWidth) + " "
-		rendered := style.Render(" " + body)
-		if offset == 0 && len(spans) == 0 {
-			if marked, ok := a.renderAgentMark(p, task, body, style); ok {
-				rendered = style.Render(" ") + marked
-			}
-		}
-		out = append(out, rendered)
-	}
-	return out
+	return a.boardPane().renderCard(p, state, task, contentWidth, focused)
 }
 
-func (a *App) panelTop(p palette, state, label, badge string, width int, focused, moreLeft, moreRight bool) string {
+func renderPanelTop(p palette, leftGlyph, rightGlyph, state, label, badge string, width int, focused, moreLeft, moreRight bool) string {
 	border := panelBorderStyle(p, state, focused)
 	if width < 6 {
 		return border.Render(strings.Repeat(borderHorizontal, max(0, width)))
 	}
 	head := borderTopLeft + borderHorizontal
 	if moreLeft {
-		head = borderTopLeft + a.Glyphs["left"]
+		head = borderTopLeft + leftGlyph
 	}
 	tail := borderHorizontal + borderTopRight
 	if moreRight {
-		tail = a.Glyphs["right"] + borderTopRight
+		tail = rightGlyph + borderTopRight
 	}
 
 	title := " " + label + " "
@@ -521,7 +355,7 @@ func (a *App) panelTop(p palette, state, label, badge string, width int, focused
 		border.Render(tail)
 }
 
-func (a *App) panelBottom(p palette, state string, width int, focused bool) string {
+func renderPanelBottom(p palette, state string, width int, focused bool) string {
 	border := panelBorderStyle(p, state, focused)
 	if width < 2 {
 		return border.Render(strings.Repeat(borderHorizontal, max(0, width)))
@@ -529,9 +363,21 @@ func (a *App) panelBottom(p palette, state string, width int, focused bool) stri
 	return border.Render(borderBottomLeft + strings.Repeat(borderHorizontal, width-2) + borderBottomRight)
 }
 
-func (a *App) panelRow(p palette, state, content string, width int, focused bool) string {
+func renderPanelRow(p palette, state, content string, width int, focused bool) string {
 	border := panelBorderStyle(p, state, focused)
 	return border.Render(borderVertical) + padLineFill(content, max(0, width-2), p) + border.Render(borderVertical)
+}
+
+func (a *App) panelTop(p palette, state, label, badge string, width int, focused, moreLeft, moreRight bool) string {
+	return renderPanelTop(p, a.Glyphs["left"], a.Glyphs["right"], state, label, badge, width, focused, moreLeft, moreRight)
+}
+
+func (a *App) panelBottom(p palette, state string, width int, focused bool) string {
+	return renderPanelBottom(p, state, width, focused)
+}
+
+func (a *App) panelRow(p palette, state, content string, width int, focused bool) string {
+	return renderPanelRow(p, state, content, width, focused)
 }
 
 func centerText(text string, width int) string {

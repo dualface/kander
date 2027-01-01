@@ -3,30 +3,7 @@ package tui
 import "slices"
 
 func (a *App) boardCardHit(x, y int) *mouseSel {
-	hit := a.hitBoard(x, y)
-	if hit == nil || hit.Kind != "task" {
-		return nil
-	}
-	tasks := a.Model.TasksFor(hit.State)
-	if hit.Index < 0 || hit.Index >= len(tasks) {
-		return nil
-	}
-	panel := layoutPanelForState(a.visibleColumnLayout(), hit.State)
-	if panel == nil || x < panel.X || x >= panel.X+panel.Width {
-		return nil
-	}
-	task := tasks[hit.Index]
-	contentWidth := max(1, panel.Width-panelChrome)
-	displayCol := x - panel.X - 2
-	lines := a.boardCardLines(task, contentWidth)
-	if len(lines) == 0 {
-		return nil
-	}
-	lineInCard := min(max(hit.CardLine, 0), len(lines)-1)
-	return &mouseSel{
-		Kind: "board", TaskID: task.TaskID, Line: lineInCard,
-		Col: displayColumnToCharIndex(lines[lineInCard], max(0, displayCol)), ContentWidth: contentWidth,
-	}
+	return a.boardPane().cardHit(x, y)
 }
 
 func (a *App) detailHit(x, y int) *mouseSel {
@@ -200,66 +177,19 @@ func (a *App) handleBoardMouse(x, y, bstate int) {
 }
 
 func (a *App) hitColumnAt(x, y int) string {
-	if y < panelTopRow {
-		return ""
-	}
-	if state := a.hitColumnStrip(x, y); state != "" {
-		return state
-	}
-	for _, panel := range a.visibleColumnLayout() {
-		if x >= panel.X && x < panel.X+panel.Width && y >= panel.Y && y < panel.Y+panel.Height {
-			return panel.State
-		}
-	}
-	return ""
+	return a.boardPane().hitColumnAt(x, y)
 }
 
 func (a *App) hitColumnStrip(x, y int) string {
-	if !a.columnStripVisible() || y != panelTopRow {
+	h, _ := a.size()
+	if h < minBoardHeight {
 		return ""
 	}
-	_, w := a.size()
-	for _, cell := range a.columnTabCells(w) {
-		if cell.width > 0 && x >= cell.x && x < cell.x+cell.width {
-			return cell.state
-		}
-	}
-	return ""
+	return a.boardPane().hitColumnStrip(x, y)
 }
 
 func (a *App) hitBoard(x, y int) *boardHit {
-	layout := a.visibleColumnLayout()
-	if len(layout) == 0 {
-		return nil
-	}
-	singleNav := a.Model.Single || layout[len(layout)-1].VisualColumn == 0
-	for _, panel := range layout {
-		if x < panel.X || x >= panel.X+panel.Width || y < panel.Y || y >= panel.Y+panel.Height {
-			continue
-		}
-		localX := x - panel.X
-		if y == panel.Y && !panel.SkipTop && singleNav && len(a.Model.States()) > 1 {
-			if localX <= 2 {
-				return &boardHit{Kind: "nav", Delta: -1}
-			}
-			if localX >= max(0, panel.Width-3) {
-				return &boardHit{Kind: "nav", Delta: 1}
-			}
-		}
-		bodyStart := panel.Y
-		if !panel.SkipTop {
-			bodyStart++
-		}
-		if y >= bodyStart && y < bodyStart+panel.BodyHeight && panel.BodyHeight > 0 {
-			tasks, scroll := columnWindow(a.Model, panel.State, panel.BodyHeight)
-			row := scroll + y - bodyStart
-			if index, line, ok := cardRowAt(tasks, row); ok {
-				return &boardHit{Kind: "task", State: panel.State, Index: index, CardLine: line}
-			}
-		}
-		return &boardHit{Kind: "column", State: panel.State}
-	}
-	return nil
+	return a.boardPane().hitBoard(x, y)
 }
 
 func layoutPanelForState(layout []boardLayout, state string) *boardLayout {

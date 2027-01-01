@@ -6,6 +6,7 @@ type BoardModel struct {
 	Cursor          string
 	Stale           bool
 	Single          bool
+	AllowedStates   []string
 	Tasks           []Task
 	Query           string
 	ShowArchived    bool
@@ -41,6 +42,9 @@ func (m *BoardModel) Error() string {
 }
 
 func (m *BoardModel) States() []string {
+	if len(m.AllowedStates) > 0 {
+		return slices.Clone(m.AllowedStates)
+	}
 	if m.ShowArchived {
 		return slices.Clone(allStates)
 	}
@@ -52,6 +56,9 @@ func (m *BoardModel) States() []string {
 
 func (m *BoardModel) CurrentState() string {
 	states := m.States()
+	if len(states) == 0 {
+		return ""
+	}
 	if m.ColumnIndex < 0 || m.ColumnIndex >= len(states) {
 		return states[0]
 	}

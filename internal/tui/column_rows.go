@@ -111,25 +111,8 @@ func columnWindow(m *BoardModel, state string, bodyHeight int) ([]Task, int) {
 }
 
 func (a *App) pageFocus(direction int) {
-	if direction == 0 || a == nil || a.Model == nil {
+	if a == nil {
 		return
 	}
-	state := a.Model.CurrentState()
-	body := a.boardBodyHeight()
-	for _, panel := range a.visibleColumnLayout() {
-		if panel.State == state {
-			body = panel.BodyHeight
-			break
-		}
-	}
-	tasks := a.Model.TasksFor(state)
-	if len(tasks) == 0 {
-		return
-	}
-	a.Model.ensureColumnFocus(state, tasks)
-	current := a.Model.SelectedIndexes[state]
-	next := min(max(0, current+direction*pageStep(tasks, current, direction, body)), len(tasks)-1)
-	a.Model.SelectTaskIndex(state, next)
-	scroll := a.Model.Scrolls[state] + cardStartRow(tasks, next) - cardStartRow(tasks, current)
-	a.Model.Scrolls[state] = max(0, min(scroll, columnTotalRows(tasks)-max(body, 1)))
+	a.boardPane().pageFocus(direction)
 }

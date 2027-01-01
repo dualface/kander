@@ -27,12 +27,16 @@ func orUnassigned(value, fallback string) string {
 	return value
 }
 
-func (a *App) executionLabel(task Task) string {
+func executionLabel(task Task) string {
 	label := remote.ExecutionLabel(task.Owner, task.ClaimClientID, task.ClaimStatus)
 	if task.Owner == "" {
 		return strings.TrimPrefix(label, "@")
 	}
 	return label
+}
+
+func (a *App) executionLabel(task Task) string {
+	return executionLabel(task)
 }
 
 func (a *App) showJournalWarnings(warnings []string) {
