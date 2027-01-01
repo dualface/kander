@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -713,6 +715,208 @@ func TestHandoverWaitsForDetachedStart(t *testing.T) {
 			if got, err := w.tryHandover(ctx, self, lock); err != nil || got != want || starts.Load() != 1 || r.spawns.Load() != 1 {
 				t.Fatalf("retry: %v %v starts=%d spawns=%d", got, err, starts.Load(), r.spawns.Load())
 			}
+		})
+	}
+}
+
+func makeBrewHandoverFixture(t *testing.T, target string) (link, oldCellar, newCellar string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Homebrew symlinks are POSIX")
+	}
+	prefix := t.TempDir()
+	oldDir := filepath.Join(prefix, "Cellar", "kander", "1.0.0", "bin")
+	newDir := filepath.Join(prefix, "Cellar", "kander", "1.0.1", "bin")
+	binDir := filepath.Join(prefix, "bin")
+	for _, dir := range []string{oldDir, newDir, binDir} {
+		testassert.NoErr(t, os.MkdirAll(dir, 0o755))
+	}
+	oldCellar = filepath.Join(oldDir, "kander")
+	if target != "" {
+		testassert.NoErr(t, os.Symlink(target, oldCellar))
+	} else {
+		testassert.NoErr(t, os.WriteFile(oldCellar, []byte("v1"), 0o755))
+	}
+	newCellar = filepath.Join(newDir, "kander")
+	testassert.NoErr(t, os.WriteFile(newCellar, []byte("v2"), 0o755))
+	link = filepath.Join(binDir, "kander")
+	testassert.NoErr(t, os.Symlink(oldCellar, link))
+	return link, oldCellar, newCellar
+}
+
+func retargetBrewLink(t *testing.T, link, target string) {
+	t.Helper()
+	tmp := link + ".next"
+	testassert.NoErr(t, os.Symlink(target, tmp))
+	testassert.NoErr(t, os.Rename(tmp, link))
+}
+
+func TestDefaultHandoverExecutableHomebrewSelection(t *testing.T) {
+	selfExe, err := os.Executable()
+	testassert.NoErr(t, err)
+
+	t.Run("matches homebrew executable", func(t *testing.T) {
+		link, oldCellar, _ := makeBrewHandoverFixture(t, selfExe)
+		install.RestoreHostInstallPolicyForTest(t)
+		install.SetPackagedForTest(t, false)
+		install.SetBrewKanderForTest(t, install.BrewKander{
+			Link:     link,
+			Resolved: oldCellar,
+			Formula:  install.BrewFormulaStable,
+			Version:  "1.0.0",
+		}, true)
+		var o Options
+		o.defaultHandover()
+		h, err := newHandover(o)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, h.path(), link, "handover path")
+		testassert.True(t, h.enabled(), "handover enabled")
+	})
+
+	t.Run("non-homebrew executable keeps self", func(t *testing.T) {
+		link, otherCellar, _ := makeBrewHandoverFixture(t, "")
+		install.RestoreHostInstallPolicyForTest(t)
+		install.SetPackagedForTest(t, false)
+		install.SetBrewKanderForTest(t, install.BrewKander{
+			Link:     link,
+			Resolved: otherCellar,
+			Formula:  install.BrewFormulaStable,
+			Version:  "1.0.0",
+		}, true)
+		var o Options
+		o.defaultHandover()
+		got, err := o.Executable()
+		testassert.NoErr(t, err)
+		testassert.Eq(t, got, selfExe, "non-homebrew worker keeps os.Executable")
+	})
+
+	t.Run("packaged mode keeps self", func(t *testing.T) {
+		link, oldCellar, _ := makeBrewHandoverFixture(t, selfExe)
+		install.RestoreHostInstallPolicyForTest(t)
+		install.SetPackagedForTest(t, true)
+		install.SetBrewKanderForTest(t, install.BrewKander{
+			Link:     link,
+			Resolved: oldCellar,
+			Formula:  install.BrewFormulaStable,
+			Version:  "1.0.0",
+		}, true)
+		var o Options
+		o.defaultHandover()
+		got, err := o.Executable()
+		testassert.NoErr(t, err)
+		testassert.Eq(t, got, selfExe, "packaged worker keeps os.Executable")
+	})
+
+	t.Run("no homebrew keeps self", func(t *testing.T) {
+		install.RestoreHostInstallPolicyForTest(t)
+		install.SetPackagedForTest(t, false)
+		install.SetBrewKanderForTest(t, install.BrewKander{}, false)
+		var o Options
+		o.defaultHandover()
+		got, err := o.Executable()
+		testassert.NoErr(t, err)
+		testassert.Eq(t, got, selfExe, "worker without Homebrew keeps os.Executable")
+	})
+}
+
+func TestHomebrewSymlinkHandover(t *testing.T) {
+	selfExe, err := os.Executable()
+	testassert.NoErr(t, err)
+
+	for _, tc := range []struct {
+		name           string
+		exitOnHandover bool
+	}{
+		{name: "exit on handover", exitOnHandover: true},
+		{name: "spawn successor", exitOnHandover: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link, oldCellar, newCellar := makeBrewHandoverFixture(t, selfExe)
+			install.RestoreHostInstallPolicyForTest(t)
+			install.SetPackagedForTest(t, false)
+			install.SetBrewKanderForTest(t, install.BrewKander{
+				Link:     link,
+				Resolved: oldCellar,
+				Formula:  install.BrewFormulaStable,
+				Version:  "1.0.0",
+			}, true)
+
+			r := newRig(t)
+			o := r.options()
+			o.Executable = nil
+			o.Identity = nil
+			o.ExitOnHandover = tc.exitOnHandover
+
+			var probedExe, spawnHome, spawnExe string
+			var lockFree bool
+			nextLock := &workerLock{home: r.home}
+			defer nextLock.release()
+
+			o.Probe = func(_ context.Context, executable string) error {
+				probedExe = executable
+				r.probes.Add(1)
+				return nil
+			}
+			if tc.exitOnHandover {
+				o.Spawn = func(string, string) (Successor, error) {
+					r.spawns.Add(1)
+					return nil, errors.New("managed exit must not spawn")
+				}
+			} else {
+				o.Spawn = func(home, executable string) (Successor, error) {
+					spawnHome, spawnExe = home, executable
+					r.spawns.Add(1)
+					held, err := remote.WorkerHeld(home)
+					lockFree = err == nil && !held
+					if err := nextLock.acquire(t.Context()); err != nil {
+						return nil, err
+					}
+					return &fakeSuccessor{pid: 5678}, nil
+				}
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- Serve(ctx, o) }()
+			waitFor(t, "the worker start", func() bool { return r.sink.find("worker started") != nil })
+
+			rec, state, err := remote.ReadWorkerRecord(r.home)
+			testassert.NoErr(t, err)
+			testassert.Eq(t, state, remote.WorkerRecordRecorded, "worker record state")
+			testassert.Eq(t, rec.Executable, link, "worker.json executable")
+			testassert.True(t, rec.Handover, "worker.json handover")
+
+			retargetBrewLink(t, link, newCellar)
+			select {
+			case err := <-done:
+				testassert.NoErr(t, err, "Serve")
+			case <-time.After(5 * time.Second):
+				t.Fatal("the Homebrew worker did not hand over")
+			}
+
+			testassert.Eq(t, r.probes.Load(), int32(1), "probe count")
+			testassert.Eq(t, probedExe, link, "probed executable")
+
+			if tc.exitOnHandover {
+				testassert.Eq(t, r.spawns.Load(), int32(0), "spawn count")
+				held, err := remote.WorkerHeld(r.home)
+				testassert.NoErr(t, err)
+				testassert.False(t, held, "worker.lock released on exit")
+				log := r.sink.find("worker exits for its service manager to start the replaced binary")
+				testassert.NotNil(t, log, "exit log")
+				testassert.Eq(t, log["executable"], any(link), "exit log executable")
+				return
+			}
+
+			testassert.Eq(t, r.spawns.Load(), int32(1), "spawn count")
+			testassert.Eq(t, spawnHome, r.home, "spawn home")
+			testassert.Eq(t, spawnExe, link, "spawn executable")
+			testassert.True(t, lockFree, "worker.lock released before spawn")
+			log := r.sink.find("worker handed over")
+			testassert.NotNil(t, log, "handover log")
+			testassert.Eq(t, log["executable"], any(link), "handover log executable")
+			testassert.Eq(t, log["new_pid"], any(float64(5678)), "handover log new_pid")
 		})
 	}
 }

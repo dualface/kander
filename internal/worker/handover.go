@@ -11,6 +11,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -70,7 +71,7 @@ type handover struct {
 
 func (o *Options) defaultHandover() {
 	if o.Executable == nil {
-		o.Executable = os.Executable
+		o.Executable = defaultHandoverExecutable
 	}
 	if o.Identity == nil {
 		o.Identity = fileIdentity
@@ -96,6 +97,32 @@ func (o *Options) defaultHandover() {
 	if o.ConfirmPoll <= 0 {
 		o.ConfirmPoll = confirmPoll
 	}
+}
+
+func defaultHandoverExecutable() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if install.Packaged() {
+		return exe, nil
+	}
+	brew, ok := install.FindBrewKander()
+	if !ok || brew.Link == "" || brew.Resolved == "" {
+		return exe, nil
+	}
+	exeInfo, err := os.Stat(exe)
+	if err != nil {
+		return exe, nil
+	}
+	brewInfo, err := os.Stat(brew.Resolved)
+	if err != nil {
+		return exe, nil
+	}
+	if os.SameFile(exeInfo, brewInfo) {
+		return brew.Link, nil
+	}
+	return exe, nil
 }
 
 func newHandover(o Options) (*handover, error) {

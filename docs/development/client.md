@@ -104,6 +104,8 @@ With `Options.AcceptOrders`, `host.go` runs one heartbeat loop per server in `ho
 
 ### Binary handover
 
-Check executable identity after each work round. On replacement, pause new orders and wait for any in-flight detached start. Run a bounded `version` probe while renewals continue. Stop and join renewals, the host agent, policy refresh, acknowledgement observers, reclamation, environment refresh and log capping before releasing the lock.
+When a non-packaged worker starts with the default executable resolver and `os.Executable()` matches `install.FindBrewKander().Resolved` by file identity, handover records and watches the stable Homebrew symlink (`brew.Link`) in `worker.json` instead of the resolved Cellar binary. Non-Homebrew and packaged workers keep `os.Executable()`.
 
-Normally, start a successor and confirm lock ownership. Managed workers on Linux and macOS exit after lock release (`ExitOnHandover`). On Windows pass `KANDER_MANAGED=1` to the managed successor. On failed handover retake the lock, restart log capping, resume loops and pending probes, and retry at most once a minute per file identity.
+Check executable identity (following symlinks via `fileIdentity`) after each work round. On replacement—including when `brew.Link` is retargeted to a new Cellar version—pause new orders and wait for any in-flight detached start. Run a bounded `version` probe against the watched path while renewals continue. Stop and join renewals, the host agent, policy refresh, acknowledgement observers, reclamation, environment refresh and log capping before releasing the lock.
+
+Normally, start a successor at the watched path (including `brew.Link` for unmanaged Homebrew workers) and confirm lock ownership. Managed workers on Linux and macOS exit after lock release (`ExitOnHandover`) so the service manager restarts the configured entry (`brew.Link` under Homebrew). On Windows pass `KANDER_MANAGED=1` to the managed successor. On failed handover retake the lock, restart log capping, resume loops and pending probes, and retry at most once a minute per file identity.
