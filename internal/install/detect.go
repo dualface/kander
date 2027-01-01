@@ -281,8 +281,46 @@ func readYesNo(in io.Reader, out io.Writer, prompt string) (bool, error) {
 	return parseCopyAnswer(line), nil
 }
 
+const defaultVersionProbeTimeout = 5 * time.Second
+
+var versionProbeTimeout = defaultVersionProbeTimeout
+
+func ProbeBinaryVersion(ctx context.Context, path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", errors.New("probe binary version: empty binary path")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, versionProbeTimeout)
+		defer cancel()
+	}
+	cmd := process.CommandContext(ctx, path, command.VersionArguments()...)
+	cmd.WaitDelay = 200 * time.Millisecond
+	out, err := cmd.Output()
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", fmt.Errorf("probe binary version %q: %w", path, ctxErr)
+		}
+		return "", fmt.Errorf("probe binary version %q: %w", path, err)
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	line = strings.TrimSpace(line)
+	version, ok := strings.CutPrefix(line, "kander ")
+	if !ok {
+		return "", fmt.Errorf("probe binary version %q: unexpected version output %q", path, line)
+	}
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return "", fmt.Errorf("probe binary version %q: empty version in output %q", path, line)
+	}
+	return version, nil
+}
+
 func probeVersionLine(path string) (string, error) {
-	return probeVersionLineTimeout(path, 5*time.Second)
+	return probeVersionLineTimeout(path, defaultVersionProbeTimeout)
 }
 
 func probeVersionLineTimeout(path string, timeout time.Duration) (string, error) {

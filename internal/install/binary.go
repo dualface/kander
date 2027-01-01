@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
@@ -146,10 +148,16 @@ func readSource(path string) ([]byte, error) {
 	return readAnchored(path)
 }
 
+const maxBusyAsideAttempts = 16
+
 var (
-	writeExec   = fs.WriteExecutableAtomicInherited
-	fileIsBusy  = fs.IsBusyFile
-	asideOnBusy = windowsBusyAside
+	writeExec       = fs.WriteExecutableAtomicInherited
+	fileIsBusy      = fs.IsBusyFile
+	asideOnBusy     = windowsBusyAside
+	removeAside     = fs.RemoveNonDirectoryIfExists
+	renameAnchored  = fs.Rename
+	removeStaleFile = fs.RemoveRegularFileIfExists
+	busyAsideSeq    atomic.Uint64
 )
 
 func windowsBusyAside() bool {
@@ -157,15 +165,35 @@ func windowsBusyAside() bool {
 }
 
 func moveBusyAside(anchor, path string, observe func(string)) (string, error) {
-	aside := path + ".old"
+	primary := path + ".old"
 	if observe != nil {
-		observe(aside)
+		observe(primary)
 	}
-	_, _ = fs.RemoveNonDirectoryIfExists(anchor, aside)
-	if err := fs.Rename(anchor, path, aside); err != nil {
-		return "", err
+	_, removeErr := removeAside(anchor, primary)
+	renameErr := renameAnchored(anchor, path, primary)
+	if renameErr == nil {
+		return primary, nil
 	}
-	return aside, nil
+	if !fileIsBusy(removeErr) && !fileIsBusy(renameErr) && !errors.Is(renameErr, os.ErrExist) {
+		return "", renameErr
+	}
+	pid := os.Getpid()
+	var lastErr error
+	for range maxBusyAsideAttempts {
+		candidate := fmt.Sprintf("%s.old.%d-%d", path, pid, busyAsideSeq.Add(1))
+		err := renameAnchored(anchor, path, candidate)
+		if err == nil {
+			if observe != nil {
+				observe(candidate)
+			}
+			return candidate, nil
+		}
+		lastErr = err
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", lastErr
 }
 
 func writeBinary(dest string, data []byte) error {
@@ -186,7 +214,7 @@ func writeBinary(dest string, data []byte) error {
 		return err
 	}
 	if writeErr := writeExec(anchor, dest, data, false); writeErr != nil {
-		if restoreErr := fs.Rename(anchor, aside, dest); restoreErr != nil {
+		if restoreErr := renameAnchored(anchor, aside, dest); restoreErr != nil {
 			return fmt.Errorf("write replacement: %w; restore original: %v", writeErr, restoreErr)
 		}
 		return writeErr
@@ -253,11 +281,55 @@ func CleanupStaleBinary(paths config.InstallPaths) []string {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
+	return cleanupStaleBinaryInDir(paths.BinDir, []string{binaryName(), componentBinaryName("kander-server")})
+}
+
+func isStaleBinaryName(entryName string, names []string) bool {
+	for _, name := range names {
+		old := name + ".old"
+		prefix := old + "."
+		if entryName == old || strings.HasPrefix(entryName, prefix) {
+			return true
+		}
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(entryName, old) {
+				return true
+			}
+			if len(entryName) >= len(prefix) && strings.EqualFold(entryName[:len(prefix)], prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cleanupStaleBinaryInDir(binDir string, names []string) []string {
+	if binDir == "" {
+		return nil
+	}
+	anchor, err := fileAnchor(binDir)
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(binDir)
+	if err != nil {
+		return nil
+	}
 	var removed []string
-	for _, name := range []string{binaryName(), componentBinaryName("kander-server")} {
-		aside := filepath.Join(paths.BinDir, name+".old")
-		if gone, _ := removeAnchored(aside); gone {
-			removed = append(removed, aside)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isStaleBinaryName(name, names) {
+			continue
+		}
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		full := filepath.Join(binDir, name)
+		if fs.IsReparsePoint(full) {
+			continue
+		}
+		if gone, err := removeStaleFile(anchor, full); err == nil && gone {
+			removed = append(removed, full)
 		}
 	}
 	return removed

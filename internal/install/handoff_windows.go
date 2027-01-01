@@ -5,22 +5,36 @@ package install
 import (
 	"os"
 	"os/exec"
+	"os/signal"
+)
+
+var (
+	handoffExit         = os.Exit
+	handoffSignalNotify = signal.Notify
+	handoffSignalStop   = signal.Stop
 )
 
 func defaultHandoff(dest string, argv, env []string) error {
-	cmd := exec.Command(dest, argv[1:]...)
+	var args []string
+	if len(argv) > 1 {
+		args = argv[1:]
+	}
+	cmd := exec.Command(dest, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Env = env
+	sigCh := make(chan os.Signal, 1)
+	handoffSignalNotify(sigCh, os.Interrupt)
+	defer handoffSignalStop(sigCh)
 	err := cmd.Run()
+	if err != nil && cmd.ProcessState == nil {
+		return err
+	}
 	code := 1
 	if cmd.ProcessState != nil {
 		code = cmd.ProcessState.ExitCode()
 	}
-	if err != nil && cmd.ProcessState == nil {
-		return err
-	}
-	os.Exit(code)
+	handoffExit(code)
 	return nil
 }
