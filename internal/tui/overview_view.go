@@ -546,7 +546,11 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, totalRows, body
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
 	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
-		return footerStyle.Render(padLine(" "+clipText(a.displayNotice(), max(0, w-1)), w))
+		left := " " + a.displayNotice()
+		if hasRestart {
+			return renderNoticeFooterWithRestart(footerStyle, left, restartBanner, w)
+		}
+		return footerStyle.Render(padLine(clipText(left, w), w))
 	}
 	if st.hasSnapshot && st.err != "" {
 		left := " " + t("tui.overview_refresh_failed", st.err)

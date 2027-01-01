@@ -270,6 +270,7 @@ func TestAutoRestartSearchAndOverviewSwitchFooters(t *testing.T) {
 			Mode:           autoRestartModeExec,
 		})
 		app.Width, app.Height = 80, 24
+		app.Model.FocusState("todo")
 		app.autoRestart.ready = &readyRestart{
 			Executable:    filepath.Join(home, "kander"),
 			TargetVersion: "2.1.1",
@@ -290,6 +291,7 @@ func TestAutoRestartSearchAndOverviewSwitchFooters(t *testing.T) {
 			Mode:           autoRestartModeExec,
 		})
 		app.Width, app.Height = 80, 24
+		app.Model.FocusState("todo")
 		app.autoRestart.ready = &readyRestart{
 			Executable:    filepath.Join(home, "kander"),
 			TargetVersion: "2.1.1",
@@ -320,5 +322,114 @@ func TestAutoRestartSearchAndOverviewSwitchFooters(t *testing.T) {
 		testassert.False(t, displayWidth(footer) > 80, "switch footer overflow: %q", footer)
 		testassert.Contains(t, footer, "Switching to Beta", "switching progress missing: %q", footer)
 		testassert.Contains(t, footer, "↻ v2.1.1 ready · restarts when idle", "deferred notice missing during switch: %q", footer)
+	})
+}
+
+func TestAutoRestartProgramDrainTimerCapsOSC11WaitAt250ms(t *testing.T) {
+	home := t.TempDir()
+	app, now := newAutoRestartTestApp(t, autoRestartConfig{
+		ClientHome:     home,
+		RunningVersion: "2.1.0",
+		Mode:           autoRestartModeExec,
+	})
+	app.autoRestart.jitter = func() time.Duration { return 210 * time.Millisecond }
+	app.autoRestart.ready = &readyRestart{
+		Executable:    filepath.Join(home, "kander"),
+		TargetVersion: "2.1.1",
+	}
+	app.Theme = "auto"
+	app.probe = newBackgroundProbe(backgroundProbePeriod, backgroundProbeTimeout, backgroundProbeHold, backgroundProbeStripGrace, true)
+	app.probe.enabled.Store(true)
+	app.probe.lastIssue.Store(now.UnixNano())
+
+	prog := program{app: app}
+	_, _ = prog.Update(tickMsg(*now))
+	jitterSeq := app.autoRestart.jitterSeq
+	testassert.True(t, app.Running)
+	testassert.False(t, app.autoRestart.draining)
+
+	*now = now.Add(200 * time.Millisecond)
+	app.probe.deadline.Store(now.Add(250 * time.Millisecond).UnixNano())
+	_, _ = prog.Update(tickMsg(*now))
+	testassert.True(t, app.Running)
+	testassert.False(t, app.autoRestart.draining)
+
+	*now = now.Add(10 * time.Millisecond)
+	_, drainCmd := prog.Update(autoRestartJitterMsg{seq: jitterSeq})
+	testassert.NotNil(t, drainCmd, "entering drain with in-flight OSC 11 must schedule one-shot drain timer")
+	testassert.True(t, app.Running)
+	testassert.True(t, app.autoRestart.draining)
+	testassert.True(t, app.probe.suspend.Load())
+	testassert.False(t, app.autoRestart.drainQueued)
+	drainSeq := app.autoRestart.drainSeq
+	testassert.True(t, drainSeq > 0)
+
+	*now = now.Add(190 * time.Millisecond)
+	_, _ = prog.Update(tickMsg(*now))
+	testassert.True(t, app.Running, "+400ms tick must still wait while query is in flight")
+	testassert.True(t, app.autoRestart.draining)
+
+	*now = now.Add(25 * time.Millisecond)
+	app.probe.capture(true, true)
+
+	*now = now.Add(35 * time.Millisecond)
+	_, quitCmd := prog.Update(autoRestartDrainMsg{seq: drainSeq})
+	testassert.False(t, app.Running, "+460ms drain timer must request quit within 250ms of drain start")
+	testassert.NotNil(t, app.pendingRestartExec)
+	testassert.NotNil(t, quitCmd)
+}
+
+func TestAutoRestartCopyNoticePreservesDeferredRestartHint(t *testing.T) {
+	preserveLanguageSelection(t)
+	config.BindConfigLanguage(&config.Config{Language: "en"})
+	home := t.TempDir()
+
+	newReadyApp := func(t *testing.T) *App {
+		t.Helper()
+		app, _ := newAutoRestartTestApp(t, autoRestartConfig{
+			ClientHome:     home,
+			RunningVersion: "2.1.0",
+			Mode:           autoRestartModeExec,
+		})
+		app.Width, app.Height = 80, 24
+		app.Model.FocusState("todo")
+		app.autoRestart.ready = &readyRestart{
+			Executable:    filepath.Join(home, "kander"),
+			TargetVersion: "2.1.1",
+		}
+		return app
+	}
+
+	t.Run("board y copy", func(t *testing.T) {
+		app := newReadyApp(t)
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		footer := lastViewLine(app.View())
+		testassert.False(t, displayWidth(footer) > 80, "board copy footer overflow: %q", footer)
+		testassert.Contains(t, footer, "Copied", "board copy notice missing: %q", footer)
+		testassert.Contains(t, footer, "↻ v2.1.1 ready · restarts when idle", "deferred notice hidden by board copy: %q", footer)
+	})
+
+	t.Run("detail yy copy", func(t *testing.T) {
+		app := newReadyApp(t)
+		app.openDetail()
+		app.Detail.Document = "Detail body line one\nDetail body line two"
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		footer := lastViewLine(app.View())
+		testassert.False(t, displayWidth(footer) > 80, "detail copy footer overflow: %q", footer)
+		testassert.Contains(t, footer, "Copied", "detail copy notice missing: %q", footer)
+		testassert.Contains(t, footer, "↻ v2.1.1 ready · restarts when idle", "deferred notice hidden by detail copy: %q", footer)
+	})
+
+	t.Run("board y then overview p", func(t *testing.T) {
+		app := newReadyApp(t)
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+		testassert.NotNil(t, app.Overview)
+		footer := lastViewLine(app.View())
+		testassert.False(t, displayWidth(footer) > 80, "overview copy footer overflow: %q", footer)
+		testassert.Contains(t, footer, "Copied", "overview copy notice missing: %q", footer)
+		testassert.Contains(t, footer, "↻ v2.1.1 ready · restarts when idle", "deferred notice hidden on overview copy: %q", footer)
 	})
 }

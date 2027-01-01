@@ -148,6 +148,10 @@ type autoRestartJitterMsg struct {
 	seq uint64
 }
 
+type autoRestartDrainMsg struct {
+	seq uint64
+}
+
 type autoRestartController struct {
 	cfg autoRestartConfig
 
@@ -178,6 +182,9 @@ type autoRestartController struct {
 	jitterSeq           uint64
 	jitterQueued        bool
 	jitterDelay         time.Duration
+	drainSeq            uint64
+	drainQueued         bool
+	drainDelay          time.Duration
 	manualVersion       string
 	stickyManualVersion string
 	draining            bool
@@ -384,6 +391,9 @@ func (a *App) cancelAutoRestart() {
 	c.jitterQueued = false
 	c.jitterDelay = 0
 	c.jitterSeq++
+	c.drainQueued = false
+	c.drainDelay = 0
+	c.drainSeq++
 	c.draining = false
 	c.drainSince = time.Time{}
 }
@@ -409,6 +419,14 @@ func (a *App) handleAutoRestartJitter(msg autoRestartJitterMsg) {
 	a.autoRestartTick()
 }
 
+func (a *App) handleAutoRestartDrain(msg autoRestartDrainMsg) {
+	c := a.autoRestart
+	if c == nil || c.ready == nil || !c.draining || msg.seq != c.drainSeq || !a.Running {
+		return
+	}
+	a.autoRestartTick()
+}
+
 func (a *App) stopAutoRestartDrain() {
 	c := a.autoRestart
 	if c == nil || !c.draining {
@@ -416,6 +434,9 @@ func (a *App) stopAutoRestartDrain() {
 	}
 	c.draining = false
 	c.drainSince = time.Time{}
+	c.drainQueued = false
+	c.drainDelay = 0
+	c.drainSeq++
 	if a.probe != nil {
 		a.probe.suspend.Store(false)
 	}
@@ -484,14 +505,21 @@ func (a *App) autoRestartTick() {
 			return
 		}
 
+		enteredDrain := false
 		if !c.draining {
 			c.draining = true
 			c.drainSince = now
+			enteredDrain = true
 			if a.probe != nil {
 				a.probe.suspend.Store(true)
 			}
 		}
 		if a.probe != nil && a.probe.supported && a.probe.inFlightAt(now) && now.Sub(c.drainSince) < backgroundProbeTimeout {
+			if enteredDrain {
+				c.drainSeq++
+				c.drainDelay = backgroundProbeTimeout
+				c.drainQueued = true
+			}
 			return
 		}
 
@@ -621,6 +649,13 @@ func (a *App) takeAutoRestart() tea.Cmd {
 		delay := c.jitterDelay
 		c.jitterDelay = 0
 		cmds = append(cmds, tea.Tick(delay, func(time.Time) tea.Msg { return autoRestartJitterMsg{seq: seq} }))
+	}
+	if c.drainQueued {
+		c.drainQueued = false
+		seq := c.drainSeq
+		delay := c.drainDelay
+		c.drainDelay = 0
+		cmds = append(cmds, tea.Tick(delay, func(time.Time) tea.Msg { return autoRestartDrainMsg{seq: seq} }))
 	}
 	switch len(cmds) {
 	case 0:

@@ -127,6 +127,11 @@ func renderNoticeFooterWithRestart(footerStyle lipgloss.Style, left string, rest
 		gap := w - displayWidth(left) - displayWidth(right)
 		return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
 	}
+	if budget := w - displayWidth(right) - 1; budget >= 12 {
+		clipped := clipText(left, budget)
+		gap := max(0, w-displayWidth(clipped)-displayWidth(right))
+		return footerStyle.Render(padLine(clipped+strings.Repeat(" ", gap)+right, w))
+	}
 	right = restart.short + " "
 	if displayWidth(left)+1+displayWidth(right) <= w {
 		gap := w - displayWidth(left) - displayWidth(right)
@@ -142,9 +147,6 @@ func renderNoticeFooterWithRestart(footerStyle lipgloss.Style, left string, rest
 
 func (a *App) renderStatusBar(p palette, w, visible int) string {
 	a.statusHits = nil
-	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
-		return styleFor("footer", p).Render(padLine(" "+clipText(a.displayNotice(), max(0, w-1)), w))
-	}
 	if notice := a.transientNotice(); notice != "" {
 		if restartBanner, hasRestart := a.autoRestartStatus(); hasRestart {
 			return renderNoticeFooterWithRestart(styleFor("footer", p), " "+notice, restartBanner, w)
