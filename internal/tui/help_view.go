@@ -52,8 +52,10 @@ func (a *App) boardHelpGroups() []helpGroup {
 		{
 			Title: t("tui.overview_help_title"),
 			Entries: []helpEntry{
-				{"↑↓ jk", t("tui.overview_help_select")},
+				{"←→↑↓ hjkl", t("tui.overview_help_select")},
 				{"Tab Shift+Tab", t("tui.overview_help_select")},
+				{"Space", t("tui.overview_help_pin")},
+				{"s", t("tui.overview_help_sort")},
 				{"Enter", t("tui.overview_help_switch")},
 				{"PgUp PgDn", t("tui.overview_help_page")},
 				{"r", t("tui.refresh_now")},

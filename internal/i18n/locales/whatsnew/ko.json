@@ -11,7 +11,7 @@
   "whatsnew.item_handoff_label": "자동 이어받기",
   "whatsnew.item_multi_host_desc": "하나의 서버를 여러 머신에서 공유하고 작업을 실행할 호스트를 선택합니다.",
   "whatsnew.item_multi_host_label": "멀티 호스트 실행",
-  "whatsnew.item_overview_desc": "p로 모든 프로젝트의 진행 중인 작업을 보고 Enter로 바로 이동합니다.",
+  "whatsnew.item_overview_desc": "p로 모든 프로젝트의 작업 수 카드를 보고 정렬·고정하며 Enter로 바로 전환합니다.",
   "whatsnew.item_overview_label": "프로젝트 통합 보기",
   "whatsnew.item_token_desc": "난이도별로 모델을 라우팅하고 통합·자체 리뷰로 토큰 소모를 줄입니다.",
   "whatsnew.item_token_label": "라우팅 및 리뷰",
