@@ -366,6 +366,40 @@ func TestOverviewNarrow32ColSummaryShowsAllCountsAndFailed(t *testing.T) {
 	testassert.Contains(t, summaryJa, "未100")
 	testassert.Contains(t, summaryJa, "作100")
 	testassert.Contains(t, summaryJa, "レ100")
+
+	projects25 := make([]OverviewProject, 0, 25)
+	for i := range 15 {
+		projects25 = append(projects25, OverviewProject{
+			ID: "p-ok-" + itoa(i), Name: "ok-" + itoa(i),
+			BacklogCount: 100, TodoCount: 100, WorkingCount: 100, ReviewCount: 100,
+		})
+	}
+	for i := range 10 {
+		projects25 = append(projects25, OverviewProject{
+			ID: "p-fail-" + itoa(i), Name: "fail-" + itoa(i), Err: "timeout",
+		})
+	}
+	appJa25 := newOverviewTestApp(t, nil)
+	config.BindConfigLanguage(&config.Config{Language: "ja"})
+	appJa25.Context = tuiPageContext()
+	appJa25.Width, appJa25.Height = 32, 16
+	appJa25.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) {
+		return OverviewSnapshot{
+			GeneratedAt:  time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+			BacklogCount: 1500,
+			TodoCount:    1500,
+			WorkingCount: 1500,
+			ReviewCount:  1500,
+			FailedCount:  10,
+			Projects:     projects25,
+		}, nil
+	}
+	appJa25.HandleKey("p")
+	appJa25.applyWork(runSingleCmd(t, appJa25.takePending()).(workMsg).payload)
+	summaryJa25 := strings.Split(ansi.Strip(appJa25.View()), "\n")[1]
+	testassert.Contains(t, summaryJa25, "25")
+	testassert.Eq(t, strings.Count(summaryJa25, "1500"), 4, "32-col Japanese summary must display all four 1500 totals: %q", summaryJa25)
+	testassert.Contains(t, summaryJa25, "!10", "32-col Japanese summary must display failed count !10: %q", summaryJa25)
 }
 
 func TestOverviewResizeKeepsSelectedCardVisible(t *testing.T) {

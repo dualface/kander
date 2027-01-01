@@ -1,6 +1,10 @@
 package tui
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
 
 const (
 	overviewCardMinWidth = 32
@@ -169,4 +173,98 @@ func (g overviewGrid) headerAt(row int) (overviewGridHeader, bool) {
 		return overviewGridHeader{}, false
 	}
 	return g.headers[idx], true
+}
+
+func overviewProjectTotal(proj OverviewProject) int {
+	return proj.BacklogCount + proj.TodoCount + proj.WorkingCount + proj.ReviewCount
+}
+
+func overviewProjectInFlight(proj OverviewProject) int {
+	return proj.WorkingCount + proj.ReviewCount
+}
+
+func overviewProjectUnstarted(proj OverviewProject) int {
+	return proj.BacklogCount + proj.TodoCount
+}
+
+func overviewSortBucket(proj OverviewProject, mode overviewSortMode) int {
+	switch mode {
+	case overviewSortName:
+		return 0
+	case overviewSortRecent:
+		switch {
+		case proj.Err == "" && !proj.LastActivity.IsZero():
+			return 0
+		case proj.Err != "":
+			return 1
+		default:
+			return 2
+		}
+	default:
+		switch {
+		case proj.Err == "" && overviewProjectTotal(proj) > 0:
+			return 0
+		case proj.Err != "":
+			return 1
+		default:
+			return 2
+		}
+	}
+}
+
+func compareOverviewProjects(a, b OverviewProject, prefs overviewPrefs) int {
+	aPinned := prefs.isPinned(a.ID)
+	bPinned := prefs.isPinned(b.ID)
+	if aPinned != bPinned {
+		if aPinned {
+			return -1
+		}
+		return 1
+	}
+
+	mode := prefs.Sort
+	if !isValidOverviewSortMode(mode) {
+		mode = overviewSortInFlight
+	}
+
+	if c := cmp.Compare(overviewSortBucket(a, mode), overviewSortBucket(b, mode)); c != 0 {
+		return c
+	}
+
+	if overviewSortBucket(a, mode) == 0 {
+		switch mode {
+		case overviewSortInFlight:
+			if c := cmp.Compare(overviewProjectInFlight(b), overviewProjectInFlight(a)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(overviewProjectUnstarted(b), overviewProjectUnstarted(a)); c != 0 {
+				return c
+			}
+		case overviewSortUnstarted:
+			if c := cmp.Compare(overviewProjectUnstarted(b), overviewProjectUnstarted(a)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(overviewProjectInFlight(b), overviewProjectInFlight(a)); c != 0 {
+				return c
+			}
+		case overviewSortRecent:
+			if !a.LastActivity.Equal(b.LastActivity) {
+				if a.LastActivity.After(b.LastActivity) {
+					return -1
+				}
+				return 1
+			}
+		}
+	}
+
+	if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.ID, b.ID)
+}
+
+func sortOverviewProjects(projects []OverviewProject, prefs overviewPrefs) {
+	slices.SortFunc(projects, func(a, b OverviewProject) int {
+		return compareOverviewProjects(a, b, prefs)
+	})
 }

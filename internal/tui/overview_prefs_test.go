@@ -127,7 +127,11 @@ func TestOverviewPrefsIOFailureKeepsInSessionChangeAndLeavesFileIntact(t *testin
 		return fs.ReadRegularFileIfExists(dir, prefsPath)
 	}
 	app.WriteOverviewPrefs = func([]byte) error {
-		return errors.New("disk full")
+		return &os.PathError{
+			Op:   "write",
+			Path: "/home/alice/.config/kander/tui-projects.json.tmp",
+			Err:  errors.New("no space left on device"),
+		}
 	}
 	app.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) { return snap, nil }
 
@@ -137,7 +141,7 @@ func TestOverviewPrefsIOFailureKeepsInSessionChangeAndLeavesFileIntact(t *testin
 	app.HandleKey("s")
 
 	testassert.Eq(t, app.overviewPrefs.Sort, overviewSortUnstarted, "in-session sort change must stay active on write failure")
-	testassert.Contains(t, ansi.Strip(app.View()), "disk full", "32-col footer must display write failure reason")
+	testassert.Contains(t, ansi.Strip(app.View()), "no space left on device", "32-col footer must display unwrapped OS write failure reason")
 
 	after, err := os.ReadFile(prefsPath)
 	testassert.NoErr(t, err)
@@ -204,6 +208,10 @@ func TestOverviewPrefsVersionSkewHigherSchemaAndUnknownSort(t *testing.T) {
 	after, err := os.ReadFile(prefsPath)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, string(after), future, "unsupported schema file must remain untouched")
+
+	app.Width, app.Height = 32, 16
+	app.HandleKey("enter")
+	testassert.NotContains(t, ansi.Strip(app.View()), config.Text("tui.overview_prefs_schema_unsupported_short"), "newer unregistered notice must replace old short prefs notice")
 
 	unknownSort := `{"schema":1,"sort":"future_sort","pinned":["p-2"]}` + "\n"
 	testassert.NoErr(t, os.WriteFile(prefsPath, []byte(unknownSort), 0o600))

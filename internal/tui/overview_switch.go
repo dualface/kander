@@ -208,11 +208,11 @@ func (a *App) handleOverviewEnter() {
 		return
 	}
 	if a.workInFlight > 0 || a.pendingWork != nil || a.focusRunning {
-		st.notice = sanitizeOverviewText(t("tui.overview_switch_busy"))
+		a.setOverviewNotice(t("tui.overview_switch_busy"), "")
 		return
 	}
 	if proj.LocalRoot == "" {
-		st.notice = sanitizeOverviewText(t("tui.overview_switch_unregistered", sanitizeOverviewText(proj.Name)))
+		a.setOverviewNotice(t("tui.overview_switch_unregistered", sanitizeOverviewText(proj.Name)), "")
 		return
 	}
 	a.overviewSwitchSeq++
@@ -228,7 +228,7 @@ func (a *App) handleOverviewEnter() {
 	expectedServerURL := cmp.Or(st.snapshot.ServerURL, sessionURL)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.overviewSwitchCancel = cancel
-	st.notice = ""
+	a.clearOverviewNotice()
 	st.switching = &overviewSwitchState{
 		seq:       seq,
 		projectID: projectID,
@@ -288,15 +288,15 @@ func (a *App) applyOverviewSwitch(result overviewSwitchResult) {
 	}
 
 	if result.err != nil {
-		st.notice = formatOverviewSwitchFailure(result.err, cleanRemarks)
+		a.setOverviewNotice(formatOverviewSwitchFailure(result.err, cleanRemarks), "")
 		return
 	}
 	if result.session == nil || result.session.Info.ID != result.projectID {
-		st.notice = formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_id_mismatch")), cleanRemarks)
+		a.setOverviewNotice(formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_id_mismatch")), cleanRemarks), "")
 		return
 	}
 	if result.serverURL != "" && config.PolicyOrigin(result.session.ServerURL) != config.PolicyOrigin(result.serverURL) {
-		st.notice = formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_server_mismatch")), cleanRemarks)
+		a.setOverviewNotice(formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_server_mismatch")), cleanRemarks), "")
 		return
 	}
 
@@ -314,7 +314,7 @@ func (a *App) applyOverviewSwitch(result overviewSwitchResult) {
 			if prevSession != nil {
 				attachRemoteBoard(a, prevSession)
 			}
-			st.notice = formatOverviewSwitchFailure(err, cleanRemarks)
+			a.setOverviewNotice(formatOverviewSwitchFailure(err, cleanRemarks), "")
 			return
 		}
 	}

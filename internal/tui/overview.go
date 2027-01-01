@@ -201,100 +201,6 @@ func loadServerOverview(ctx context.Context, src overviewSource, currentProjectI
 	return snapshot, nil
 }
 
-func overviewProjectTotal(proj OverviewProject) int {
-	return proj.BacklogCount + proj.TodoCount + proj.WorkingCount + proj.ReviewCount
-}
-
-func overviewProjectInFlight(proj OverviewProject) int {
-	return proj.WorkingCount + proj.ReviewCount
-}
-
-func overviewProjectUnstarted(proj OverviewProject) int {
-	return proj.BacklogCount + proj.TodoCount
-}
-
-func overviewSortBucket(proj OverviewProject, mode overviewSortMode) int {
-	switch mode {
-	case overviewSortName:
-		return 0
-	case overviewSortRecent:
-		switch {
-		case proj.Err == "" && !proj.LastActivity.IsZero():
-			return 0
-		case proj.Err != "":
-			return 1
-		default:
-			return 2
-		}
-	default:
-		switch {
-		case proj.Err == "" && overviewProjectTotal(proj) > 0:
-			return 0
-		case proj.Err != "":
-			return 1
-		default:
-			return 2
-		}
-	}
-}
-
-func compareOverviewProjects(a, b OverviewProject, prefs overviewPrefs) int {
-	aPinned := prefs.isPinned(a.ID)
-	bPinned := prefs.isPinned(b.ID)
-	if aPinned != bPinned {
-		if aPinned {
-			return -1
-		}
-		return 1
-	}
-
-	mode := prefs.Sort
-	if !isValidOverviewSortMode(mode) {
-		mode = overviewSortInFlight
-	}
-
-	if c := cmp.Compare(overviewSortBucket(a, mode), overviewSortBucket(b, mode)); c != 0 {
-		return c
-	}
-
-	if overviewSortBucket(a, mode) == 0 {
-		switch mode {
-		case overviewSortInFlight:
-			if c := cmp.Compare(overviewProjectInFlight(b), overviewProjectInFlight(a)); c != 0 {
-				return c
-			}
-			if c := cmp.Compare(overviewProjectUnstarted(b), overviewProjectUnstarted(a)); c != 0 {
-				return c
-			}
-		case overviewSortUnstarted:
-			if c := cmp.Compare(overviewProjectUnstarted(b), overviewProjectUnstarted(a)); c != 0 {
-				return c
-			}
-			if c := cmp.Compare(overviewProjectInFlight(b), overviewProjectInFlight(a)); c != 0 {
-				return c
-			}
-		case overviewSortRecent:
-			if !a.LastActivity.Equal(b.LastActivity) {
-				if a.LastActivity.After(b.LastActivity) {
-					return -1
-				}
-				return 1
-			}
-		}
-	}
-
-	if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.ID, b.ID)
-}
-
-func sortOverviewProjects(projects []OverviewProject, prefs overviewPrefs) {
-	slices.SortFunc(projects, func(a, b OverviewProject) int {
-		return compareOverviewProjects(a, b, prefs)
-	})
-}
-
 type overviewFetchedTask struct {
 	item       api.TaskSummary
 	observedAt time.Time
@@ -668,12 +574,31 @@ func (a *App) reorderOverviewPreservingSelection(keepID string) {
 	a.overviewRestoreSelection(keepID, prevIdx)
 }
 
-func (a *App) clearOverviewNotice() {
+func (a *App) setOverviewNotice(notice, short string) {
 	if a.Overview == nil {
 		return
 	}
-	a.Overview.notice = ""
-	a.Overview.noticeShort = ""
+	a.Overview.notice = sanitizeOverviewText(notice)
+	a.Overview.noticeShort = sanitizeOverviewText(short)
+}
+
+func (a *App) clearOverviewNotice() {
+	a.setOverviewNotice("", "")
+}
+
+func shortOverviewErrReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	cur := err
+	for {
+		next := errors.Unwrap(cur)
+		if next == nil {
+			break
+		}
+		cur = next
+	}
+	return sanitizeOverviewText(cur.Error())
 }
 
 func (a *App) applyOverviewPrefsSaveError(err error) {
@@ -684,12 +609,20 @@ func (a *App) applyOverviewPrefsSaveError(err error) {
 	case err == nil:
 		a.clearOverviewNotice()
 	case errors.Is(err, errOverviewPrefsSchemaUnsupported):
-		a.Overview.notice = sanitizeOverviewText(t("tui.overview_prefs_schema_unsupported"))
-		a.Overview.noticeShort = sanitizeOverviewText(t("tui.overview_prefs_schema_unsupported_short"))
+		a.setOverviewNotice(
+			t("tui.overview_prefs_schema_unsupported"),
+			t("tui.overview_prefs_schema_unsupported_short"),
+		)
 	default:
-		reason := sanitizeOverviewText(err.Error())
-		a.Overview.notice = sanitizeOverviewText(t("tui.overview_prefs_save_failed", reason))
-		a.Overview.noticeShort = sanitizeOverviewText(t("tui.overview_prefs_save_failed_short", reason))
+		fullReason := sanitizeOverviewText(err.Error())
+		shortReason := shortOverviewErrReason(err)
+		if shortReason == "" {
+			shortReason = fullReason
+		}
+		a.setOverviewNotice(
+			t("tui.overview_prefs_save_failed", fullReason),
+			shortReason,
+		)
 	}
 }
 

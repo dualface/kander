@@ -369,7 +369,34 @@ func (a *App) renderOverviewSummary(p palette, st *overviewState, width int) str
 	if styledOverviewSegsWidth(tightSegs, 1) <= width {
 		return renderStyledOverviewSegs(p, width, tightSegs, " ")
 	}
-	return renderStyledOverviewSegs(p, width, tightSegs, "")
+	if styledOverviewSegsWidth(tightSegs, 0) <= width {
+		return renderStyledOverviewSegs(p, width, tightSegs, "")
+	}
+
+	numericSegs := []styledOverviewSeg{
+		{plain: itoa(len(st.snapshot.Projects)), style: dimStyle},
+		{plain: " ", style: dimStyle},
+		{plain: itoa(st.snapshot.BacklogCount), style: backlogStyle},
+		{plain: "/", style: dimStyle},
+		{plain: itoa(st.snapshot.TodoCount), style: todoStyle},
+		{plain: "/", style: dimStyle},
+		{plain: itoa(st.snapshot.WorkingCount), style: workStyle},
+		{plain: "/", style: dimStyle},
+		{plain: itoa(st.snapshot.ReviewCount), style: revStyle},
+	}
+	if st.snapshot.FailedCount > 0 {
+		numericSegs = append(numericSegs,
+			styledOverviewSeg{plain: " ", style: dimStyle},
+			styledOverviewSeg{plain: "!" + itoa(st.snapshot.FailedCount), style: warnStyle},
+		)
+	}
+	if st.err != "" {
+		numericSegs = append(numericSegs,
+			styledOverviewSeg{plain: " ", style: dimStyle},
+			styledOverviewSeg{plain: "!", style: warnStyle},
+		)
+	}
+	return renderStyledOverviewSegs(p, width, numericSegs, "")
 }
 
 func overviewProjectPanelState(proj OverviewProject) string {
@@ -713,7 +740,14 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, grid overviewGr
 	if st.notice != "" {
 		notice := st.notice
 		if displayWidth(" "+notice) > w && st.noticeShort != "" {
-			notice = st.noticeShort
+			withPrefix := sanitizeOverviewText(t("tui.overview_prefs_save_failed_short", st.noticeShort))
+			if st.notice == sanitizeOverviewText(t("tui.overview_prefs_schema_unsupported")) {
+				notice = st.noticeShort
+			} else if displayWidth(" "+withPrefix) <= w {
+				notice = withPrefix
+			} else {
+				notice = st.noticeShort
+			}
 		}
 		left := " " + notice
 		if hasRestart {
