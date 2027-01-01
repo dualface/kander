@@ -219,3 +219,79 @@ func TestBoardPaneIsolatedAgentStatusLookup(t *testing.T) {
 	testassert.Contains(t, plainB, "○ Alpha task")
 	testassert.NotContains(t, plainB, "◐ Beta task")
 }
+
+func TestBoardPaneCustomStatesAndEmptyStateLists(t *testing.T) {
+	model := newBoardModel(false)
+	model.SetBoard(BoardPayload{Tasks: []Task{
+		{TaskID: "A0", Title: "Archived 0", State: "archived"},
+		{TaskID: "A1", Title: "Archived 1", State: "archived"},
+	}})
+	pane := boardPane{
+		Model:          model,
+		States:         []string{"archived"},
+		Rect:           boardRect{X: 0, Y: 0, Width: 96, Height: 14},
+		Columns:        5,
+		MinColumnWidth: 44,
+		Compact:        true,
+		Context:        paneTestContext(),
+	}
+	pane.moveTask(1)
+	testassert.Eq(t, model.SelectedIDs["archived"], "A1")
+
+	pane.moveTask(-1)
+	testassert.Eq(t, model.SelectedIDs["archived"], "A0")
+
+	pane.pageFocus(1)
+	testassert.Eq(t, model.SelectedIDs["archived"], "A1")
+
+	emptyPane := boardPane{
+		Model:          model,
+		States:         []string{},
+		Rect:           boardRect{X: 0, Y: 0, Width: 96, Height: 14},
+		Columns:        5,
+		MinColumnWidth: 44,
+		Compact:        true,
+		Context:        paneTestContext(),
+	}
+	testassert.Len(t, emptyPane.layout(), 0)
+	testassert.Eq(t, emptyPane.minHeight(40), 0)
+
+	emptyModel := newBoardModel(false)
+	emptyModel.AllowedStates = []string{}
+	emptyModel.SetBoard(BoardPayload{Tasks: []Task{
+		{TaskID: "B0", Title: "Backlog 0", State: "backlog"},
+	}})
+	emptyModelPane := boardPane{
+		Model:          emptyModel,
+		Rect:           boardRect{X: 0, Y: 0, Width: 96, Height: 14},
+		Columns:        5,
+		MinColumnWidth: 44,
+		Compact:        true,
+		Context:        paneTestContext(),
+	}
+	testassert.Len(t, emptyModelPane.layout(), 0)
+	testassert.Eq(t, emptyModelPane.minHeight(40), 0)
+}
+
+func TestBoardPaneWheelStaysInPanelWhileKeyCrossesStack(t *testing.T) {
+	tasks := []Task{
+		{TaskID: "T0", Title: "todo 0", State: "todo"},
+		{TaskID: "T1", Title: "todo 1", State: "todo"},
+		{TaskID: "W0", Title: "working 0", State: "working"},
+	}
+	app := compactLayoutApp(minColumnWidth*3+2, 40, tasks)
+	todoPanel := layoutPanelForState(app.visibleColumnLayout(), "todo")
+	workingPanel := layoutPanelForState(app.visibleColumnLayout(), "working")
+	testassert.False(t, todoPanel == nil || workingPanel == nil || todoPanel.VisualColumn != workingPanel.VisualColumn, "todo and working should stack in same column")
+
+	app.Model.SelectTaskIndex("todo", 0)
+	x, y := todoPanel.X+2, todoPanel.Y+1
+	app.HandleMouse(x, y, mouseBtn5Pressed)
+	assertFocus(t, app, "todo", "T1")
+
+	app.HandleMouse(x, y, mouseBtn5Pressed)
+	assertFocus(t, app, "todo", "T1")
+
+	app.handleBoardKey("down")
+	assertFocus(t, app, "working", "W0")
+}

@@ -33,7 +33,7 @@ type boardPane struct {
 }
 
 func (p boardPane) states() []string {
-	if len(p.States) > 0 {
+	if p.States != nil {
 		return slices.Clone(p.States)
 	}
 	if p.Model != nil {
@@ -595,6 +595,52 @@ func (p boardPane) cardHit(x, y int) *mouseSel {
 	}
 }
 
+func (p boardPane) selectTaskIndex(state string, index int) bool {
+	if p.Model == nil || !slices.Contains(p.states(), state) {
+		return false
+	}
+	p.Model.FocusState(state)
+	tasks := p.Model.TasksFor(state)
+	if len(tasks) == 0 {
+		p.Model.SelectedIDs[state] = ""
+		return false
+	}
+	index = min(max(index, 0), len(tasks)-1)
+	p.Model.SelectedIDs[state], p.Model.SelectedIndexes[state] = tasks[index].TaskID, index
+	return true
+}
+
+func (p boardPane) moveFocusEdge(state string, last bool) {
+	if p.Model == nil || !slices.Contains(p.states(), state) {
+		return
+	}
+	index := 0
+	if last {
+		index = len(p.Model.TasksFor(state)) - 1
+	}
+	if !p.selectTaskIndex(state, index) {
+		p.Model.SelectedIDs[state] = ""
+	}
+}
+
+func (p boardPane) scrollAt(x, y, delta int) {
+	if p.Model == nil || delta == 0 {
+		return
+	}
+	states := p.states()
+	if len(states) == 0 {
+		return
+	}
+	state := p.currentState(states)
+	if target := p.hitColumnAt(x, y); target != "" {
+		p.Model.FocusState(target)
+		state = target
+	}
+	tasks := p.Model.TasksFor(state)
+	p.Model.ensureColumnFocus(state, tasks)
+	p.selectTaskIndex(state, p.Model.SelectedIndexes[state]+delta)
+}
+
 func (p boardPane) moveTask(delta int) {
 	if p.Model == nil || delta == 0 {
 		return
@@ -605,13 +651,12 @@ func (p boardPane) moveTask(delta int) {
 	}
 	if p.atPanelEdge(state, delta) {
 		if next := p.stackedNeighbor(state, delta); next != "" {
-			p.Model.FocusState(next)
-			p.Model.MoveFocusEdge(delta < 0)
+			p.moveFocusEdge(next, delta < 0)
 			return
 		}
 	}
 	p.Model.ensureColumnFocus(state, p.Model.TasksFor(state))
-	p.Model.SelectTaskIndex(state, p.Model.SelectedIndexes[state]+delta)
+	p.selectTaskIndex(state, p.Model.SelectedIndexes[state]+delta)
 }
 
 func (p boardPane) atPanelEdge(state string, delta int) bool {
@@ -663,7 +708,7 @@ func (p boardPane) pageFocus(direction int) {
 	p.Model.ensureColumnFocus(state, tasks)
 	current := p.Model.SelectedIndexes[state]
 	next := min(max(0, current+direction*pageStep(tasks, current, direction, body)), len(tasks)-1)
-	p.Model.SelectTaskIndex(state, next)
+	p.selectTaskIndex(state, next)
 	scroll := p.Model.Scrolls[state] + cardStartRow(tasks, next) - cardStartRow(tasks, current)
 	p.Model.Scrolls[state] = max(0, min(scroll, columnTotalRows(tasks)-max(body, 1)))
 }

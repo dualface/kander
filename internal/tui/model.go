@@ -42,7 +42,7 @@ func (m *BoardModel) Error() string {
 }
 
 func (m *BoardModel) States() []string {
-	if len(m.AllowedStates) > 0 {
+	if m.AllowedStates != nil {
 		return slices.Clone(m.AllowedStates)
 	}
 	if m.ShowArchived {
@@ -96,8 +96,13 @@ func (m *BoardModel) TasksFor(state string) []Task {
 
 func (m *BoardModel) Normalize() {
 	states := m.States()
-	m.ColumnIndex = min(max(m.ColumnIndex, 0), len(states)-1)
-	m.ColumnOffset = min(max(m.ColumnOffset, 0), m.ColumnIndex)
+	if len(states) == 0 {
+		m.ColumnIndex = 0
+		m.ColumnOffset = 0
+	} else {
+		m.ColumnIndex = min(max(m.ColumnIndex, 0), len(states)-1)
+		m.ColumnOffset = min(max(m.ColumnOffset, 0), m.ColumnIndex)
+	}
 	for _, state := range allStates {
 		tasks := m.TasksFor(state)
 		m.ensureColumnFocus(state, tasks)
@@ -134,6 +139,10 @@ func (m *BoardModel) SelectTaskIndex(state string, index int) bool {
 
 func (m *BoardModel) EnsureColumnVisible(visibleCount int) {
 	states := m.States()
+	if len(states) == 0 {
+		m.ColumnOffset = 0
+		return
+	}
 	visibleCount = min(max(visibleCount, 1), len(states))
 	if m.ColumnIndex < m.ColumnOffset {
 		m.ColumnOffset = m.ColumnIndex

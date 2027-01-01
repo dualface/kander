@@ -160,10 +160,7 @@ func (a *App) handleBoardMouse(x, y, bstate int) {
 		return
 	}
 	if delta := mouseWheelDelta(bstate); delta != 0 {
-		if target := a.hitColumnAt(x, y); target != "" {
-			a.Model.FocusState(target)
-		}
-		a.Model.MoveTask(delta)
+		a.boardPane().scrollAt(x, y, delta)
 		return
 	}
 	if !mouseLeftClicked(bstate) {
