@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.1.1 — 2027-01-01
+
+- Reviews — When only PMQA or Security needs to run, combined mode now uses the combined reviewer, model and reasoning effort for the task size. Only the requested role runs and appears in the review record. The terminal and Web workflow charts show the same settings.
+- Follow-up reviews — In combined mode, a task-bound follow-up keeps the previous reviewer when you omit the agent and the card does not pin one. The review record preserves the source of an explicitly selected reviewer.
+- Windows — The installation guides now point to the Microsoft Store. Kander releases no longer submit updates to the WinGet community repository automatically.
+
 ## v2.1.0 — 2027-01-01
 
 - Workflow rules — Kander can now update workflow rules between binary releases. The server checks GitHub Releases at startup and hourly. Managed workers on supported installations verify and install compatible packages before reporting their heartbeat. Set `"rules_auto_update": false` in the server's global configuration to turn off distribution without restarting it.
