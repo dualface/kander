@@ -235,6 +235,10 @@ func (a *App) applyDetailTask(next Task, err error) bool {
 	a.Detail = &next
 	a.showJournalWarnings(next.Warnings)
 	a.clampDetailCursor()
+	if a.detailCursorRestore {
+		a.detailCursorRestore = false
+		a.scrollDetailBy(0)
+	}
 	matches := a.detailMatches(nil)
 	if len(matches) > 0 && a.DetailMatchIndex > len(matches)-1 {
 		a.DetailMatchIndex = len(matches) - 1
@@ -276,6 +280,7 @@ func (a *App) openDetail() {
 	a.Detail = &task
 	a.DetailScroll = 0
 	a.DetailCursor = [2]int{0, 0}
+	a.detailCursorRestore = false
 	a.resetDetailSearch()
 	a.resetMouseSelection()
 	a.Model.DetailError = ""
@@ -288,6 +293,7 @@ func (a *App) closeDetail() {
 	a.detailReadSeq++
 	a.Detail = nil
 	a.DetailScroll = 0
+	a.detailCursorRestore = false
 	a.resetDetailSearch()
 	a.resetMouseSelection()
 }

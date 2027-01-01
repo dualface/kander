@@ -85,6 +85,7 @@ func (a *App) applyRestartState(state *tuiRestartState) {
 				a.Detail = &task
 				a.DetailScroll = max(0, state.DetailScroll)
 				a.DetailCursor = [2]int{0, 0}
+				a.detailCursorRestore = true
 				a.resetDetailSearch()
 				a.resetMouseSelection()
 				a.Model.DetailError = ""

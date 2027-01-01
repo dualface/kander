@@ -130,36 +130,37 @@ type App struct {
 	ReadHostRecord     func() (remote.HostRecord, error)
 	DismissWhatsNew    func(string) error
 
-	Searching        bool
-	Detail           *Task
-	DetailScroll     int
-	DetailSearching  bool
-	DetailQuery      string
-	DetailMatchIndex int
-	DetailPendingG   bool
-	DetailCount      int
-	DetailCountOn    bool
-	DetailOp         string
-	DetailFindWait   string
-	DetailObjWait    string
-	DetailLastFind   string
-	DetailLastChar   rune
-	DetailSelectMode string
-	DetailAnchor     *[2]int
-	DetailCursor     [2]int
-	MouseSelecting   bool
-	MouseAnchor      *mouseSel
-	MouseCursor      *mouseSel
-	CopyNotice       string
-	CopyNoticeUntil  time.Time
-	SuppressClick    bool
-	LastRefresh      time.Time
-	Running          bool
-	PrefsError       string
-	Glyphs           map[string]string
-	CursorX, CursorY int
-	ShowCursor       bool
-	mouse            mouseTracker
+	Searching           bool
+	Detail              *Task
+	DetailScroll        int
+	DetailSearching     bool
+	DetailQuery         string
+	DetailMatchIndex    int
+	DetailPendingG      bool
+	DetailCount         int
+	DetailCountOn       bool
+	DetailOp            string
+	DetailFindWait      string
+	DetailObjWait       string
+	DetailLastFind      string
+	DetailLastChar      rune
+	DetailSelectMode    string
+	DetailAnchor        *[2]int
+	DetailCursor        [2]int
+	detailCursorRestore bool
+	MouseSelecting      bool
+	MouseAnchor         *mouseSel
+	MouseCursor         *mouseSel
+	CopyNotice          string
+	CopyNoticeUntil     time.Time
+	SuppressClick       bool
+	LastRefresh         time.Time
+	Running             bool
+	PrefsError          string
+	Glyphs              map[string]string
+	CursorX, CursorY    int
+	ShowCursor          bool
+	mouse               mouseTracker
 
 	Options *optionsPanel
 
