@@ -295,3 +295,60 @@ func TestBoardPaneWheelStaysInPanelWhileKeyCrossesStack(t *testing.T) {
 	app.handleBoardKey("down")
 	assertFocus(t, app, "working", "W0")
 }
+
+func TestBoardPaneCustomStatesCrossPanelFocus(t *testing.T) {
+	newCustomPane := func() (*BoardModel, boardPane) {
+		model := newBoardModel(false)
+		model.SetBoard(BoardPayload{Tasks: []Task{
+			{TaskID: "T0", Title: "Todo 0", State: "todo"},
+			{TaskID: "A0", Title: "Archived 0", State: "archived"},
+			{TaskID: "A1", Title: "Archived 1", State: "archived"},
+		}})
+		model.FocusState("todo")
+		pane := boardPane{
+			Model:          model,
+			States:         []string{"todo", "archived"},
+			Rect:           boardRect{X: 0, Y: 0, Width: 80, Height: 30},
+			Columns:        5,
+			MinColumnWidth: 44,
+			Compact:        true,
+			Context: pageContext{
+				StateLabels: map[string]string{"todo": "todo", "archived": "archived"},
+				Empty:       "empty",
+			},
+		}
+		return model, pane
+	}
+
+	useTrueColor(t)
+	pal := themePalette("dark")
+	model, pane := newCustomPane()
+	layout := pane.layout()
+	testassert.Len(t, layout, 2)
+	testassert.Eq(t, layout[0].VisualColumn, 0)
+	testassert.Eq(t, layout[1].VisualColumn, 0)
+
+	pane.moveTask(1)
+	testassert.Eq(t, pane.currentState(pane.states()), "archived")
+	testassert.Eq(t, model.SelectedIDs["archived"], "A0")
+	renderedA0, _ := pane.render(pal)
+	wantA0 := pane.renderCard(pal, "archived", model.TasksFor("archived")[0], max(1, layout[1].Width-panelChrome), true)[0]
+	testassert.Contains(t, renderedA0, wantA0)
+
+	pane.pageFocus(1)
+	testassert.Eq(t, pane.currentState(pane.states()), "archived")
+	testassert.Eq(t, model.SelectedIDs["archived"], "A1")
+	renderedA1, _ := pane.render(pal)
+	wantA1 := pane.renderCard(pal, "archived", model.TasksFor("archived")[1], max(1, layout[1].Width-panelChrome), true)[0]
+	testassert.Contains(t, renderedA1, wantA1)
+
+	model2, pane2 := newCustomPane()
+	archivedPanel := layoutPanelForState(pane2.layout(), "archived")
+	testassert.True(t, archivedPanel != nil, "archived panel missing")
+	pane2.scrollAt(archivedPanel.X+2, archivedPanel.Y+1, 1)
+	testassert.Eq(t, pane2.currentState(pane2.states()), "archived")
+	testassert.Eq(t, model2.SelectedIDs["archived"], "A1")
+	renderedScroll, _ := pane2.render(pal)
+	wantScrollA1 := pane2.renderCard(pal, "archived", model2.TasksFor("archived")[1], max(1, archivedPanel.Width-panelChrome), true)[0]
+	testassert.Contains(t, renderedScroll, wantScrollA1)
+}

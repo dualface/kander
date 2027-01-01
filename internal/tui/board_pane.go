@@ -47,11 +47,24 @@ func (p boardPane) currentState(states []string) string {
 		return ""
 	}
 	if p.Model != nil {
+		if p.Model.focusedState != "" && slices.Contains(states, p.Model.focusedState) {
+			return p.Model.focusedState
+		}
 		if current := p.Model.CurrentState(); slices.Contains(states, current) {
 			return current
 		}
 	}
 	return states[0]
+}
+
+func (p boardPane) focusState(state string) bool {
+	if p.Model == nil || !slices.Contains(p.states(), state) {
+		return false
+	}
+	if !p.Model.FocusState(state) {
+		p.Model.focusedState = state
+	}
+	return true
 }
 
 func (p boardPane) glyph(key, fallback string) string {
@@ -596,10 +609,9 @@ func (p boardPane) cardHit(x, y int) *mouseSel {
 }
 
 func (p boardPane) selectTaskIndex(state string, index int) bool {
-	if p.Model == nil || !slices.Contains(p.states(), state) {
+	if !p.focusState(state) {
 		return false
 	}
-	p.Model.FocusState(state)
 	tasks := p.Model.TasksFor(state)
 	if len(tasks) == 0 {
 		p.Model.SelectedIDs[state] = ""
@@ -633,7 +645,7 @@ func (p boardPane) scrollAt(x, y, delta int) {
 	}
 	state := p.currentState(states)
 	if target := p.hitColumnAt(x, y); target != "" {
-		p.Model.FocusState(target)
+		p.focusState(target)
 		state = target
 	}
 	tasks := p.Model.TasksFor(state)

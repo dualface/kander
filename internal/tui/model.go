@@ -12,6 +12,7 @@ type BoardModel struct {
 	ShowArchived    bool
 	ColumnIndex     int
 	ColumnOffset    int
+	focusedState    string
 	SelectedIDs     map[string]string
 	SelectedIndexes map[string]int
 	Scrolls         map[string]int
@@ -113,12 +114,14 @@ func (m *BoardModel) Normalize() {
 func (m *BoardModel) MoveColumn(delta int) {
 	if n := len(m.States()); n > 0 {
 		m.ColumnIndex = ((m.ColumnIndex+delta)%n + n) % n
+		m.focusedState = ""
 	}
 }
 
 func (m *BoardModel) FocusState(state string) bool {
 	if i := slices.Index(m.States(), state); i >= 0 {
 		m.ColumnIndex = i
+		m.focusedState = ""
 		return true
 	}
 	return false
@@ -180,6 +183,7 @@ func (m *BoardModel) SelectedTask() *Task {
 func (m *BoardModel) ToggleArchived() {
 	current := m.CurrentState()
 	m.ShowArchived = !m.ShowArchived
+	m.focusedState = ""
 	states := m.States()
 	if i := slices.Index(states, current); i >= 0 {
 		m.ColumnIndex = i
