@@ -44,7 +44,8 @@ func (a *App) showJournalWarnings(warnings []string) {
 type statusAction int
 
 const (
-	statusActionUpgrade statusAction = iota
+	statusActionNone statusAction = iota
+	statusActionUpgrade
 	statusActionRulesStatus
 	statusActionChat
 	statusActionOptions

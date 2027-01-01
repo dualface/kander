@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -85,6 +86,7 @@ func Run() int {
 	_ = os.Unsetenv(install.EnvPostInstall)
 	postCopy := os.Getenv(install.EnvPostCopy) != ""
 	_ = os.Unsetenv(install.EnvPostCopy)
+	bootstrap := consumeRestartBootstrap()
 
 	if err := requireTerminal(); err != nil {
 		return fail(err)
@@ -97,7 +99,8 @@ func Run() int {
 	if err != nil {
 		return fail(err)
 	}
-	skipStartup := postInstall || warnOtherBinary()
+	restartCfg := captureAutoRestartConfig(bootstrap, os.Args[1:])
+	skipStartup := postInstall || bootstrap.Active || warnOtherBinary()
 	if !skipStartup && !postCopy && configExists {
 		if handled, code := checkStartupCopy(); handled {
 			return code
@@ -152,10 +155,14 @@ func Run() int {
 		recordInteractiveEnv()
 	}
 	var gitWarning string
-	if !postInstall && !firstDoctor && !installOutcome.RanDoctor {
+	if !postInstall && !bootstrap.Active && !firstDoctor && !installOutcome.RanDoctor {
 		gitWarning = remote.GitVersionWarning()
 	}
-	code := launchBoardSession(cwd, configExists, postInstall, firstUpgrade, startupCheck, startupDecision, installOutcome, true, gitWarning)
+	var restoredState *tuiRestartState
+	if bootstrap.Active {
+		restoredState = consumeRestartState(restartCfg.ClientHome, bootstrap.StateFile, time.Now())
+	}
+	code := launchBoardSession(cwd, configExists, postInstall, firstUpgrade, startupCheck, startupDecision, installOutcome, !bootstrap.Active, gitWarning, bootstrap, restartCfg, restoredState, nil)
 	if code != 0 && gitWarning != "" {
 		fmt.Fprintln(os.Stderr, gitWarning)
 	}
@@ -186,6 +193,10 @@ func launchBoardSession(
 	installOutcome menu.StartupInstallOutcome,
 	allowAutoImport bool,
 	gitWarning string,
+	bootstrap tuiRestartBootstrap,
+	restartCfg autoRestartConfig,
+	restoredState *tuiRestartState,
+	recovery *restartRecoveryState,
 ) int {
 	config.BindEffectiveLanguage()
 	ctx := tuiPageContext()
@@ -234,7 +245,13 @@ func launchBoardSession(
 		}
 		serviceCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		var err error
-		serverSession, err = remote.Open(serviceCtx, cfg, cwd)
+		if bootstrap.Active || recovery != nil {
+			restoreQuestions := remote.SuspendServerQuestions()
+			serverSession, err = remote.OpenWith(serviceCtx, cfg, cwd, remote.OpenOptions{OnRemark: func(string, string) {}})
+			restoreQuestions()
+		} else {
+			serverSession, err = remote.Open(serviceCtx, cfg, cwd)
+		}
 		cancel()
 		if err != nil {
 			return fail(err)
@@ -253,7 +270,8 @@ func launchBoardSession(
 	app.MinColumnWidth = clampMinColumnWidth(prefs.MinColumnWidth)
 	app.CheckUpgrade = checkUpgradeReminder
 	app.startUpgradeCheck()
-	app.whatsNewAutoArmed = true
+	app.whatsNewAutoArmed = !bootstrap.Active && recovery == nil
+	app.autoRestart = newAutoRestartController(restartCfg)
 
 	if serverSession != nil {
 		attachRemoteBoard(app, serverSession)
@@ -268,6 +286,14 @@ func launchBoardSession(
 	switch {
 	case startupDecision != nil:
 		app.openImportPrompt(*startupDecision, firstUpgrade)
+	case recovery != nil:
+		app.applyRestartState(&recovery.Snapshot)
+		app.showAutoRestartNotice(t("upgrade.restart_failed_notice", formatDisplayKanderVersion(recovery.FailedTarget)))
+	case bootstrap.Active:
+		app.applyRestartState(restoredState)
+		if bootstrap.FromVersion != restartCfg.RunningVersion {
+			app.showAutoRestartNotice(t("upgrade.restarted_notice", formatDisplayKanderVersion(restartCfg.RunningVersion)))
+		}
 	default:
 		if postInstall || !configExists {
 			app.openOptionsAt(sectionInterface)
@@ -285,12 +311,44 @@ func launchBoardSession(
 	if err != nil {
 		return fail(err)
 	}
+	if app.pendingRestartExec != nil {
+		plan := app.pendingRestartExec
+		argv := append([]string{plan.Executable}, plan.OrigArgs...)
+		env := buildRestartEnv(os.Environ(), plan)
+		if handoffErr := handoffProcess(plan.Executable, argv, env); handoffErr != nil {
+			removeRestartStateFile(plan.ClientHome, plan.StateFile)
+			nextDir := cwd
+			if wd, wdErr := os.Getwd(); wdErr == nil && wd != "" {
+				nextDir = wd
+			}
+			fallbackCfg := restartCfg
+			fallbackCfg.BlockedTarget = plan.TargetVersion
+			fallbackCfg.LoopBlocked = plan.TargetVersion == ""
+			fallbackCfg.ManualVersion = cmp.Or(plan.TargetVersion, restartCfg.RunningVersion)
+			return launchBoardSession(
+				nextDir,
+				configExists,
+				postInstall,
+				false,
+				menu.StartupInstall{},
+				nil,
+				menu.StartupInstallOutcome{},
+				false,
+				"",
+				tuiRestartBootstrap{},
+				fallbackCfg,
+				nil,
+				&restartRecoveryState{Snapshot: plan.Snapshot, FailedTarget: plan.TargetVersion},
+			)
+		}
+		return 0
+	}
 	if app.importLaunchWizard {
 		outcome := runStartupWizard(startupCheck)
 		if outcome.RanDoctor {
 			gitWarning = ""
 		}
-		return launchBoardSession(cwd, configExists, postInstall, false, menu.StartupInstall{}, nil, outcome, false, gitWarning)
+		return launchBoardSession(cwd, configExists, postInstall, false, menu.StartupInstall{}, nil, outcome, false, gitWarning, tuiRestartBootstrap{}, restartCfg, nil, nil)
 	}
 	if app.importExitMessage != "" {
 		fmt.Fprintln(doctorAckOut, app.importExitMessage)

@@ -242,6 +242,8 @@ func (a *App) applyWork(payload any) tea.Cmd {
 		a.applyUpgradeCheck(result)
 	case rulesStatusResult:
 		a.applyRulesStatus(result)
+	case autoRestartProbeResult:
+		a.applyAutoRestartProbe(result)
 	default:
 		if panel := a.Options; panel != nil {
 			return panel.applyOptionsWork(payload)

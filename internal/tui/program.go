@@ -128,6 +128,10 @@ func (p program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.app.agentStatusTick()
 		}
 		p.app.rulesStatusTick()
+		p.app.autoRestartTick()
+		if !p.app.Running {
+			return p, tea.Quit
+		}
 		p.app.probeTick()
 		return p, tea.Batch(tickCmd(), p.app.takePending())
 	case shellDoneMsg:
@@ -194,6 +198,9 @@ func (a *App) takePending() tea.Cmd {
 		cmds = append(cmds, cmd)
 	}
 	if cmd := a.takeRulesStatus(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if cmd := a.takeAutoRestart(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
 	if len(cmds) == 0 {

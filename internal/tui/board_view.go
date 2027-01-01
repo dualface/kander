@@ -150,8 +150,17 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 	if rulesBanner != nil {
 		entries = append([]statusEntry{{t("rules_status.status_entry", rulesBanner.DisplayVersion, rulesBanner.Succeeded, rulesBanner.NotUpdated), statusActionRulesStatus}}, entries...)
 	}
-	if a.UpgradeReminder != nil {
+	restartBanner, hasRestartBanner := a.autoRestartStatus()
+	hasLeadingBanner := false
+	leadingShort := ""
+	if hasRestartBanner {
+		entries = append([]statusEntry{{restartBanner.full, statusActionNone}}, entries...)
+		hasLeadingBanner = true
+		leadingShort = restartBanner.short
+	} else if a.UpgradeReminder != nil {
 		entries = append([]statusEntry{{t("upgrade.status_entry", "v"+a.UpgradeReminder.Target), statusActionUpgrade}}, entries...)
+		hasLeadingBanner = true
+		leadingShort = "u v" + a.UpgradeReminder.Target
 	}
 	formatRight := func(items []statusEntry) string {
 		labels := make([]string, len(items))
@@ -172,18 +181,17 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 			}
 		}
 	}
-	if displayWidth(right) > w && a.UpgradeReminder != nil {
-		shortLabel := "u v" + a.UpgradeReminder.Target
-		entries[0].label = shortLabel
+	if displayWidth(right) > w && hasLeadingBanner {
+		entries[0].label = leadingShort
 		right = formatRight(entries)
 		if displayWidth(right) > w {
-			baseRight := formatRight(baseEntries)
+			baseRight := formatRight(entries[1:])
 			budget := w - displayWidth(baseRight) - 3
 			if budget >= 3 {
-				entries[0].label = clipText(shortLabel, budget)
+				entries[0].label = clipText(leadingShort, budget)
 				right = formatRight(entries)
 			} else {
-				entries = baseEntries
+				entries = entries[1:]
 				right = baseRight
 			}
 		}
@@ -199,7 +207,9 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 	x := displayWidth(left) + gap
 	for _, entry := range entries {
 		width := displayWidth(entry.label)
-		a.statusHits = append(a.statusHits, statusActionHit{x: x, width: width, action: entry.action})
+		if entry.action != statusActionNone {
+			a.statusHits = append(a.statusHits, statusActionHit{x: x, width: width, action: entry.action})
+		}
 		x += width + 3
 	}
 	return styleFor("footer", p).Render(padLine(left+strings.Repeat(" ", gap)+right, w))

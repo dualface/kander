@@ -226,9 +226,14 @@ type App struct {
 
 	probe         *backgroundProbe
 	resolvedTheme string
+
+	lastInputAt        time.Time
+	autoRestart        *autoRestartController
+	pendingRestartExec *restartExecPlan
 }
 
 func (a *App) Update(msg tea.Msg) tea.Cmd {
+	a.noteUserInput(msg)
 	if event, ok := msg.(tea.KeyMsg); ok && mapKey(event) == "ctrl-c" && !a.confirmCapturesKeys() && (a.TaskActions == nil || !a.TaskActions.running) && (a.Chat == nil || a.Chat.phase != chatRunning) {
 		a.requestQuit()
 		return nil

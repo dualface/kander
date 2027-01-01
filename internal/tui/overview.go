@@ -506,7 +506,13 @@ func (a *App) overviewSelectInitial() {
 		a.clampOverviewScroll()
 		return
 	}
-	idx := slices.IndexFunc(projects, func(proj OverviewProject) bool { return proj.Current })
+	idx := -1
+	if a.Overview.selectedID != "" {
+		idx = slices.IndexFunc(projects, func(proj OverviewProject) bool { return proj.ID == a.Overview.selectedID })
+	}
+	if idx < 0 {
+		idx = slices.IndexFunc(projects, func(proj OverviewProject) bool { return proj.Current })
+	}
 	if idx < 0 {
 		idx = 0
 	}

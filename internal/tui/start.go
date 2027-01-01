@@ -187,6 +187,7 @@ func (a *App) requestQuit() {
 	a.cancelImportRun()
 	a.cancelUpgradeCheck()
 	a.cancelRulesStatus()
+	a.cancelAutoRestart()
 	a.Running = false
 }
 

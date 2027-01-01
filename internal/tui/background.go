@@ -46,6 +46,7 @@ type backgroundProbe struct {
 	out        *probeOutput
 
 	enabled     atomic.Bool
+	suspend     atomic.Bool
 	issued      atomic.Int64
 	deadline    atomic.Int64
 	lastIssue   atomic.Int64
@@ -68,6 +69,18 @@ func newBackgroundProbe(period, timeout, holdFor, stripGrace time.Duration, supp
 
 func probeSupported() bool {
 	return waitReadableWorks && isTTY(os.Stdin) && isTTY(os.Stdout)
+}
+
+func (bp *backgroundProbe) inFlight() bool {
+	return bp != nil && bp.deadline.Load() != 0
+}
+
+func (bp *backgroundProbe) inFlightAt(now time.Time) bool {
+	if bp == nil {
+		return false
+	}
+	deadline := bp.deadline.Load()
+	return deadline != 0 && now.UnixNano() < deadline
 }
 
 func (bp *backgroundProbe) expecting(now time.Time) bool {
@@ -114,6 +127,9 @@ func (bp *backgroundProbe) tick(now time.Time) {
 			return
 		}
 		bp.deadline.Store(0)
+	}
+	if bp.suspend.Load() {
+		return
 	}
 	if now.UnixNano()-bp.lastIssue.Load() < int64(bp.period) {
 		return
