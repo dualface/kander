@@ -446,3 +446,144 @@ func TestOverviewCaseInsensitiveNameTieBreaksDirectlyByID(t *testing.T) {
 		testassert.Eq(t, items[1].ID, "p-0000000000000002", "mode=%s second item mismatch", mode)
 	}
 }
+
+func TestOverviewFooterNarrowHintsAcrossFiveLocales(t *testing.T) {
+	preserveLanguageSelection(t)
+
+	sevenProjects := make([]OverviewProject, 7)
+	for i := range sevenProjects {
+		sevenProjects[i] = OverviewProject{
+			ID:           "p-" + itoa(i+1),
+			Name:         "proj-" + itoa(i+1),
+			WorkingCount: 7 - i,
+		}
+	}
+	snapMany := OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects:    sevenProjects,
+	}
+	snapOne := OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects:    []OverviewProject{{ID: "p-1", Name: "solo", Current: true, WorkingCount: 1}},
+	}
+
+	locales := []struct {
+		lang    string
+		minHint string
+	}{
+		{lang: "en", minHint: "Enter tasks · p/Esc back"},
+		{lang: "cn", minHint: "Enter 任务 · p/Esc 返回"},
+		{lang: "tw", minHint: "Enter 任務 · p/Esc 返回"},
+		{lang: "ja", minHint: "Enter タスク · p/Esc 戻る"},
+		{lang: "ko", minHint: "Enter 작업 · p/Esc 뒤로"},
+	}
+
+	for _, loc := range locales {
+		t.Run(loc.lang, func(t *testing.T) {
+			app44 := openOverviewWithSnapshot(t, 44, 20, snapMany)
+			config.BindConfigLanguage(&config.Config{Language: loc.lang})
+			app44.Context = tuiPageContext()
+			testassert.Eq(t, config.Text("tui.overview_footer_hint_min"), loc.minHint)
+
+			footer44 := lastViewLine(app44.View())
+			testassert.Eq(t, displayWidth(footer44), 44, "lang=%s width=44 footer=%q", loc.lang, footer44)
+			testassert.Contains(t, footer44, "KANDER", "lang=%s width=44 footer=%q", loc.lang, footer44)
+			testassert.Contains(t, footer44, "1-4/7", "lang=%s width=44 footer=%q", loc.lang, footer44)
+			testassert.Contains(t, footer44, loc.minHint, "lang=%s width=44 footer=%q", loc.lang, footer44)
+
+			for _, tc := range []struct {
+				name string
+				snap OverviewSnapshot
+			}{
+				{name: "with-range", snap: snapMany},
+				{name: "no-range", snap: snapOne},
+			} {
+				app32 := openOverviewWithSnapshot(t, 32, 20, tc.snap)
+				config.BindConfigLanguage(&config.Config{Language: loc.lang})
+				app32.Context = tuiPageContext()
+				footer32 := lastViewLine(app32.View())
+				testassert.Eq(t, displayWidth(footer32), 32, "lang=%s %s width=32 footer=%q", loc.lang, tc.name, footer32)
+				testassert.Contains(t, footer32, loc.minHint, "lang=%s %s width=32 footer=%q", loc.lang, tc.name, footer32)
+			}
+
+			for _, width := range []int{98, 80} {
+				appWide := openOverviewWithSnapshot(t, width, 10, snapMany)
+				config.BindConfigLanguage(&config.Config{Language: loc.lang})
+				appWide.Context = tuiPageContext()
+				footerWide := lastViewLine(appWide.View())
+				testassert.Eq(t, displayWidth(footerWide), width, "lang=%s width=%d footer=%q", loc.lang, width, footerWide)
+
+				grid := appWide.currentOverviewGrid()
+				first, last, ok := grid.visibleCardRange(appWide.Overview.scroll, appWide.overviewBodyHeight())
+				testassert.True(t, ok)
+				left := " KANDER  " + appWide.Glyphs["vbar"] + "  " + itoa(first) + "-" + itoa(last) + "/7"
+				shortRight := config.Text("tui.overview_footer_hint_short") + " "
+				want := left + strings.Repeat(" ", width-displayWidth(left)-displayWidth(shortRight)) + shortRight
+				testassert.Eq(t, footerWide, want, "lang=%s width=%d must match baseline footer", loc.lang, width)
+			}
+		})
+	}
+}
+
+func TestOverviewFooterHintFallbackOrder(t *testing.T) {
+	preserveLanguageSelection(t)
+
+	sevenProjects := make([]OverviewProject, 7)
+	for i := range sevenProjects {
+		sevenProjects[i] = OverviewProject{
+			ID:           "p-" + itoa(i+1),
+			Name:         "proj-" + itoa(i+1),
+			WorkingCount: 7 - i,
+		}
+	}
+	snapMany := OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects:    sevenProjects,
+	}
+	snapOne := OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects:    []OverviewProject{{ID: "p-1", Name: "solo", Current: true, WorkingCount: 1}},
+	}
+
+	app := openOverviewWithSnapshot(t, 120, 10, snapMany)
+	fullHint := config.Text("tui.overview_footer_hint")
+	shortHint := config.Text("tui.overview_footer_hint_short")
+	minHint := config.Text("tui.overview_footer_hint_min")
+
+	footer := lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(footer), 120)
+	testassert.Contains(t, footer, "KANDER")
+	testassert.Contains(t, footer, "1-6/7")
+	testassert.Contains(t, footer, fullHint)
+
+	app.Width, app.Height = 55, 20
+	footer = lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(footer), 55)
+	testassert.NotContains(t, footer, "KANDER")
+	testassert.Contains(t, footer, "1-4/7")
+	testassert.Contains(t, footer, shortHint)
+
+	app.Width = 32
+	footer = lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(footer), 32)
+	testassert.NotContains(t, footer, "KANDER")
+	testassert.Contains(t, footer, "1-4/7")
+	testassert.Contains(t, footer, minHint)
+
+	app.Width = 20
+	footer = lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(footer), 20)
+	testassert.Contains(t, footer, "KANDER")
+
+	appNoRange := openOverviewWithSnapshot(t, 50, 20, snapOne)
+	footerNoRange := lastViewLine(appNoRange.View())
+	testassert.Eq(t, displayWidth(footerNoRange), 50)
+	testassert.NotContains(t, footerNoRange, "KANDER")
+	testassert.Contains(t, footerNoRange, shortHint)
+
+	appNoRange.Width = 28
+	footerNoRange = lastViewLine(appNoRange.View())
+	testassert.Eq(t, displayWidth(footerNoRange), 28)
+	testassert.NotContains(t, footerNoRange, "KANDER")
+	testassert.Contains(t, footerNoRange, minHint)
+}

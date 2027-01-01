@@ -46,6 +46,7 @@
   "tui.overview_prefs_schema_unsupported_short": "設定形式が新しすぎます",
   "tui.overview_footer_hint": "矢印/hjkl/Tab 選択 · Enter タスク · Space ピン · s 並替 · r 更新 · p/Esc 戻る · q 終了",
   "tui.overview_footer_hint_short": "Enter タスク · Space ピン · s 並替 · p/Esc 戻る",
+  "tui.overview_footer_hint_min": "Enter タスク · p/Esc 戻る",
   "tui.overview_dialog_title": "{{.V0}} · タスク",
   "tui.overview_dialog_hint": "矢印/Tab 選択 · Enter プロジェクトへ切替 · r 更新 · Esc 一覧に戻る",
   "tui.overview_dialog_hint_short": "Enter 切替 · Esc 戻る",

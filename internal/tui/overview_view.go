@@ -736,6 +736,38 @@ func renderOverviewFooterMessage(footerStyle lipgloss.Style, left, right string,
 	return footerStyle.Render(padLine(clipText(left, w), w))
 }
 
+func overviewNoticeCandidates(st *overviewState) []string {
+	candidates := []string{st.notice}
+	if st.noticeShort == "" {
+		return candidates
+	}
+	if st.notice != sanitizeOverviewText(t("tui.overview_prefs_schema_unsupported")) {
+		candidates = append(candidates, sanitizeOverviewText(t("tui.overview_prefs_save_failed_short", st.noticeShort)))
+	}
+	candidates = append(candidates, st.noticeShort)
+	return candidates
+}
+
+func renderOverviewNoticeFooterWithRestart(footerStyle lipgloss.Style, candidates []string, restart autoRestartStatusText, w int) string {
+	banners := []string{restart.full + " ", restart.short + " "}
+	for _, candidate := range candidates {
+		left := " " + candidate
+		for _, right := range banners {
+			if displayWidth(left)+1+displayWidth(right) <= w {
+				gap := w - displayWidth(left) - displayWidth(right)
+				return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		left := " " + candidate
+		if displayWidth(left) <= w {
+			return footerStyle.Render(padLine(left, w))
+		}
+	}
+	return footerStyle.Render(padLine(clipText(" "+candidates[len(candidates)-1], w), w))
+}
+
 func (a *App) renderOverviewFooter(p palette, st *overviewState, grid overviewGrid, bodyHeight, w int) string {
 	footerStyle := styleFor("footer", p)
 	shortRight := t("tui.overview_footer_hint_short") + " "
@@ -748,22 +780,18 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, grid overviewGr
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
 	if st.notice != "" {
-		notice := st.notice
-		if displayWidth(" "+notice) > w && st.noticeShort != "" {
-			withPrefix := sanitizeOverviewText(t("tui.overview_prefs_save_failed_short", st.noticeShort))
-			if st.notice == sanitizeOverviewText(t("tui.overview_prefs_schema_unsupported")) {
-				notice = st.noticeShort
-			} else if displayWidth(" "+withPrefix) <= w {
-				notice = withPrefix
-			} else {
-				notice = st.noticeShort
+		candidates := overviewNoticeCandidates(st)
+		if hasRestart {
+			return renderOverviewNoticeFooterWithRestart(footerStyle, candidates, restartBanner, w)
+		}
+		notice := candidates[len(candidates)-1]
+		for _, candidate := range candidates {
+			if displayWidth(" "+candidate) <= w {
+				notice = candidate
+				break
 			}
 		}
-		left := " " + notice
-		if hasRestart {
-			return renderNoticeFooterWithRestart(footerStyle, left, restartBanner, w)
-		}
-		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
+		return renderOverviewFooterMessage(footerStyle, " "+notice, shortRight, w)
 	}
 	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
 		left := " " + a.displayNotice()
@@ -780,16 +808,18 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, grid overviewGr
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
 
-	segments := []string{"KANDER"}
+	brandAndRange := " KANDER"
+	rangeOnly := ""
 	if st.hasSnapshot && len(st.snapshot.Projects) > 0 {
 		if first, last, ok := grid.visibleCardRange(st.scroll, bodyHeight); ok && (grid.totalRows > bodyHeight || last < len(st.snapshot.Projects)) {
-			segments = append(segments, itoa(first)+"-"+itoa(last)+"/"+itoa(len(st.snapshot.Projects)))
+			rangeText := itoa(first) + "-" + itoa(last) + "/" + itoa(len(st.snapshot.Projects))
+			brandAndRange = " KANDER  " + a.Glyphs["vbar"] + "  " + rangeText
+			rangeOnly = " " + rangeText
 		}
 	}
-	left := " " + strings.Join(segments, "  "+a.Glyphs["vbar"]+"  ")
-	right := t("tui.overview_footer_hint") + " "
 	if hasRestart {
-		right = restartBanner.full + " | " + shortRight
+		left := brandAndRange
+		right := restartBanner.full + " | " + shortRight
 		if displayWidth(right) > w {
 			right = restartBanner.full + " "
 		}
@@ -802,17 +832,35 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, grid overviewGr
 		if displayWidth(right) > w {
 			right = clipText(restartBanner.short, max(0, w-1)) + " "
 		}
-	} else if displayWidth(left)+displayWidth(right)+1 > w {
-		right = t("tui.overview_footer_hint_short") + " "
-	}
-	gap := w - displayWidth(left) - displayWidth(right)
-	if gap < 1 {
-		if displayWidth(right) <= w {
-			left = clipText(left, max(0, w-displayWidth(right)-1))
-			gap = max(0, w-displayWidth(left)-displayWidth(right))
-			return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
+		gap := w - displayWidth(left) - displayWidth(right)
+		if gap < 1 {
+			if displayWidth(right) <= w {
+				left = clipText(left, max(0, w-displayWidth(right)-1))
+				gap = max(0, w-displayWidth(left)-displayWidth(right))
+				return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
+			}
+			return footerStyle.Render(padLine(clipText(left, w), w))
 		}
-		return footerStyle.Render(padLine(clipText(left, w), w))
+		return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
 	}
-	return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
+
+	fullRight := t("tui.overview_footer_hint") + " "
+	minRight := t("tui.overview_footer_hint_min") + " "
+	for _, pair := range []struct {
+		left  string
+		right string
+	}{
+		{brandAndRange, fullRight},
+		{brandAndRange, shortRight},
+		{rangeOnly, shortRight},
+		{brandAndRange, minRight},
+		{rangeOnly, minRight},
+		{"", minRight},
+	} {
+		if displayWidth(pair.left)+1+displayWidth(pair.right) <= w {
+			gap := w - displayWidth(pair.left) - displayWidth(pair.right)
+			return footerStyle.Render(padLine(pair.left+strings.Repeat(" ", gap)+pair.right, w))
+		}
+	}
+	return footerStyle.Render(padLine(clipText(brandAndRange, w), w))
 }

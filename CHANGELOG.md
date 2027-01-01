@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Project overview — Kept key hints readable on narrow terminals down to 32 columns by progressively shortening the footer hints and dropping the brand or range before hiding the `Enter` and `p/Esc` hint.
+- Project overview — When saving project view settings fails while an auto-restart banner is active, the footer now switches to the short restart banner or hides the banner before truncating the failure reason.
+
 ## v2.1.3 — 2027-01-01
 
 - Project overview — Press `p` on the board to see every open project as a card with its backlog, todo, working and review counts. Blocked tasks are marked next to the working count. The cards replace the list of in-flight tasks.

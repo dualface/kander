@@ -224,3 +224,121 @@ func TestOverviewPrefsVersionSkewHigherSchemaAndUnknownSort(t *testing.T) {
 	testassert.Eq(t, app2.overviewPrefs.Sort, overviewSortInFlight, "unknown sort with valid schema must fall back to in_flight")
 	testassert.True(t, app2.overviewPrefs.isPinned("p-2"), "unknown sort with valid schema must keep pinned projects")
 }
+
+func TestOverviewPrefsIOFailureWithAutoRestartBanner(t *testing.T) {
+	preserveLanguageSelection(t)
+	config.BindConfigLanguage(&config.Config{Language: "en"})
+
+	home := t.TempDir()
+	prefsPath := filepath.Join(home, overviewPrefsFileName)
+	testassert.NoErr(t, os.WriteFile(prefsPath, []byte(`{"schema":1,"sort":"in_flight","pinned":[]}`+"\n"), 0o600))
+
+	app, _ := newAutoRestartTestApp(t, autoRestartConfig{
+		ClientHome:     home,
+		RunningVersion: "2.1.0",
+		Mode:           autoRestartModeExec,
+	})
+	app.autoRestart.ready = &readyRestart{
+		Executable:    filepath.Join(home, "kander"),
+		TargetVersion: "2.1.1",
+	}
+	failWrite := true
+	app.ReadOverviewPrefs = func() ([]byte, bool, error) {
+		return fs.ReadRegularFileIfExists(home, prefsPath)
+	}
+	app.WriteOverviewPrefs = func(data []byte) error {
+		if failWrite {
+			return &os.PathError{
+				Op:   "write",
+				Path: "/home/alice/.config/kander/tui-projects.json.tmp",
+				Err:  errors.New("no space left on device"),
+			}
+		}
+		return fs.WriteBytesAtomicInherited(home, prefsPath, data, true)
+	}
+	app.openOverview()
+	app.Overview.hasSnapshot = true
+	app.Overview.loading = false
+	app.Overview.snapshot = OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects: []OverviewProject{
+			{ID: "p-1", Name: "alpha", Current: true},
+			{ID: "p-2", Name: "beta"},
+		},
+	}
+	app.Overview.selected = 0
+	app.Overview.selectedID = "p-1"
+
+	app.HandleKey("s")
+
+	app.Width, app.Height = 52, 16
+	footer52 := lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(footer52), 52, "width=52 footer=%q", footer52)
+	testassert.Contains(t, footer52, "Save failed: no space left on device", "width=52 footer=%q", footer52)
+	testassert.Contains(t, footer52, "↻ v2.1.1", "width=52 footer=%q", footer52)
+
+	app.Width, app.Height = 32, 16
+	footer32 := lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(footer32), 32, "width=32 footer=%q", footer32)
+	testassert.Contains(t, footer32, "no space left on device", "width=32 footer=%q", footer32)
+	testassert.NotContains(t, footer32, "↻ v2.1.1", "width=32 footer=%q", footer32)
+
+	app.Width, app.Height = 20, 16
+	footer20 := lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(footer20), 20, "width=20 footer=%q", footer20)
+	testassert.NotContains(t, footer20, "↻ v2.1.1", "width=20 footer=%q", footer20)
+	testassert.Contains(t, footer20, "no space", "width=20 footer=%q", footer20)
+
+	failWrite = false
+	app.HandleKey("s")
+	app.Width, app.Height = 52, 16
+	footerCleared := lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(footerCleared), 52, "cleared footer=%q", footerCleared)
+	testassert.Contains(t, footerCleared, "↻ v2.1.1", "banner must return once notice clears: %q", footerCleared)
+}
+
+func TestOverviewOtherNoticesWithAutoRestartBanner(t *testing.T) {
+	preserveLanguageSelection(t)
+	config.BindConfigLanguage(&config.Config{Language: "en"})
+
+	home := t.TempDir()
+	app, _ := newAutoRestartTestApp(t, autoRestartConfig{
+		ClientHome:     home,
+		RunningVersion: "2.1.0",
+		Mode:           autoRestartModeExec,
+	})
+	app.autoRestart.ready = &readyRestart{
+		Executable:    filepath.Join(home, "kander"),
+		TargetVersion: "2.1.1",
+	}
+	app.openOverview()
+	app.Overview.hasSnapshot = true
+	app.Overview.loading = false
+	app.Overview.snapshot = OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects:    []OverviewProject{{ID: "p-1", Name: "alpha", Current: true}},
+	}
+	app.Overview.selected = 0
+	app.Overview.selectedID = "p-1"
+
+	app.applyOverviewPrefsSaveError(errOverviewPrefsSchemaUnsupported)
+	app.Width, app.Height = 40, 16
+	schemaFooter := lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(schemaFooter), 40, "schema footer=%q", schemaFooter)
+	testassert.Contains(t, schemaFooter, config.Text("tui.overview_prefs_schema_unsupported_short"), "schema footer=%q", schemaFooter)
+	testassert.Contains(t, schemaFooter, "↻ v2.1.1", "schema footer=%q", schemaFooter)
+	testassert.NotContains(t, schemaFooter, "Save failed:", "schema footer must not add save-failed prefix: %q", schemaFooter)
+
+	app.setOverviewNotice("Project beta is no longer in the server project list.", "")
+	app.Width, app.Height = 66, 16
+	plainWithShort := lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(plainWithShort), 66, "plain notice with short banner=%q", plainWithShort)
+	testassert.Contains(t, plainWithShort, "Project beta is no longer in the server project list.", "footer=%q", plainWithShort)
+	testassert.Contains(t, plainWithShort, "↻ v2.1.1", "footer=%q", plainWithShort)
+
+	app.Width, app.Height = 56, 16
+	plainOnly := lastViewLine(app.View())
+	testassert.Eq(t, displayWidth(plainOnly), 56, "plain notice only=%q", plainOnly)
+	testassert.Contains(t, plainOnly, "Project beta is no longer in the server project list.", "footer=%q", plainOnly)
+	testassert.NotContains(t, plainOnly, "↻ v2.1.1", "footer=%q", plainOnly)
+}

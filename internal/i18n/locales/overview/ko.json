@@ -46,6 +46,7 @@
   "tui.overview_prefs_schema_unsupported_short": "설정 형식이 너무 최신입니다",
   "tui.overview_footer_hint": "방향키/hjkl/Tab 선택 · Enter 작업 · Space 고정 · s 정렬 · r 새로고침 · p/Esc 뒤로 · q 종료",
   "tui.overview_footer_hint_short": "Enter 작업 · Space 고정 · s 정렬 · p/Esc 뒤로",
+  "tui.overview_footer_hint_min": "Enter 작업 · p/Esc 뒤로",
   "tui.overview_dialog_title": "{{.V0}} · 작업",
   "tui.overview_dialog_hint": "방향키/Tab 선택 · Enter 프로젝트 전환 · r 새로고침 · Esc 카드로 돌아가기",
   "tui.overview_dialog_hint_short": "Enter 전환 · Esc 뒤로",

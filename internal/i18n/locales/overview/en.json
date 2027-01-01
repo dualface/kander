@@ -46,6 +46,7 @@
   "tui.overview_prefs_schema_unsupported_short": "Settings format too new",
   "tui.overview_footer_hint": "Arrows/hjkl/Tab select · Enter tasks · Space pin · s sort · r refresh · p/Esc back · q quit",
   "tui.overview_footer_hint_short": "Enter tasks · Space pin · s sort · p/Esc back",
+  "tui.overview_footer_hint_min": "Enter tasks · p/Esc back",
   "tui.overview_dialog_title": "{{.V0}} · Tasks",
   "tui.overview_dialog_hint": "Arrows/Tab select · Enter switch project · r refresh · Esc back to cards",
   "tui.overview_dialog_hint_short": "Enter switch · Esc back",

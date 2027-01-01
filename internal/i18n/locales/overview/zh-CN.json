@@ -46,6 +46,7 @@
   "tui.overview_prefs_schema_unsupported_short": "设置版本过高，未保存",
   "tui.overview_footer_hint": "方向键/hjkl/Tab 选择 · Enter 任务 · Space 固定 · s 排序 · r 刷新 · p/Esc 返回 · q 退出",
   "tui.overview_footer_hint_short": "Enter 任务 · Space 固定 · s 排序 · p/Esc 返回",
+  "tui.overview_footer_hint_min": "Enter 任务 · p/Esc 返回",
   "tui.overview_dialog_title": "{{.V0}} · 任务",
   "tui.overview_dialog_hint": "方向键/Tab 选择 · Enter 切换到该项目 · r 刷新 · Esc 返回项目卡片",
   "tui.overview_dialog_hint_short": "Enter 切换 · Esc 返回",

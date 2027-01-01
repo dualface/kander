@@ -866,6 +866,7 @@ func TestOverviewDialogFiveLocalesAndHelpCopy(t *testing.T) {
 		"tui.overview_help_switch",
 		"tui.overview_footer_hint",
 		"tui.overview_footer_hint_short",
+		"tui.overview_footer_hint_min",
 		"tui.overview_dialog_title",
 		"tui.overview_dialog_hint",
 		"tui.overview_dialog_hint_short",
