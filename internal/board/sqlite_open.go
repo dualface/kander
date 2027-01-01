@@ -115,6 +115,9 @@ func initAndVerifyStoreDB(ctx context.Context, db *sql.DB, name string, needsIni
 			return wrapCorruptErr(name, err)
 		}
 	}
+	if err := repairTaskStateRanks(ctx, db); err != nil {
+		return wrapCorruptErr(name, err)
+	}
 	return nil
 }
 

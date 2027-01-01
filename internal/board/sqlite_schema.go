@@ -147,6 +147,37 @@ func verifyProjectStoreSchema(ctx context.Context, q storeQueryRunner, path stri
 	return err
 }
 
+func stateRankCaseExpr() (string, []any) {
+	var b strings.Builder
+	args := make([]any, 0, len(States)*2)
+	b.WriteString("CASE state")
+	for i, state := range States {
+		b.WriteString(" WHEN ? THEN ?")
+		args = append(args, state, i)
+	}
+	b.WriteString(" ELSE state_rank END")
+	return b.String(), args
+}
+
+func repairTaskStateRanks(ctx context.Context, db *sql.DB) error {
+	if len(States) == 0 {
+		return nil
+	}
+	caseExpr, args := stateRankCaseExpr()
+	var needsRepair int
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE state_rank <> `+caseExpr+`)`, args...).Scan(&needsRepair); err != nil {
+		return err
+	}
+	if needsRepair == 0 {
+		return nil
+	}
+	updateArgs := make([]any, 0, len(args)*2)
+	updateArgs = append(updateArgs, args...)
+	updateArgs = append(updateArgs, args...)
+	_, err := db.ExecContext(ctx, `UPDATE tasks SET state_rank = `+caseExpr+` WHERE state_rank <> `+caseExpr, updateArgs...)
+	return err
+}
+
 func formatUint64(v uint64) string { return strconv.FormatUint(v, 10) }
 
 func parseUint64(raw string) (uint64, error) {

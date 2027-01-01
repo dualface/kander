@@ -793,3 +793,176 @@ func TestSQLitePruneArchivedFastPathsAndTargetedChecks(t *testing.T) {
 		return nil
 	}))
 }
+
+func testCardSpecWithTimes(title, createdAt, startedAt, finishedAt string) string {
+	spec := testCardSpec(title, "")
+	spec = strings.Replace(spec, "- CREATED_AT: 2026-12-15 10:00\n", "- CREATED_AT: "+createdAt+"\n", 1)
+	if startedAt != "" {
+		spec = strings.Replace(spec, "- STARTED_AT:\n", "- STARTED_AT: "+startedAt+"\n", 1)
+	}
+	if finishedAt != "" {
+		spec = strings.Replace(spec, "- FINISHED_AT:\n", "- FINISHED_AT: "+finishedAt+"\n", 1)
+	}
+	return spec
+}
+
+func TestSQLiteRepairStaleStateRanksOnOpen(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), ProjectStoreFilename)
+	store, err := OpenStore(dbPath)
+	testassert.NoErr(t, err)
+
+	type seedTask struct {
+		id, state, stamp string
+	}
+	seeds := []seedTask{
+		{"20261201-backlog-task", "backlog", "2026-12-01 09:00"},
+		{"20261201-todo-task", "todo", "2026-12-01 10:00"},
+		{"20261201-working-task", "working", "2026-12-01 11:00"},
+		{"20261201-handed-off-task", "handed_off", "2026-12-01 12:00"},
+		{"20261201-review-task", "review", "2026-12-01 13:00"},
+		{"20261201-done-old-a-task", "done", "2026-12-01 10:00"},
+		{"20261202-done-old-b-task", "done", "2026-12-02 10:00"},
+		{"20261203-done-tie-a-task", "done", "2026-12-03 10:00"},
+		{"20261203-done-tie-b-task", "done", "2026-12-03 10:00"},
+		{"20261204-done-new-task", "done", "2026-12-04 10:00"},
+		{"20261201-archived-task", "archived", "2026-12-01 14:00"},
+		{"20261201-trash-task", "trash", "2026-12-01 15:00"},
+	}
+	testassert.NoErr(t, store.Write(ctx, func(tx *Tx) error {
+		for i, s := range seeds {
+			spec := testCardSpecWithTimes("Title "+s.id, s.stamp, s.stamp, s.stamp)
+			if err := tx.PutTaskRaw(s.id, s.state, uint64(i+1), fmt.Sprintf("op-%d", i+1), false, spec, "null"); err != nil {
+				return err
+			}
+		}
+		return tx.PutDocumentNoBump("20261201-done-old-a-task", "plan.md", []byte("plan body"))
+	}))
+
+	staleUpdates := []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE tasks SET state_rank = 3 WHERE state = 'review'`, nil},
+		{`UPDATE tasks SET state_rank = 4 WHERE task_id IN (?, ?, ?)`, []any{"20261201-done-old-a-task", "20261202-done-old-b-task", "20261203-done-tie-a-task"}},
+		{`UPDATE tasks SET state_rank = 5 WHERE state = 'archived'`, nil},
+		{`UPDATE tasks SET state_rank = 6 WHERE state = 'trash'`, nil},
+	}
+	for _, u := range staleUpdates {
+		_, err = store.writer.ExecContext(ctx, u.query, u.args...)
+		testassert.NoErr(t, err)
+	}
+
+	readTaskSnapshot := func(s *Store) ([]string, []string) {
+		var taskRows []string
+		rows, err := s.writer.QueryContext(ctx, `SELECT task_id, state, kind, revision, operation_id, contract_frozen, title, type, difficulty, risk, scale, task_group, submitter, request, assignee, decision_mode, owner, session, window, created_at, started_at, completed_at, display_time, result, claim_json FROM tasks ORDER BY task_id`)
+		testassert.NoErr(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var cols [25]string
+			ptrs := make([]any, len(cols))
+			for i := range cols {
+				ptrs[i] = &cols[i]
+			}
+			testassert.NoErr(t, rows.Scan(ptrs...))
+			taskRows = append(taskRows, strings.Join(cols[:], "\x00"))
+		}
+		testassert.NoErr(t, rows.Err())
+
+		var docRows []string
+		dRows, err := s.writer.QueryContext(ctx, `SELECT task_id, path, content, updated_at FROM task_documents ORDER BY task_id, path`)
+		testassert.NoErr(t, err)
+		defer dRows.Close()
+		for dRows.Next() {
+			var id, p, updated string
+			var content []byte
+			testassert.NoErr(t, dRows.Scan(&id, &p, &content, &updated))
+			docRows = append(docRows, id+"\x00"+p+"\x00"+string(content)+"\x00"+updated)
+		}
+		testassert.NoErr(t, dRows.Err())
+		return taskRows, docRows
+	}
+
+	beforeTasks, beforeDocs := readTaskSnapshot(store)
+	testassert.NoErr(t, store.Close())
+
+	reopened, err := OpenStore(dbPath)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, reopened.IntegrityCheck(ctx))
+
+	rankRows, err := reopened.writer.QueryContext(ctx, `SELECT task_id, state, state_rank FROM tasks`)
+	testassert.NoErr(t, err)
+	seenRanks := 0
+	for rankRows.Next() {
+		var id, state string
+		var rank int
+		testassert.NoErr(t, rankRows.Scan(&id, &state, &rank))
+		testassert.Eq(t, rank, slices.Index(States, state), "state_rank for "+id)
+		seenRanks++
+	}
+	testassert.NoErr(t, rankRows.Err())
+	testassert.NoErr(t, rankRows.Close())
+	testassert.Eq(t, seenRanks, len(seeds))
+
+	doneRows, _, err := reopened.ListTasks(ctx, TaskListQuery{State: "done"}, nil)
+	testassert.NoErr(t, err)
+	doneIDs := make([]string, len(doneRows))
+	for i, r := range doneRows {
+		doneIDs[i] = r.Summary.TaskID
+	}
+	testassert.DeepEq(t, doneIDs, []string{
+		"20261204-done-new-task",
+		"20261203-done-tie-b-task",
+		"20261203-done-tie-a-task",
+		"20261202-done-old-b-task",
+		"20261201-done-old-a-task",
+	})
+
+	allRows, _, err := reopened.ListTasks(ctx, TaskListQuery{}, nil)
+	testassert.NoErr(t, err)
+	allIDs := make([]string, len(allRows))
+	for i, r := range allRows {
+		allIDs[i] = r.Summary.TaskID
+	}
+	testassert.DeepEq(t, allIDs, []string{
+		"20261201-backlog-task",
+		"20261201-todo-task",
+		"20261201-working-task",
+		"20261201-handed-off-task",
+		"20261201-review-task",
+		"20261204-done-new-task",
+		"20261203-done-tie-b-task",
+		"20261203-done-tie-a-task",
+		"20261202-done-old-b-task",
+		"20261201-done-old-a-task",
+		"20261201-archived-task",
+		"20261201-trash-task",
+	})
+
+	var paged []TaskRow
+	var after *TaskPosition
+	for {
+		page, hasMore, err := reopened.ListTasks(ctx, TaskListQuery{Limit: 3}, after)
+		testassert.NoErr(t, err)
+		paged = append(paged, page...)
+		if !hasMore {
+			break
+		}
+		pos := page[len(page)-1].Position()
+		after = &pos
+	}
+	testassert.DeepEq(t, paged, allRows)
+
+	afterTasks, afterDocs := readTaskSnapshot(reopened)
+	testassert.DeepEq(t, afterTasks, beforeTasks)
+	testassert.DeepEq(t, afterDocs, beforeDocs)
+
+	_, err = reopened.writer.ExecContext(ctx, `CREATE TRIGGER deny_tasks_update BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'unexpected update'); END`)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, reopened.Close())
+
+	third, err := OpenStore(dbPath)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, third.Close())
+}
