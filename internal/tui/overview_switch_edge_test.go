@@ -357,7 +357,7 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		chdirCalls := 0
 		app.ChangeWorkDir = func(string) error { chdirCalls++; return nil }
 
-		app.HandleKey("j")
+		app.HandleKey("tab")
 		app.HandleKey("enter")
 		cmd := app.takePending()
 		testassert.Eq(t, app.workInFlight, 1)
@@ -428,7 +428,7 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		chdirCalls := 0
 		app.ChangeWorkDir = func(string) error { chdirCalls++; return nil }
 
-		app.HandleKey("j")
+		app.HandleKey("tab")
 		app.HandleKey("enter")
 		cmd := app.takePending()
 		testassert.Eq(t, app.workInFlight, 1)
@@ -610,7 +610,7 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 			})
 		}
 
-		app.HandleKey("j")
+		app.HandleKey("tab")
 		app.HandleKey("enter")
 		cmd := app.takePending()
 		testassert.Eq(t, app.workInFlight, 1)
@@ -767,7 +767,7 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 				})
 			}
 
-			app.HandleKey("j")
+			app.HandleKey("tab")
 			app.HandleKey("enter")
 			cmd := app.takePending()
 			cmdWG.Go(func() {
@@ -849,7 +849,7 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 			return openOverviewProjectWith(ctx, root, expectedProjectID, expectedServerURL, 50*time.Millisecond, loadCfg, controlledOpener)
 		}
 
-		app.HandleKey("j")
+		app.HandleKey("tab")
 		app.HandleKey("enter")
 		cmd := app.takePending()
 		testassert.Eq(t, app.workInFlight, 1)
@@ -916,11 +916,9 @@ func TestOverviewUnregisteredNarrow20ColsPreservesProjectNamesAndShortTag(t *tes
 			shortTag := "[" + config.Text("tui.overview_project_unregistered_short") + "]"
 			testassert.Contains(t, topBorders[0], "alph", "first project name must stay recognizable at 20 cols: %q", topBorders[0])
 			testassert.Contains(t, topBorders[0], shortTag, "first project must display short unregistered marker: %q", topBorders[0])
-			testassert.Contains(t, topBorders[0], " 0 ", "first project badge must remain visible: %q", topBorders[0])
 
 			testassert.Contains(t, topBorders[1], "beta", "second project name must stay recognizable at 20 cols: %q", topBorders[1])
 			testassert.Contains(t, topBorders[1], shortTag, "second project must display short unregistered marker: %q", topBorders[1])
-			testassert.Contains(t, topBorders[1], " 0 ", "second project badge must remain visible: %q", topBorders[1])
 
 			for i, border := range topBorders {
 				testassert.Eq(t, displayWidth(border), 20, "border %d must fit exact 20-column width: %q", i, border)

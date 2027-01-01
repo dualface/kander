@@ -166,7 +166,7 @@ func TestOverviewUnregisteredPanelTitleAndTruncation(t *testing.T) {
 	testassert.Contains(t, topBorders[1], "registered-proj")
 
 	testassert.Contains(t, topBorders[2], unregTag, "unregistered non-current project must show unregistered tag even when name is long")
-	testassert.Contains(t, topBorders[2], " 0 ", "badge must stay visible alongside unregistered tag on narrow width")
+	testassert.Contains(t, topBorders[2], "very-long", "name prefix must stay visible alongside unregistered tag")
 }
 
 func TestOverviewEnterOnCurrentProjectClosesWithoutOpening(t *testing.T) {
@@ -218,7 +218,7 @@ func TestOverviewEnterSwitchRunsAsyncAndIgnoresDuplicateEnter(t *testing.T) {
 		return nil, nil, errors.New("done")
 	}
 
-	app.HandleKey("j")
+	app.HandleKey("tab")
 	app.HandleKey("enter")
 	testassert.Eq(t, openCalls.Load(), int32(0), "HandleKey(enter) must not run opener synchronously")
 	testassert.NotNil(t, app.Overview.switching)
@@ -368,7 +368,7 @@ func TestOverviewSwitchOnFailedReadRegisteredProject(t *testing.T) {
 		GeneratedAt: time.Date(2026, 12, 19, 16, 12, 0, 0, time.UTC),
 		FailedCount: 1,
 		Projects: []OverviewProject{
-			{ID: "p-cur", Name: "alpha", Current: true, LocalRoot: "/tmp/alpha"},
+			{ID: "p-cur", Name: "alpha", Current: true, LocalRoot: "/tmp/alpha", WorkingCount: 1},
 			{ID: "p-fail", Name: "broken-reg", Current: false, LocalRoot: "/tmp/broken", Err: "not_ready"},
 		},
 	})
@@ -379,7 +379,7 @@ func TestOverviewSwitchOnFailedReadRegisteredProject(t *testing.T) {
 		return &remote.Session{Info: api.Project{ID: expectedID, Name: "broken-reg"}, ServerURL: "http://127.0.0.1:7979"}, nil, nil
 	}
 
-	app.HandleKey("j")
+	app.HandleKey("tab")
 	app.HandleKey("enter")
 	msg := runSingleCmd(t, app.takePending())
 	m := program{app: app}
@@ -445,7 +445,7 @@ func TestOverviewSwitchFailureTimeoutAndIDMismatchPreserveOldSession(t *testing.
 			app.ChangeWorkDir = func(string) error { chdirCalls++; return nil }
 			app.OpenProjectSession = tc.opener
 
-			app.HandleKey("j")
+			app.HandleKey("tab")
 			app.HandleKey("enter")
 			msg := runSingleCmd(t, app.takePending())
 			m := program{app: app}
@@ -506,7 +506,7 @@ func TestOverviewSwitchChdirFailureRestoresOldSessionAndEvents(t *testing.T) {
 		return errors.New("permission denied")
 	}
 
-	app.HandleKey("j")
+	app.HandleKey("tab")
 	app.HandleKey("enter")
 	msg := runSingleCmd(t, app.takePending())
 	_, _ = m.Update(msg)
@@ -550,7 +550,7 @@ func TestOverviewSwitchEscCancelsAndDiscardsLateResult(t *testing.T) {
 	chdirCalls := 0
 	app.ChangeWorkDir = func(string) error { chdirCalls++; return nil }
 
-	app.HandleKey("j")
+	app.HandleKey("tab")
 	app.HandleKey("enter")
 	cmd := app.takePending()
 	testassert.Eq(t, app.workInFlight, 1)
@@ -592,7 +592,7 @@ func TestOverviewEnterUnregisteredShowsHintWithoutOpening(t *testing.T) {
 		return nil, nil, nil
 	}
 
-	app.HandleKey("j")
+	app.HandleKey("tab")
 	app.HandleKey("enter")
 
 	testassert.Eq(t, openCalls, 0, "unregistered project must not invoke opener")
@@ -623,7 +623,7 @@ func TestOverviewSwitchBlockedByWorkInFlightAndFocusRunning(t *testing.T) {
 		testassert.Eq(t, app.workInFlight, 1, "takePending must increment workInFlight")
 		testassert.Nil(t, app.pendingWork, "takePending clears pendingWork on dispatch")
 
-		app.HandleKey("j")
+		app.HandleKey("tab")
 		app.HandleKey("enter")
 		testassert.Eq(t, openCalls, 0, "workInFlight > 0 must prevent switch")
 		testassert.Nil(t, app.pendingWork)
@@ -647,7 +647,7 @@ func TestOverviewSwitchBlockedByWorkInFlightAndFocusRunning(t *testing.T) {
 		}
 		app.focusRunning = true
 
-		app.HandleKey("j")
+		app.HandleKey("tab")
 		app.HandleKey("enter")
 		testassert.Eq(t, openCalls, 0, "focusRunning must prevent switch")
 		testassert.Nil(t, app.pendingWork)
@@ -760,7 +760,7 @@ func TestOverviewSwitchCapturesRemoteRemarksWithoutStderr(t *testing.T) {
 	app.OpenProjectSession = defaultOverviewProjectOpener
 	app.ChangeWorkDir = func(string) error { return nil }
 
-	app.HandleKey("j")
+	app.HandleKey("tab")
 	app.HandleKey("enter")
 	msg := runSingleCmd(t, app.takePending())
 	m := program{app: app}

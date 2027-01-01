@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Terminal — Replaced the `p` in-flight overview with a sortable, pinnable project card grid showing `backlog`, `todo`, `working`, and `review` counts (with server-reported blocked counts next to `working`). Press `Space` to pin or unpin a project into a top `Pinned` group, `s` (or click a sort label) to switch between In flight, Unstarted, Recent, and Name sorting, and arrow keys/`hjkl`/`Tab` or mouse clicks to navigate; sort and pin preferences persist in `<client-home>/tui-projects.json`.
+
 ## v2.1.2 — 2027-01-01
 
 - Task lists — Fixed completed cards appearing below much older ones in the terminal and `kander list`. Boards created before v2.0.0-beta.25 kept outdated sort positions for review, done, archived and trash cards. The server corrects them when it opens each board; card content and revisions do not change. Restart the server after upgrading to apply the fix.

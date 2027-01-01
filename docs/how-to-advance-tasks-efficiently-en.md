@@ -44,7 +44,7 @@ Author: [dualface](https://github.com/dualface)
 
 ![kander TUI board with Backlog / Todo / Working / Review / Done columns](images/how-to-advance-tasks/board.png)
 
-> Note: This screenshot is from an earlier TUI layout. Kander 2.0 omits the `Unassigned` placeholder on cards and uses `m` for card actions, `p` for cross-project overview, and `g` for GitHub Issues.
+> Note: This screenshot is from an earlier TUI layout. Kander 2.0 omits the `Unassigned` placeholder on cards and uses `m` for card actions, `p` for the sortable, pinnable project overview, and `g` for GitHub Issues.
 
 ## Check Project Progress on Kander 2.0
 

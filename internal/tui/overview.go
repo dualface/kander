@@ -27,25 +27,18 @@ const (
 	overviewBodyTop        = 3
 )
 
-type OverviewTask struct {
-	ProjectID        string
-	TaskID           string
-	Title            string
-	State            string
-	Owner            string
-	ClaimStatus      string
-	ClaimClientID    string
-	AgentObservation *board.ListAgent
-}
-
 type OverviewProject struct {
 	ID           string
 	Name         string
 	LocalRoot    string
 	Current      bool
+	BacklogCount int
+	TodoCount    int
 	WorkingCount int
 	ReviewCount  int
-	Tasks        []OverviewTask
+	BlockedCount int
+	LastActivity time.Time
+	Tasks        []board.TaskSummary
 	Err          string
 }
 
@@ -53,6 +46,8 @@ type OverviewSnapshot struct {
 	ServerURL    string
 	GeneratedAt  time.Time
 	Projects     []OverviewProject
+	BacklogCount int
+	TodoCount    int
 	WorkingCount int
 	ReviewCount  int
 	FailedCount  int
@@ -185,7 +180,7 @@ func loadServerOverview(ctx context.Context, src overviewSource, currentProjectI
 		}
 	}
 
-	slices.SortFunc(results, compareOverviewProjects)
+	sortOverviewProjects(results, defaultOverviewPrefs())
 
 	snapshot := OverviewSnapshot{
 		ServerURL:   serverURL,
@@ -197,27 +192,96 @@ func loadServerOverview(ctx context.Context, src overviewSource, currentProjectI
 			snapshot.FailedCount++
 			continue
 		}
+		snapshot.BacklogCount += proj.BacklogCount
+		snapshot.TodoCount += proj.TodoCount
 		snapshot.WorkingCount += proj.WorkingCount
 		snapshot.ReviewCount += proj.ReviewCount
 	}
 	return snapshot, nil
 }
 
-func overviewProjectBucket(proj OverviewProject) int {
-	switch {
-	case len(proj.Tasks) > 0:
+func overviewProjectTotal(proj OverviewProject) int {
+	return proj.BacklogCount + proj.TodoCount + proj.WorkingCount + proj.ReviewCount
+}
+
+func overviewProjectInFlight(proj OverviewProject) int {
+	return proj.WorkingCount + proj.ReviewCount
+}
+
+func overviewProjectUnstarted(proj OverviewProject) int {
+	return proj.BacklogCount + proj.TodoCount
+}
+
+func overviewSortBucket(proj OverviewProject, mode overviewSortMode) int {
+	switch mode {
+	case overviewSortName:
 		return 0
-	case proj.Err != "":
-		return 1
+	case overviewSortRecent:
+		switch {
+		case proj.Err == "" && !proj.LastActivity.IsZero():
+			return 0
+		case proj.Err != "":
+			return 1
+		default:
+			return 2
+		}
 	default:
-		return 2
+		switch {
+		case proj.Err == "" && overviewProjectTotal(proj) > 0:
+			return 0
+		case proj.Err != "":
+			return 1
+		default:
+			return 2
+		}
 	}
 }
 
-func compareOverviewProjects(a, b OverviewProject) int {
-	if c := cmp.Compare(overviewProjectBucket(a), overviewProjectBucket(b)); c != 0 {
+func compareOverviewProjects(a, b OverviewProject, prefs overviewPrefs) int {
+	aPinned := prefs.isPinned(a.ID)
+	bPinned := prefs.isPinned(b.ID)
+	if aPinned != bPinned {
+		if aPinned {
+			return -1
+		}
+		return 1
+	}
+
+	mode := prefs.Sort
+	if !isValidOverviewSortMode(mode) {
+		mode = overviewSortInFlight
+	}
+
+	if c := cmp.Compare(overviewSortBucket(a, mode), overviewSortBucket(b, mode)); c != 0 {
 		return c
 	}
+
+	if overviewSortBucket(a, mode) == 0 {
+		switch mode {
+		case overviewSortInFlight:
+			if c := cmp.Compare(overviewProjectInFlight(b), overviewProjectInFlight(a)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(overviewProjectUnstarted(b), overviewProjectUnstarted(a)); c != 0 {
+				return c
+			}
+		case overviewSortUnstarted:
+			if c := cmp.Compare(overviewProjectUnstarted(b), overviewProjectUnstarted(a)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(overviewProjectInFlight(b), overviewProjectInFlight(a)); c != 0 {
+				return c
+			}
+		case overviewSortRecent:
+			if !a.LastActivity.Equal(b.LastActivity) {
+				if a.LastActivity.After(b.LastActivity) {
+					return -1
+				}
+				return 1
+			}
+		}
+	}
+
 	if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
 		return c
 	}
@@ -225,6 +289,12 @@ func compareOverviewProjects(a, b OverviewProject) int {
 		return c
 	}
 	return cmp.Compare(a.ID, b.ID)
+}
+
+func sortOverviewProjects(projects []OverviewProject, prefs overviewPrefs) {
+	slices.SortFunc(projects, func(a, b OverviewProject) int {
+		return compareOverviewProjects(a, b, prefs)
+	})
 }
 
 type overviewFetchedTask struct {
@@ -244,9 +314,6 @@ func fetchOverviewTasks(ctx context.Context, src overviewSource, projectID strin
 			return nil, err
 		}
 		for _, item := range list.Tasks {
-			if item.State != "working" && item.State != "review" {
-				continue
-			}
 			if item.TaskID == "" {
 				continue
 			}
@@ -263,6 +330,65 @@ func fetchOverviewTasks(ctx context.Context, src overviewSource, projectID strin
 		cursor = list.NextCursor
 	}
 	return out, nil
+}
+
+func parseOverviewTaskTime(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if ts, err := time.Parse(layout, s); err == nil {
+			return ts
+		}
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
+		if ts, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return ts
+		}
+	}
+	return time.Time{}
+}
+
+func overviewTaskLastActivity(item api.TaskSummary) time.Time {
+	var latest time.Time
+	for _, raw := range []string{item.CreatedAt, item.StartedAt, item.CompletedAt} {
+		if ts := parseOverviewTaskTime(raw); !ts.IsZero() && ts.After(latest) {
+			latest = ts
+		}
+	}
+	return latest
+}
+
+func overviewTaskAgentClass(task board.TaskSummary) (agentClass, bool) {
+	if task.State != "working" && task.State != "review" {
+		return agentUnknown, false
+	}
+	if task.ClaimStatus == api.ClaimLost {
+		return agentLost, true
+	}
+	if task.AgentObservation == nil {
+		return agentUnknown, false
+	}
+	return agentClassOf(liveness.Report{
+		Status:       task.AgentObservation.Status,
+		RuntimeState: task.AgentObservation.RuntimeState,
+	}), true
+}
+
+func overviewStateRank(state string) int {
+	switch state {
+	case "backlog":
+		return 0
+	case "todo":
+		return 1
+	case "working":
+		return 2
+	case "review":
+		return 3
+	default:
+		return 4
+	}
 }
 
 func loadOverviewProject(parent context.Context, src overviewSource, proj api.Project, currentProjectID string, now func() time.Time) OverviewProject {
@@ -294,39 +420,41 @@ func loadOverviewProject(parent context.Context, src overviewSource, proj api.Pr
 		deduped = append(deduped, entry)
 	}
 
-	slices.SortStableFunc(deduped, func(a, b overviewFetchedTask) int {
+	var kept []overviewFetchedTask
+	for _, entry := range deduped {
+		if ts := overviewTaskLastActivity(entry.item); ts.After(out.LastActivity) {
+			out.LastActivity = ts
+		}
+		switch entry.item.State {
+		case "backlog", "todo", "working", "review":
+			kept = append(kept, entry)
+		}
+	}
+
+	slices.SortStableFunc(kept, func(a, b overviewFetchedTask) int {
 		return cmp.Compare(overviewStateRank(a.item.State), overviewStateRank(b.item.State))
 	})
 
 	localNow := now()
-	tasks := make([]OverviewTask, 0, len(deduped))
-	for _, entry := range deduped {
-		item := entry.item
-		claimOwner := ""
-		if item.Claim != nil {
-			claimOwner = item.Claim.Owner
-		}
-		task := OverviewTask{
-			ProjectID: proj.ID,
-			TaskID:    item.TaskID,
-			Title:     item.Title,
-			State:     item.State,
-			Owner:     cmp.Or(item.Owner, claimOwner),
-		}
-		if item.Claim != nil {
-			task.ClaimStatus = item.Claim.Status
-			task.ClaimClientID = item.Claim.ClientID
-			if item.Claim.Observation != nil || item.Claim.Status == api.ClaimLost || item.Claim.Status == api.ClaimLapsed {
-				agent := remote.ClaimAgent(item.Claim, entry.observedAt, localNow)
-				task.AgentObservation = &agent
-			}
-		}
-		tasks = append(tasks, task)
-		switch task.State {
+	tasks := make([]board.TaskSummary, 0, len(kept))
+	for _, entry := range kept {
+		summary := remote.TaskSummaryFromAPI(entry.item, entry.observedAt, localNow)
+		tasks = append(tasks, summary)
+		switch summary.State {
+		case "backlog":
+			out.BacklogCount++
+		case "todo":
+			out.TodoCount++
 		case "working":
 			out.WorkingCount++
+			if class, ok := overviewTaskAgentClass(summary); ok && class == agentBlocked {
+				out.BlockedCount++
+			}
 		case "review":
 			out.ReviewCount++
+			if class, ok := overviewTaskAgentClass(summary); ok && class == agentBlocked {
+				out.BlockedCount++
+			}
 		}
 	}
 	out.Tasks = tasks
@@ -343,38 +471,14 @@ func preferOverviewEntry(candidate, existing overviewFetchedTask) bool {
 	return candidate.order > existing.order
 }
 
-func overviewStateRank(state string) int {
-	switch state {
-	case "working":
-		return 0
-	case "review":
-		return 1
-	default:
-		return 2
-	}
-}
-
-func overviewAgentClass(task OverviewTask) (agentClass, bool) {
-	if task.State != "working" && task.State != "review" {
-		return agentUnknown, false
-	}
-	if task.ClaimStatus == api.ClaimLost {
-		return agentLost, true
-	}
-	if task.AgentObservation == nil {
-		return agentUnknown, false
-	}
-	return agentClassOf(liveness.Report{
-		Status:       task.AgentObservation.Status,
-		RuntimeState: task.AgentObservation.RuntimeState,
-	}), true
-}
-
 func (a *App) openOverview() {
 	if a.Overview != nil {
 		return
 	}
 	a.cancelOverviewReads()
+	if !a.overviewPrefsDirty {
+		a.overviewPrefs = a.loadOverviewPrefs()
+	}
 	a.overviewInstance++
 	a.Overview = &overviewState{
 		instance:    a.overviewInstance,
@@ -475,6 +579,7 @@ func (a *App) applyOverviewRead(result overviewReadResult) {
 	prevID := a.Overview.selectedID
 	prevIdx := a.Overview.selected
 	a.Overview.snapshot = result.snapshot
+	sortOverviewProjects(a.Overview.snapshot.Projects, a.overviewPrefs)
 	a.Overview.hasSnapshot = true
 	a.Overview.err = ""
 	if !hadSnapshot {
@@ -482,6 +587,14 @@ func (a *App) applyOverviewRead(result overviewReadResult) {
 	} else {
 		a.overviewRestoreSelection(prevID, prevIdx)
 	}
+}
+
+func (a *App) currentOverviewGrid() overviewGrid {
+	if a.Overview == nil {
+		return overviewGrid{}
+	}
+	_, w := a.size()
+	return buildOverviewGrid(a.Overview.snapshot.Projects, a.overviewPrefs, w)
 }
 
 func (a *App) overviewSelectedProject() (OverviewProject, bool) {
@@ -545,20 +658,58 @@ func (a *App) overviewRestoreSelection(prevID string, prevIdx int) {
 	}
 	a.Overview.selected = idx
 	a.Overview.selectedID = projects[idx].ID
-	if fallback {
-		a.overviewEnsureSelectedVisible()
+	a.overviewEnsureSelectedVisible()
+}
+
+func (a *App) reorderOverviewPreservingSelection(keepID string) {
+	if a.Overview == nil || !a.Overview.hasSnapshot {
 		return
 	}
-	a.clampOverviewScroll()
-	layout := buildOverviewLayout(a.Overview.snapshot)
-	if idx >= 0 && idx < len(layout.boxes) {
-		box := layout.boxes[idx]
-		viewTop := a.Overview.scroll
-		viewBottom := viewTop + a.overviewBodyHeight() - 1
-		if box.end() < viewTop || box.start > viewBottom {
-			a.overviewEnsureSelectedVisible()
-		}
+	prevIdx := a.Overview.selected
+	sortOverviewProjects(a.Overview.snapshot.Projects, a.overviewPrefs)
+	a.overviewRestoreSelection(keepID, prevIdx)
+}
+
+func (a *App) applyOverviewPrefsSaveError(err error) {
+	if a.Overview == nil {
+		return
 	}
+	switch {
+	case err == nil:
+		a.Overview.notice = ""
+	case errors.Is(err, errOverviewPrefsSchemaUnsupported):
+		a.Overview.notice = sanitizeOverviewText(t("tui.overview_prefs_schema_unsupported"))
+	default:
+		a.Overview.notice = sanitizeOverviewText(t("tui.overview_prefs_save_failed", sanitizeOverviewText(err.Error())))
+	}
+}
+
+func (a *App) setOverviewSort(mode overviewSortMode) {
+	if a.Overview == nil || !isValidOverviewSortMode(mode) {
+		return
+	}
+	keepID := a.Overview.selectedID
+	err := a.mutateAndSaveOverviewPrefs(func(p *overviewPrefs) {
+		p.Sort = mode
+	})
+	a.applyOverviewPrefsSaveError(err)
+	a.reorderOverviewPreservingSelection(keepID)
+}
+
+func (a *App) toggleOverviewPin() {
+	if a.Overview == nil || !a.Overview.hasSnapshot {
+		return
+	}
+	proj, ok := a.overviewSelectedProject()
+	if !ok {
+		return
+	}
+	nextPinned := !a.overviewPrefs.isPinned(proj.ID)
+	err := a.mutateAndSaveOverviewPrefs(func(p *overviewPrefs) {
+		p.setPinned(proj.ID, nextPinned)
+	})
+	a.applyOverviewPrefsSaveError(err)
+	a.reorderOverviewPreservingSelection(proj.ID)
 }
 
 func (a *App) overviewSelectBy(delta int) {
@@ -584,25 +735,51 @@ func (a *App) overviewSelectBy(delta int) {
 	a.overviewEnsureSelectedVisible()
 }
 
+func (a *App) overviewMoveVertical(deltaRows int) {
+	if a.Overview == nil || !a.Overview.hasSnapshot {
+		return
+	}
+	projects := a.Overview.snapshot.Projects
+	if len(projects) == 0 {
+		a.Overview.selected = -1
+		a.Overview.selectedID = ""
+		return
+	}
+	grid := a.currentOverviewGrid()
+	next := grid.moveVertical(a.Overview.selected, deltaRows)
+	if next != a.Overview.selected {
+		a.Overview.notice = ""
+	}
+	a.Overview.selected = next
+	a.Overview.selectedID = projects[next].ID
+	a.overviewEnsureSelectedVisible()
+}
+
 func (a *App) overviewEnsureSelectedVisible() {
 	if a.Overview == nil || !a.Overview.hasSnapshot {
 		return
 	}
-	layout := buildOverviewLayout(a.Overview.snapshot)
+	grid := a.currentOverviewGrid()
 	bodyHeight := a.overviewBodyHeight()
 	idx := a.Overview.selected
-	if idx >= 0 && idx < len(layout.boxes) {
-		box := layout.boxes[idx]
+	if idx >= 0 && idx < len(grid.cards) {
+		card := grid.cards[idx]
+		topWant := card.y
+		if topWant == 1 {
+			if _, ok := grid.headerAt(0); ok {
+				topWant = 0
+			}
+		}
 		switch {
-		case box.height >= bodyHeight:
-			a.Overview.scroll = box.start
-		case box.start < a.Overview.scroll:
-			a.Overview.scroll = box.start
-		case box.end() >= a.Overview.scroll+bodyHeight:
-			a.Overview.scroll = box.end() - bodyHeight + 1
+		case card.height >= bodyHeight:
+			a.Overview.scroll = card.y
+		case topWant < a.Overview.scroll:
+			a.Overview.scroll = topWant
+		case card.end() >= a.Overview.scroll+bodyHeight:
+			a.Overview.scroll = card.end() - bodyHeight + 1
 		}
 	}
-	maxScroll := max(0, layout.totalRows-bodyHeight)
+	maxScroll := max(0, grid.totalRows-bodyHeight)
 	a.Overview.scroll = min(max(a.Overview.scroll, 0), maxScroll)
 }
 
@@ -619,8 +796,8 @@ func (a *App) clampOverviewScroll() {
 	if a.Overview == nil {
 		return
 	}
-	layout := buildOverviewLayout(a.Overview.snapshot)
-	maxScroll := max(0, layout.totalRows-a.overviewBodyHeight())
+	grid := a.currentOverviewGrid()
+	maxScroll := max(0, grid.totalRows-a.overviewBodyHeight())
 	a.Overview.scroll = min(max(a.Overview.scroll, 0), maxScroll)
 }
 
@@ -633,27 +810,27 @@ func (a *App) scrollOverviewWithSelection(delta int) {
 	if !a.Overview.hasSnapshot || len(a.Overview.snapshot.Projects) == 0 {
 		return
 	}
-	layout := buildOverviewLayout(a.Overview.snapshot)
+	grid := a.currentOverviewGrid()
 	viewTop := a.Overview.scroll
 	viewBottom := a.Overview.scroll + a.overviewBodyHeight() - 1
-	if idx := a.Overview.selected; idx >= 0 && idx < len(layout.boxes) {
-		cur := layout.boxes[idx]
-		if cur.end() >= viewTop && cur.start <= viewBottom {
+	if idx := a.Overview.selected; idx >= 0 && idx < len(grid.cards) {
+		cur := grid.cards[idx]
+		if cur.end() >= viewTop && cur.y <= viewBottom {
 			return
 		}
 	}
 	chosen := -1
 	if delta > 0 {
-		for i, box := range layout.boxes {
-			if box.end() >= viewTop && box.start <= viewBottom {
+		for i, card := range grid.cards {
+			if card.end() >= viewTop && card.y <= viewBottom {
 				chosen = i
 				break
 			}
 		}
 	} else {
-		for i := len(layout.boxes) - 1; i >= 0; i-- {
-			box := layout.boxes[i]
-			if box.end() >= viewTop && box.start <= viewBottom {
+		for i := len(grid.cards) - 1; i >= 0; i-- {
+			card := grid.cards[i]
+			if card.end() >= viewTop && card.y <= viewBottom {
 				chosen = i
 				break
 			}
@@ -669,26 +846,35 @@ func (a *App) scrollOverviewWithSelection(delta int) {
 }
 
 func (a *App) selectOverviewAt(x, y int) {
-	if a.Overview == nil || !a.Overview.hasSnapshot || len(a.Overview.snapshot.Projects) == 0 {
+	if a.Overview == nil {
 		return
 	}
 	_, w := a.size()
+	if x < 0 || x >= w {
+		return
+	}
+	if y == overviewSortRow {
+		if mode, ok := hitOverviewSortBar(w, x, a.overviewPrefs.Sort); ok {
+			a.setOverviewSort(mode)
+		}
+		return
+	}
+	if !a.Overview.hasSnapshot || len(a.Overview.snapshot.Projects) == 0 {
+		return
+	}
 	bodyHeight := a.overviewBodyHeight()
-	if x < 0 || x >= w || y < overviewBodyTop || y >= overviewBodyTop+bodyHeight {
+	if y < overviewBodyTop || y >= overviewBodyTop+bodyHeight {
 		return
 	}
 	contentRow := a.Overview.scroll + (y - overviewBodyTop)
-	layout := buildOverviewLayout(a.Overview.snapshot)
-	for i, box := range layout.boxes {
-		if contentRow >= box.start && contentRow <= box.end() {
-			if i != a.Overview.selected {
-				a.Overview.notice = ""
-			}
-			a.Overview.selected = i
-			a.Overview.selectedID = a.Overview.snapshot.Projects[i].ID
-			a.overviewEnsureSelectedVisible()
-			return
+	grid := a.currentOverviewGrid()
+	if idx := grid.hitCard(x, contentRow); idx >= 0 {
+		if idx != a.Overview.selected {
+			a.Overview.notice = ""
 		}
+		a.Overview.selected = idx
+		a.Overview.selectedID = a.Overview.snapshot.Projects[idx].ID
+		a.overviewEnsureSelectedVisible()
 	}
 }
 
@@ -698,10 +884,18 @@ func (a *App) handleOverviewKey(key string) {
 		a.closeOverview()
 	case "q", "Q", "ctrl-c":
 		a.requestQuit()
-	case "up", "k", "K", "shift-tab":
+	case "left", "h", "H", "shift-tab":
 		a.overviewSelectBy(-1)
-	case "down", "j", "J", "tab":
+	case "right", "l", "L", "tab":
 		a.overviewSelectBy(1)
+	case "up", "k", "K":
+		a.overviewMoveVertical(-1)
+	case "down", "j", "J":
+		a.overviewMoveVertical(1)
+	case " ":
+		a.toggleOverviewPin()
+	case "s", "S":
+		a.setOverviewSort(nextOverviewSortMode(a.overviewPrefs.Sort))
 	case "pgup", "ctrl-b":
 		a.scrollOverviewWithSelection(-a.overviewPageStep())
 	case "pgdn", "ctrl-f":
@@ -719,8 +913,8 @@ func (a *App) handleOverviewKey(key string) {
 		}
 	case "end":
 		if a.Overview != nil {
-			layout := buildOverviewLayout(a.Overview.snapshot)
-			a.Overview.scroll = max(0, layout.totalRows-a.overviewBodyHeight())
+			grid := a.currentOverviewGrid()
+			a.Overview.scroll = max(0, grid.totalRows-a.overviewBodyHeight())
 			if a.Overview.hasSnapshot && len(a.Overview.snapshot.Projects) > 0 {
 				last := len(a.Overview.snapshot.Projects) - 1
 				if a.Overview.selected != last {

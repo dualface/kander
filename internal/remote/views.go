@@ -33,6 +33,40 @@ func (s *Session) cachePath() string {
 
 func (s *Session) Location(task string) string { return location(s, task) }
 
+func TaskSummaryFromAPI(item api.TaskSummary, observedAt, now time.Time) board.TaskSummary {
+	summary := board.TaskSummary{
+		Flow:         item.Flow,
+		HandoffTo:    item.HandoffTo,
+		Difficulty:   item.Difficulty,
+		Risk:         item.Risk,
+		Scale:        item.Scale,
+		TaskID:       item.TaskID,
+		Title:        item.Title,
+		State:        item.State,
+		Kind:         item.Kind,
+		Type:         item.Type,
+		TaskGroup:    item.TaskGroup,
+		Owner:        item.Owner,
+		Submitter:    item.Submitter,
+		Request:      item.Request,
+		Assignee:     item.Assignee,
+		DecisionMode: item.DecisionMode,
+		CreatedAt:    item.CreatedAt,
+		StartedAt:    item.StartedAt,
+		CompletedAt:  item.CompletedAt,
+		Time:         item.Time,
+		Result:       item.Result,
+	}
+	if item.Claim != nil {
+		summary.ClaimStatus, summary.ClaimClientID = item.Claim.Status, item.Claim.ClientID
+		if item.Claim.Observation != nil || item.Claim.Status == api.ClaimLost || item.Claim.Status == api.ClaimLapsed {
+			agent := ClaimAgent(item.Claim, observedAt, now)
+			summary.AgentObservation = &agent
+		}
+	}
+	return summary
+}
+
 func (s *Session) ListView(ctx context.Context, allowStale bool) (board.BoardView, error) {
 	list, err := s.Project.List(ctx, "")
 	observed, stale := time.Now(), false
@@ -64,27 +98,17 @@ func (s *Session) ListView(ctx context.Context, allowStale bool) (board.BoardVie
 	if stale {
 		view.Warnings = append(view.Warnings, config.Text("remote.stale_snapshot", view.GeneratedAt))
 	}
+	now := time.Now()
 	for _, item := range list.Tasks {
-		summary := board.TaskSummary{Flow: item.Flow, HandoffTo: item.HandoffTo,
-			Difficulty: item.Difficulty, Risk: item.Risk, Scale: item.Scale,
-			TaskID: item.TaskID, Title: item.Title, State: item.State, Kind: item.Kind, Type: item.Type, TaskGroup: item.TaskGroup,
-			Owner: item.Owner, Submitter: item.Submitter, Request: item.Request, Assignee: item.Assignee, DecisionMode: item.DecisionMode, CreatedAt: item.CreatedAt, StartedAt: item.StartedAt,
-			CompletedAt: item.CompletedAt, Time: item.Time, Result: item.Result,
+		summary := TaskSummaryFromAPI(item, list.ObservedAt, now)
+		if stale && summary.AgentObservation != nil {
+			summary.AgentObservation.Status = "unknown"
+			summary.AgentObservation.RuntimeState = "unknown"
+			summary.AgentObservation.Valid = false
+			summary.AgentObservation.Reason = config.Text("remote.stale_label")
 		}
-		if item.Claim != nil {
-			summary.ClaimStatus, summary.ClaimClientID = item.Claim.Status, item.Claim.ClientID
-			if item.Claim.Observation != nil || item.Claim.Status == api.ClaimLost || item.Claim.Status == api.ClaimLapsed {
-				agent := ClaimAgent(item.Claim, list.ObservedAt, time.Now())
-				if stale {
-					agent.Status, agent.RuntimeState, agent.Valid = "unknown", "unknown", false
-					agent.Reason = config.Text("remote.stale_label")
-				}
-				summary.AgentObservation = &agent
-			}
-
-			if !stale && s.SceneIsLocal(item.TaskID, item.Claim, item.Window, item.Session) {
-				summary.Session, summary.Window = item.Session, item.Window
-			}
+		if !stale && item.Claim != nil && s.SceneIsLocal(item.TaskID, item.Claim, item.Window, item.Session) {
+			summary.Session, summary.Window = item.Session, item.Window
 		}
 		view.Tasks = append(view.Tasks, summary)
 	}

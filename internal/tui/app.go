@@ -59,6 +59,8 @@ type App struct {
 	GetBoardCtx        func(context.Context) (BoardPayload, error)
 	GetTaskCtx         func(context.Context, string) (Task, error)
 	GetOverviewCtx     func(context.Context) (OverviewSnapshot, error)
+	ReadOverviewPrefs  func() ([]byte, bool, error)
+	WriteOverviewPrefs func([]byte) error
 	OpenProjectSession func(ctx context.Context, root, expectedProjectID, expectedServerURL string) (*remote.Session, []string, error)
 	ChangeWorkDir      func(string) error
 	CopyFn             copyFn
@@ -211,6 +213,8 @@ type App struct {
 	detailReadCancel  context.CancelFunc
 
 	Overview             *overviewState
+	overviewPrefs        overviewPrefs
+	overviewPrefsDirty   bool
 	overviewInstance     uint64
 	overviewReadSeq      uint64
 	overviewInFlightSeq  uint64

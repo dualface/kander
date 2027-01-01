@@ -1,0 +1,285 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/testassert"
+)
+
+func TestOverviewGridColumnsAtWidths98_80_44(t *testing.T) {
+	testassert.Eq(t, overviewGridColumns(98), 3, "width 98 must fit 3 cards per row")
+	testassert.Eq(t, overviewGridColumns(80), 2, "width 80 must fit 2 cards per row")
+	testassert.Eq(t, overviewGridColumns(44), 1, "width 44 must fit 1 card per row")
+	testassert.Eq(t, overviewGridColumns(20), 1, "narrow width must still fit at least 1 card per row")
+
+	projects := []OverviewProject{
+		{ID: "p1", Name: "alpha"},
+		{ID: "p2", Name: "beta"},
+		{ID: "p3", Name: "gamma"},
+		{ID: "p4", Name: "delta"},
+	}
+	for _, tc := range []struct {
+		width int
+		cols  int
+	}{
+		{98, 3},
+		{80, 2},
+		{44, 1},
+	} {
+		grid := buildOverviewGrid(projects, defaultOverviewPrefs(), tc.width)
+		testassert.Eq(t, grid.cols, tc.cols)
+		testassert.Eq(t, len(grid.cardRows[0]), tc.cols)
+		for _, card := range grid.cards {
+			testassert.True(t, card.width >= overviewCardMinWidth, "width=%d card width=%d < %d", tc.width, card.width, overviewCardMinWidth)
+			testassert.Eq(t, card.height, overviewCardHeight)
+		}
+		if tc.cols > 1 {
+			testassert.Eq(t, grid.cards[1].x-(grid.cards[0].x+grid.cards[0].width), 1, "adjacent cards must have 1-col gap")
+		}
+	}
+}
+
+func TestOverviewCard32ColThreeDigitCountsAcrossFiveLocales(t *testing.T) {
+	snap := OverviewSnapshot{
+		GeneratedAt:  time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		BacklogCount: 999,
+		TodoCount:    888,
+		WorkingCount: 777,
+		ReviewCount:  666,
+		Projects: []OverviewProject{
+			{
+				ID:           "p1",
+				Name:         "demo-proj",
+				Current:      true,
+				BacklogCount: 999,
+				TodoCount:    888,
+				WorkingCount: 777,
+				ReviewCount:  666,
+				BlockedCount: 12,
+			},
+		},
+	}
+
+	for _, lang := range []string{"en", "cn", "tw", "ja", "ko"} {
+		app := newOverviewTestApp(t, nil)
+		config.BindConfigLanguage(&config.Config{Language: lang})
+		app.Context = tuiPageContext()
+		app.Width, app.Height = 32, 16
+		app.GetOverviewCtx = func(context.Context) (OverviewSnapshot, error) { return snap, nil }
+		app.HandleKey("p")
+		app.applyWork(runSingleCmd(t, app.takePending()).(workMsg).payload)
+
+		rendered := app.View()
+		for _, line := range strings.Split(rendered, "\n") {
+			testassert.True(t, ansi.StringWidth(line) <= 32, "lang=%s line overflowed 32 cols: %q", lang, ansi.Strip(line))
+		}
+		plain := ansi.Strip(rendered)
+		testassert.Contains(t, plain, "999", "lang=%s must display full 3-digit backlog count", lang)
+		testassert.Contains(t, plain, "888", "lang=%s must display full 3-digit todo count", lang)
+		testassert.Contains(t, plain, "777", "lang=%s must display full 3-digit working count", lang)
+		testassert.Contains(t, plain, "666", "lang=%s must display full 3-digit review count", lang)
+		testassert.Contains(t, plain, "!12", "lang=%s must display blocked count", lang)
+	}
+}
+
+func TestOverviewFourSortModesWithTiesFailuresAndEmpty(t *testing.T) {
+	tOld := time.Date(2027, 1, 1, 8, 0, 0, 0, time.UTC)
+	tMid := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	tNew := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	base := []OverviewProject{
+		{ID: "p-empty", Name: "aaa-empty"},
+		{ID: "p-fail", Name: "bbb-fail", Err: "timeout"},
+		{ID: "p-unstarted", Name: "ccc-unstarted", BacklogCount: 5, TodoCount: 2, LastActivity: tNew},
+		{ID: "p-tie-b", Name: "ddd-tie-b", WorkingCount: 2, BacklogCount: 1, LastActivity: tOld},
+		{ID: "p-tie-a", Name: "ddd-tie-a", WorkingCount: 2, BacklogCount: 1, LastActivity: tOld},
+		{ID: "p-in-flight-more-unstarted", Name: "eee-more-unstarted", WorkingCount: 1, ReviewCount: 1, BacklogCount: 4, LastActivity: tMid},
+		{ID: "p-top-flight", Name: "fff-top", WorkingCount: 3, LastActivity: tMid},
+	}
+
+	orderFor := func(mode overviewSortMode) []string {
+		items := append([]OverviewProject(nil), base...)
+		sortOverviewProjects(items, overviewPrefs{Sort: mode})
+		ids := make([]string, len(items))
+		for i, p := range items {
+			ids[i] = p.ID
+		}
+		return ids
+	}
+
+	testassert.DeepEq(t, orderFor(overviewSortInFlight), []string{
+		"p-top-flight",
+		"p-in-flight-more-unstarted",
+		"p-tie-a",
+		"p-tie-b",
+		"p-unstarted",
+		"p-fail",
+		"p-empty",
+	}, "in_flight sort order mismatch")
+
+	testassert.DeepEq(t, orderFor(overviewSortUnstarted), []string{
+		"p-unstarted",
+		"p-in-flight-more-unstarted",
+		"p-tie-a",
+		"p-tie-b",
+		"p-top-flight",
+		"p-fail",
+		"p-empty",
+	}, "unstarted sort order mismatch")
+
+	testassert.DeepEq(t, orderFor(overviewSortRecent), []string{
+		"p-unstarted",
+		"p-in-flight-more-unstarted",
+		"p-top-flight",
+		"p-tie-a",
+		"p-tie-b",
+		"p-fail",
+		"p-empty",
+	}, "recent sort order mismatch")
+
+	testassert.DeepEq(t, orderFor(overviewSortName), []string{
+		"p-empty",
+		"p-fail",
+		"p-unstarted",
+		"p-tie-a",
+		"p-tie-b",
+		"p-in-flight-more-unstarted",
+		"p-top-flight",
+	}, "name sort order mismatch")
+}
+
+func TestOverviewRecentActivityUsesAllTaskTimestamps(t *testing.T) {
+	now := time.Date(2027, 1, 1, 15, 0, 0, 0, time.UTC)
+	src := &stubOverviewSource{
+		projects: []api.Project{
+			{ID: "p-done-recent", Name: "done-recent"},
+			{ID: "p-older-working", Name: "older-working"},
+		},
+		pages: map[string][]api.TaskList{
+			"p-done-recent": {{
+				ObservedAt: now,
+				Tasks: []api.TaskSummary{
+					{TaskID: "t1", State: "done", CreatedAt: "2027-01-01 09:00", CompletedAt: "2027-01-01 14:30"},
+				},
+			}},
+			"p-older-working": {{
+				ObservedAt: now,
+				Tasks: []api.TaskSummary{
+					{TaskID: "t2", State: "working", CreatedAt: "2027-01-01 08:00", StartedAt: "2027-01-01 11:00"},
+				},
+			}},
+		},
+	}
+
+	snap, err := loadServerOverview(t.Context(), src, "", "http://127.0.0.1:7979", func() time.Time { return now })
+	testassert.NoErr(t, err)
+	sortOverviewProjects(snap.Projects, overviewPrefs{Sort: overviewSortRecent})
+	testassert.Eq(t, snap.Projects[0].ID, "p-done-recent", "recent activity must consider completed_at of done tasks too")
+	testassert.Eq(t, snap.Projects[0].WorkingCount, 0)
+	testassert.Eq(t, len(snap.Projects[0].Tasks), 0)
+}
+
+func TestOverviewPinGroupsSortCycleAndSortBarClick(t *testing.T) {
+	snap := OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects: []OverviewProject{
+			{ID: "p-1", Name: "alpha", WorkingCount: 3},
+			{ID: "p-2", Name: "beta", BacklogCount: 5},
+			{ID: "p-3", Name: "gamma"},
+		},
+	}
+
+	app := openOverviewWithSnapshot(t, 98, 24, snap)
+	plain := ansi.Strip(app.View())
+	testassert.NotContains(t, plain, "Pinned", "no group headers when nothing is pinned")
+	testassert.NotContains(t, plain, "Other", "no group headers when nothing is pinned")
+
+	app.HandleKey("right")
+	app.HandleKey("right")
+	sel, _ := app.overviewSelectedProject()
+	testassert.Eq(t, sel.ID, "p-3")
+
+	app.HandleKey(" ")
+	sel, _ = app.overviewSelectedProject()
+	testassert.Eq(t, sel.ID, "p-3", "Space pin must keep the same project selected")
+	testassert.Eq(t, app.Overview.selected, 0, "pinned project must move to pinned group at front")
+
+	plain = ansi.Strip(app.View())
+	testassert.Contains(t, plain, "Pinned 1")
+	testassert.Contains(t, plain, "Other 2")
+	testassert.Contains(t, plain, overviewPinnedMarker)
+
+	app.HandleKey(" ")
+	sel, _ = app.overviewSelectedProject()
+	testassert.Eq(t, sel.ID, "p-3", "Space unpin must keep the same project selected")
+	plain = ansi.Strip(app.View())
+	testassert.NotContains(t, plain, "Pinned 1")
+
+	app.HandleKey("s")
+	testassert.Eq(t, app.overviewPrefs.Sort, overviewSortUnstarted)
+	app.HandleKey("s")
+	testassert.Eq(t, app.overviewPrefs.Sort, overviewSortRecent)
+	app.HandleKey("s")
+	testassert.Eq(t, app.overviewPrefs.Sort, overviewSortName)
+	app.HandleKey("s")
+	testassert.Eq(t, app.overviewPrefs.Sort, overviewSortInFlight)
+
+	_, hits := layoutOverviewSortBar(98, app.overviewPrefs.Sort)
+	testassert.Eq(t, len(hits), 4)
+	nameHit := hits[3]
+	app.HandleMouse(nameHit.start+1, overviewSortRow, mouseBtn1Pressed)
+	app.HandleMouse(nameHit.start+1, overviewSortRow, mouseBtn1Released)
+	testassert.Eq(t, app.overviewPrefs.Sort, overviewSortName, "clicking sort mode label must select it directly")
+}
+
+func TestOverviewGrid2DNavigationShorterRowClamping(t *testing.T) {
+	snap := OverviewSnapshot{
+		GeneratedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		Projects: []OverviewProject{
+			{ID: "p0", Name: "p0", WorkingCount: 5},
+			{ID: "p1", Name: "p1", WorkingCount: 4},
+			{ID: "p2", Name: "p2", WorkingCount: 3},
+			{ID: "p3", Name: "p3", WorkingCount: 2},
+			{ID: "p4", Name: "p4", WorkingCount: 1},
+		},
+	}
+
+	app := openOverviewWithSnapshot(t, 98, 24, snap)
+	grid := app.currentOverviewGrid()
+	testassert.Eq(t, grid.cols, 3)
+	testassert.Eq(t, len(grid.cardRows), 2)
+	testassert.Eq(t, len(grid.cardRows[0]), 3)
+	testassert.Eq(t, len(grid.cardRows[1]), 2)
+
+	app.HandleKey("right")
+	app.HandleKey("right")
+	testassert.Eq(t, app.Overview.selected, 2)
+
+	app.HandleKey("down")
+	testassert.Eq(t, app.Overview.selected, 4, "moving down from col 2 to shorter 2-card row must clamp to last card")
+
+	app.HandleKey("down")
+	testassert.Eq(t, app.Overview.selected, 4, "down at last row must not wrap")
+
+	app.HandleKey("up")
+	testassert.Eq(t, app.Overview.selected, 1, "moving up from col 1 must land on col 1 of upper row")
+
+	app.HandleKey("up")
+	testassert.Eq(t, app.Overview.selected, 1, "up at first row must not wrap")
+
+	app.HandleKey("l")
+	testassert.Eq(t, app.Overview.selected, 2)
+	app.HandleKey("h")
+	testassert.Eq(t, app.Overview.selected, 1)
+	app.HandleKey("j")
+	testassert.Eq(t, app.Overview.selected, 4)
+	app.HandleKey("k")
+	testassert.Eq(t, app.Overview.selected, 1)
+}
