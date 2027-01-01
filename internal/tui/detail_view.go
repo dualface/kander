@@ -221,7 +221,13 @@ func (a *App) renderDetailView() string {
 }
 
 func (a *App) renderDetailStatusBar(p palette, w int, task Task) string {
+	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
+		return styleFor("footer", p).Render(padLine(" "+clipText(a.displayNotice(), max(0, w-1)), w))
+	}
 	if notice := a.transientNotice(); notice != "" {
+		if restartBanner, hasRestart := a.autoRestartStatus(); hasRestart {
+			return renderNoticeFooterWithRestart(styleFor("footer", p), " "+notice, restartBanner, w)
+		}
 		return styleFor("footer", p).Render(padLine(" "+clipText(notice, max(0, w-1)), w))
 	}
 	segments := []string{"KANDER"}

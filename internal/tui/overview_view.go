@@ -530,12 +530,19 @@ func renderOverviewFooterMessage(footerStyle lipgloss.Style, left, right string,
 func (a *App) renderOverviewFooter(p palette, st *overviewState, totalRows, bodyHeight, w int) string {
 	footerStyle := styleFor("footer", p)
 	shortRight := t("tui.overview_footer_hint_short") + " "
+	restartBanner, hasRestart := a.autoRestartStatus()
 	if st.switching != nil {
 		left := " " + t("tui.overview_switching", st.switching.name)
+		if hasRestart {
+			return renderNoticeFooterWithRestart(footerStyle, left, restartBanner, w)
+		}
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
 	if st.notice != "" {
 		left := " " + st.notice
+		if hasRestart {
+			return renderNoticeFooterWithRestart(footerStyle, left, restartBanner, w)
+		}
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
 	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
@@ -543,6 +550,9 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, totalRows, body
 	}
 	if st.hasSnapshot && st.err != "" {
 		left := " " + t("tui.overview_refresh_failed", st.err)
+		if hasRestart {
+			return renderNoticeFooterWithRestart(footerStyle, left, restartBanner, w)
+		}
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
 
@@ -554,7 +564,7 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, totalRows, body
 	}
 	left := " " + strings.Join(segments, "  "+a.Glyphs["vbar"]+"  ")
 	right := t("tui.overview_footer_hint") + " "
-	if restartBanner, hasRestart := a.autoRestartStatus(); hasRestart {
+	if hasRestart {
 		right = restartBanner.full + " | " + shortRight
 		if displayWidth(right) > w {
 			right = restartBanner.full + " "

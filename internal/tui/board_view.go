@@ -121,9 +121,34 @@ func compactStamp(value string) string {
 	return value
 }
 
+func renderNoticeFooterWithRestart(footerStyle lipgloss.Style, left string, restart autoRestartStatusText, w int) string {
+	right := restart.full + " "
+	if displayWidth(left)+1+displayWidth(right) <= w {
+		gap := w - displayWidth(left) - displayWidth(right)
+		return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
+	}
+	right = restart.short + " "
+	if displayWidth(left)+1+displayWidth(right) <= w {
+		gap := w - displayWidth(left) - displayWidth(right)
+		return footerStyle.Render(padLine(left+strings.Repeat(" ", gap)+right, w))
+	}
+	if displayWidth(right) <= w {
+		clipped := clipText(left, max(0, w-displayWidth(right)-1))
+		gap := max(0, w-displayWidth(clipped)-displayWidth(right))
+		return footerStyle.Render(padLine(clipped+strings.Repeat(" ", gap)+right, w))
+	}
+	return footerStyle.Render(padLine(clipText(left, w), w))
+}
+
 func (a *App) renderStatusBar(p palette, w, visible int) string {
 	a.statusHits = nil
+	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
+		return styleFor("footer", p).Render(padLine(" "+clipText(a.displayNotice(), max(0, w-1)), w))
+	}
 	if notice := a.transientNotice(); notice != "" {
+		if restartBanner, hasRestart := a.autoRestartStatus(); hasRestart {
+			return renderNoticeFooterWithRestart(styleFor("footer", p), " "+notice, restartBanner, w)
+		}
 		return styleFor("footer", p).Render(padLine(" "+clipText(notice, max(0, w-1)), w))
 	}
 	brand := "KANDER"

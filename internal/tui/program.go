@@ -134,6 +134,12 @@ func (p program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		p.app.probeTick()
 		return p, tea.Batch(tickCmd(), p.app.takePending())
+	case autoRestartJitterMsg:
+		p.app.handleAutoRestartJitter(event)
+		if !p.app.Running {
+			return p, tea.Quit
+		}
+		return p, p.app.takePending()
 	case shellDoneMsg:
 		return p, p.app.takePending()
 	case workMsg:

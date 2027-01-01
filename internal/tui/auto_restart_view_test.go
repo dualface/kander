@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -216,4 +217,108 @@ func TestAutoRestartNarrowStatusBarAllLocalesIncludingJapanese(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAutoRestartProgramJitterTimerFiresAtExactDelay(t *testing.T) {
+	home := t.TempDir()
+	app, now := newAutoRestartTestApp(t, autoRestartConfig{
+		ClientHome:     home,
+		RunningVersion: "2.1.0",
+		Mode:           autoRestartModeExec,
+	})
+	app.autoRestart.jitter = func() time.Duration { return 450 * time.Millisecond }
+	app.autoRestart.ready = &readyRestart{
+		Executable:    filepath.Join(home, "kander"),
+		TargetVersion: "2.1.1",
+	}
+
+	prog := program{app: app}
+	_, cmd := prog.Update(tickMsg(*now))
+	testassert.NotNil(t, cmd)
+	testassert.True(t, app.Running, "first idle tick must schedule 450ms timer instead of quitting")
+	testassert.False(t, app.autoRestart.draining)
+	testassert.False(t, app.autoRestart.jitterQueued, "takePending must consume queued jitter timer")
+	scheduledSeq := app.autoRestart.jitterSeq
+	testassert.True(t, scheduledSeq > 0)
+
+	*now = now.Add(200 * time.Millisecond)
+	_, _ = prog.Update(tickMsg(*now))
+	testassert.True(t, app.Running, "+200ms tick must still wait for 450ms stagger")
+	testassert.False(t, app.autoRestart.draining)
+
+	*now = now.Add(200 * time.Millisecond)
+	_, _ = prog.Update(tickMsg(*now))
+	testassert.True(t, app.Running, "+400ms tick must still wait for 450ms stagger")
+	testassert.False(t, app.autoRestart.draining)
+
+	*now = now.Add(50 * time.Millisecond)
+	_, quitCmd := prog.Update(autoRestartJitterMsg{seq: scheduledSeq})
+	testassert.False(t, app.Running, "+450ms jitter message must enter exit without waiting for +600ms tick")
+	testassert.NotNil(t, app.pendingRestartExec)
+	testassert.NotNil(t, quitCmd)
+}
+
+func TestAutoRestartSearchAndOverviewSwitchFooters(t *testing.T) {
+	preserveLanguageSelection(t)
+	config.BindConfigLanguage(&config.Config{Language: "en"})
+	home := t.TempDir()
+
+	t.Run("board search preserves search help and shows deferred restart notice", func(t *testing.T) {
+		app, _ := newAutoRestartTestApp(t, autoRestartConfig{
+			ClientHome:     home,
+			RunningVersion: "2.1.0",
+			Mode:           autoRestartModeExec,
+		})
+		app.Width, app.Height = 80, 24
+		app.autoRestart.ready = &readyRestart{
+			Executable:    filepath.Join(home, "kander"),
+			TargetVersion: "2.1.1",
+		}
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+		testassert.True(t, app.Searching)
+
+		footer := lastViewLine(app.View())
+		testassert.False(t, displayWidth(footer) > 80, "search footer overflow: %q", footer)
+		testassert.Contains(t, footer, app.Context.SearchHelp, "search help missing: %q", footer)
+		testassert.Contains(t, footer, "↻ v2.1.1 ready · restarts when idle", "deferred notice missing during search: %q", footer)
+	})
+
+	t.Run("overview async switch preserves switching progress and shows deferred restart notice", func(t *testing.T) {
+		app, _ := newAutoRestartTestApp(t, autoRestartConfig{
+			ClientHome:     home,
+			RunningVersion: "2.1.0",
+			Mode:           autoRestartModeExec,
+		})
+		app.Width, app.Height = 80, 24
+		app.autoRestart.ready = &readyRestart{
+			Executable:    filepath.Join(home, "kander"),
+			TargetVersion: "2.1.1",
+		}
+		app.OpenProjectSession = func(ctx context.Context, _, _, _ string) (*remote.Session, []string, error) {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		}
+		app.openOverview()
+		app.Overview.hasSnapshot = true
+		app.Overview.loading = false
+		app.Overview.snapshot = OverviewSnapshot{
+			ServerURL: "http://127.0.0.1:1",
+			Projects: []OverviewProject{
+				{ID: "p-1", Name: "Alpha", Current: true},
+				{ID: "p-2", Name: "Beta", LocalRoot: home},
+			},
+		}
+		app.Overview.selected = 1
+		app.Overview.selectedID = "p-2"
+
+		app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		testassert.NotNil(t, app.Overview.switching)
+		testassert.NotNil(t, app.overviewSwitchCancel)
+		defer app.cancelOverviewSwitch()
+
+		footer := lastViewLine(app.View())
+		testassert.False(t, displayWidth(footer) > 80, "switch footer overflow: %q", footer)
+		testassert.Contains(t, footer, "Switching to Beta", "switching progress missing: %q", footer)
+		testassert.Contains(t, footer, "↻ v2.1.1 ready · restarts when idle", "deferred notice missing during switch: %q", footer)
+	})
 }
