@@ -20,6 +20,9 @@ func defaultHandoff(dest string, argv, env []string) error {
 		args = argv[1:]
 	}
 	cmd := exec.Command(dest, args...)
+	if len(argv) > 0 {
+		cmd.Args = argv
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

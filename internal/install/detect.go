@@ -307,7 +307,7 @@ func ProbeBinaryVersion(ctx context.Context, path string) (string, error) {
 		return "", fmt.Errorf("probe binary version %q: %w", path, err)
 	}
 	line, _, _ := strings.Cut(string(out), "\n")
-	line = strings.TrimSpace(line)
+	line = strings.TrimSuffix(line, "\r")
 	version, ok := strings.CutPrefix(line, "kander ")
 	if !ok {
 		return "", fmt.Errorf("probe binary version %q: unexpected version output %q", path, line)

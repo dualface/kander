@@ -3,6 +3,7 @@
 package install
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -152,11 +153,21 @@ func TestDefaultHandoffWindowsSignalMaskExitAndStartError(t *testing.T) {
 	code := `package main
 
 import (
+	"encoding/json"
 	"os"
 	"strconv"
 )
 
 func main() {
+	if out := os.Getenv("KANDER_TEST_HANDOFF_ARGS_FILE"); out != "" {
+		data, err := json.Marshal(os.Args)
+		if err != nil {
+			os.Exit(98)
+		}
+		if err := os.WriteFile(out, data, 0o600); err != nil {
+			os.Exit(97)
+		}
+	}
 	if len(os.Args) > 1 {
 		if n, err := strconv.Atoi(os.Args[1]); err == nil {
 			os.Exit(n)
@@ -210,6 +221,28 @@ func main() {
 		testassert.Eq(t, exitCode, 42)
 		testassert.DeepEq(t, notified, []os.Signal{os.Interrupt})
 		testassert.True(t, notifyCh != nil && notifyCh == stopCh, "signal.Stop did not receive notified channel")
+	})
+
+	t.Run("preserves explicit argv[0] via HandoffProcess", func(t *testing.T) {
+		argsFile := filepath.Join(dir, "args.json")
+		t.Setenv("KANDER_TEST_HANDOFF_ARGS_FILE", argsFile)
+		var exitCalled bool
+		var exitCode int
+		handoffExit = func(code int) {
+			exitCalled = true
+			exitCode = code
+		}
+		handoffSignalNotify = signal.Notify
+		handoffSignalStop = signal.Stop
+		err := HandoffProcess(helper, []string{"handoff-alias", "tui"}, nil)
+		testassert.NoErr(t, err)
+		testassert.True(t, exitCalled, "expected handoffExit to be called")
+		testassert.Eq(t, exitCode, 0)
+		raw, err := os.ReadFile(argsFile)
+		testassert.NoErr(t, err)
+		var gotArgs []string
+		testassert.NoErr(t, json.Unmarshal(raw, &gotArgs))
+		testassert.DeepEq(t, gotArgs, []string{"handoff-alias", "tui"})
 	})
 
 	t.Run("returns start error without exiting parent", func(t *testing.T) {

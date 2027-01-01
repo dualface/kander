@@ -130,6 +130,7 @@ func TestProbeBinaryVersion(t *testing.T) {
 		exit string
 	}{
 		{name: "missing kander prefix", out: "v2.4.0\n", exit: "0"},
+		{name: "leading whitespace before kander prefix", out: " kander v2.4.0\n", exit: "0"},
 		{name: "missing space after kander", out: "kanderv2.4.0\n", exit: "0"},
 		{name: "empty version after prefix", out: "kander   \r\n", exit: "0"},
 		{name: "empty stdout", out: "", exit: "0"},
