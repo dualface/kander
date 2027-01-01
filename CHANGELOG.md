@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.1.2 — 2027-01-01
+
+- Task lists — Fixed completed cards appearing below much older ones in the terminal and `kander list`. Boards created before v2.0.0-beta.25 kept outdated sort positions for review, done, archived and trash cards. The server corrects them when it opens each board; card content and revisions do not change. Restart the server after upgrading to apply the fix.
+- Terminal — After the local worker upgrades, an open `kander` terminal restarts into the new version in the same window once you are idle. It restores the current view, selected card, search, reading position and unsent chat draft. While you are typing, a dialog is open or work is in progress, the status bar shows that the new version is ready. This starts with upgrades from v2.1.2.
+- Windows — Microsoft Store installs show a reminder to restart `kander` instead of restarting automatically. Other installs do the same after five automatic restarts in a row.
+- Homebrew — A running worker now detects a `brew upgrade` and switches to the new version by itself.
+- Windows upgrades — Installing a new version no longer fails when the previous executable is still in use from an earlier upgrade. Leftover copies are removed once they are no longer in use.
+
 ## v2.1.1 — 2027-01-01
 
 - Reviews — When only PMQA or Security needs to run, combined mode now uses the combined reviewer, model and reasoning effort for the task size. Only the requested role runs and appears in the review record. The terminal and Web workflow charts show the same settings.
