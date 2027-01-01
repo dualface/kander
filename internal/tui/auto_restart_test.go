@@ -225,7 +225,15 @@ func TestAutoRestartProbeGuardrailsBackoffAndQuitCancel(t *testing.T) {
 		Mode:           autoRestartModeExec,
 	})
 	step := 0
+	statCalls := 0
+	inspectCalls := 0
+	probeCalls := 0
+	app.autoRestart.statWorkerRecord = func(h string) (os.FileInfo, error) {
+		statCalls++
+		return defaultStatWorkerRecord(h)
+	}
 	app.autoRestart.inspectWorker = func(string) (remote.WorkerStatus, error) {
+		inspectCalls++
 		return remote.WorkerStatus{
 			Run:         remote.WorkerRunning,
 			RecordState: remote.WorkerRecordRecorded,
@@ -239,6 +247,7 @@ func TestAutoRestartProbeGuardrailsBackoffAndQuitCancel(t *testing.T) {
 		return exeA, nil
 	}
 	app.autoRestart.probeVersion = func(context.Context, string) (string, error) {
+		probeCalls++
 		switch step {
 		case 1:
 			return "", errors.New("probe failed")
@@ -254,6 +263,7 @@ func TestAutoRestartProbeGuardrailsBackoffAndQuitCancel(t *testing.T) {
 	testassert.True(t, app.Running, "mismatched executable must not quit")
 	testassert.Nil(t, app.autoRestart.ready)
 	testassert.Eq(t, app.autoRestart.nextRetryAt, now.Add(5*time.Second))
+	testassert.Eq(t, inspectCalls, 1)
 
 	*now = now.Add(4 * time.Second)
 	app.autoRestartTick()
@@ -265,6 +275,7 @@ func TestAutoRestartProbeGuardrailsBackoffAndQuitCancel(t *testing.T) {
 	testassert.True(t, runAutoRestartCmd(t, app))
 	testassert.True(t, app.Running, "probe error must not quit")
 	testassert.Eq(t, app.autoRestart.nextRetryAt, now.Add(15*time.Second))
+	testassert.Eq(t, inspectCalls, 1, "unchanged worker.json retry must not re-run InspectWorker")
 
 	step = 2
 	*now = now.Add(15 * time.Second)
@@ -272,15 +283,29 @@ func TestAutoRestartProbeGuardrailsBackoffAndQuitCancel(t *testing.T) {
 	testassert.True(t, runAutoRestartCmd(t, app))
 	testassert.True(t, app.Running, "probed version older than worker must not quit")
 	testassert.Eq(t, app.autoRestart.nextRetryAt, now.Add(60*time.Second))
+	testassert.Eq(t, inspectCalls, 1)
+
+	statsBeforeBackoff := statCalls
+	probesBeforeBackoff := probeCalls
+	*now = now.Add(2500 * time.Millisecond)
+	app.autoRestartTick()
+	testassert.False(t, runAutoRestartCmd(t, app), "must stay in 60s backoff at +2.5s")
+	testassert.Eq(t, statCalls, statsBeforeBackoff+1, "stat must keep running every 2.5s during 60s backoff")
+	testassert.Eq(t, inspectCalls, 1)
+
+	*now = now.Add(2500 * time.Millisecond)
+	app.autoRestartTick()
+	testassert.False(t, runAutoRestartCmd(t, app), "must stay in 60s backoff at +5s")
+	testassert.Eq(t, statCalls, statsBeforeBackoff+2, "stat must keep running at +5s during 60s backoff")
+	testassert.Eq(t, inspectCalls, 1)
+	testassert.Eq(t, probeCalls, probesBeforeBackoff)
 
 	step = 3
-	*now = now.Add(59 * time.Second)
-	app.autoRestartTick()
-	testassert.False(t, runAutoRestartCmd(t, app), "must wait for 60s backoff")
-
-	*now = now.Add(1 * time.Second)
+	*now = now.Add(55 * time.Second)
 	app.autoRestartTick()
 	testassert.True(t, runAutoRestartCmd(t, app))
+	testassert.Eq(t, inspectCalls, 1, "60s backoff expiry with unchanged worker.json must not re-run InspectWorker")
+	testassert.Eq(t, probeCalls, probesBeforeBackoff+1, "60s backoff expiry must retry binary probe")
 	testassert.NotNil(t, app.autoRestart.ready)
 	testassert.Eq(t, app.autoRestart.ready.TargetVersion, "2.1.2")
 
@@ -410,31 +435,52 @@ func TestAutoRestartJitterAndOSC11Drain(t *testing.T) {
 	home := t.TempDir()
 	cfg := autoRestartConfig{ClientHome: home, RunningVersion: "2.1.0", Mode: autoRestartModeExec}
 	app, now := newAutoRestartTestApp(t, cfg)
+	app.autoRestart.jitter = func() time.Duration { return 300 * time.Millisecond }
 	app.probe = newBackgroundProbe(backgroundProbePeriod, backgroundProbeTimeout, backgroundProbeHold, backgroundProbeStripGrace, true)
 	app.probe.enabled.Store(true)
-	app.probe.deadline.Store(now.Add(250 * time.Millisecond).UnixNano())
-	app.autoRestart.ready = &readyRestart{
-		Executable:    filepath.Join(home, "kander"),
-		TargetVersion: "2.1.1",
-		ReadyAt:       now.Add(300 * time.Millisecond),
-	}
 
+	app.Chat = &chatBox{}
+	app.autoRestart.probeInFlight = 1
+	app.applyAutoRestartProbe(autoRestartProbeResult{
+		seq:           1,
+		outcome:       autoRestartOutcomeReady,
+		executable:    filepath.Join(home, "kander"),
+		targetVersion: "2.1.1",
+	})
+	testassert.NotNil(t, app.autoRestart.ready)
+	testassert.True(t, app.autoRestart.ready.ReadyAt.IsZero(), "jitter must not start while Chat is open")
+
+	*now = now.Add(time.Second)
 	app.autoRestartTick()
-	testassert.True(t, app.Running, "must wait for jitter window")
+	testassert.True(t, app.Running)
+	testassert.False(t, app.autoRestart.draining)
+
+	app.Chat = nil
+	app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	*now = now.Add(autoRestartInputGrace)
+	app.probe.deadline.Store(now.Add(250 * time.Millisecond).UnixNano())
+	app.autoRestartTick()
+	testassert.True(t, app.Running, "first idle tick must start 300ms stagger instead of quitting")
+	testassert.False(t, app.autoRestart.draining, "first idle tick must not enter draining before stagger elapses")
 	testassert.False(t, app.probe.suspend.Load())
 
 	*now = now.Add(300 * time.Millisecond)
 	app.probe.deadline.Store(now.Add(250 * time.Millisecond).UnixNano())
 	app.autoRestartTick()
 	testassert.True(t, app.Running, "must wait for in-flight OSC 11 drain")
+	testassert.True(t, app.autoRestart.draining, "must enter draining after 300ms idle stagger")
 	testassert.True(t, app.probe.suspend.Load(), "must suspend new OSC 11 queries during drain")
 
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	app.autoRestartTick()
 	testassert.False(t, app.autoRestart.draining, "user input during drain must abort drain")
+	testassert.True(t, app.autoRestart.ready.ReadyAt.IsZero(), "user input must clear stagger timer")
 	testassert.False(t, app.probe.suspend.Load(), "aborting drain must re-enable OSC 11 probe")
 
 	*now = now.Add(autoRestartInputGrace)
+	app.autoRestartTick()
+	testassert.False(t, app.autoRestart.draining, "must stagger again after returning to idle")
+	*now = now.Add(300 * time.Millisecond)
 	app.probe.deadline.Store(now.Add(250 * time.Millisecond).UnixNano())
 	app.autoRestartTick()
 	testassert.True(t, app.Running)
@@ -447,13 +493,13 @@ func TestAutoRestartJitterAndOSC11Drain(t *testing.T) {
 	testassert.Eq(t, app.pendingRestartExec.TargetVersion, "2.1.1")
 
 	timeoutApp, tNow := newAutoRestartTestApp(t, cfg)
+	timeoutApp.autoRestart.jitter = func() time.Duration { return 0 }
 	timeoutApp.probe = newBackgroundProbe(backgroundProbePeriod, backgroundProbeTimeout, backgroundProbeHold, backgroundProbeStripGrace, true)
 	timeoutApp.probe.enabled.Store(true)
 	timeoutApp.probe.deadline.Store(tNow.Add(time.Second).UnixNano())
 	timeoutApp.autoRestart.ready = &readyRestart{
 		Executable:    filepath.Join(home, "kander"),
 		TargetVersion: "2.1.1",
-		ReadyAt:       *tNow,
 	}
 	timeoutApp.autoRestartTick()
 	testassert.True(t, timeoutApp.Running)
@@ -599,6 +645,8 @@ func TestAutoRestartStateSnapshotWriteRestoreCleanupAndDraftGuard(t *testing.T) 
 		app.chatDraft = ""
 		*nowPtr = nowPtr.Add(5 * time.Second)
 		app.autoRestartTick()
+		*nowPtr = nowPtr.Add(200 * time.Millisecond)
+		app.autoRestartTick()
 		testassert.False(t, app.Running, "write failure with empty chatDraft must allow quit")
 		testassert.NotNil(t, app.pendingRestartExec)
 		testassert.Eq(t, app.pendingRestartExec.StateFile, "")
@@ -704,7 +752,7 @@ func TestAutoRestartRunBootstrapLoopBreakerAndHandoffFallback(t *testing.T) {
 		testassert.Contains(t, st.full, "v2.1.1")
 		testassert.Contains(t, st.full, "restart kander")
 
-		res := runAutoRestartProbe(t.Context(), 1, app.autoRestart.cfg,
+		res := runAutoRestartProbe(t.Context(), 1, app.autoRestart.cfg, nil,
 			func(string) (remote.WorkerStatus, error) {
 				return remote.WorkerStatus{
 					Run:         remote.WorkerRunning,

@@ -233,6 +233,24 @@ func (a *App) renderDetailStatusBar(p palette, w int, task Task) string {
 	}
 	left := " " + strings.Join(segments, "  "+a.Glyphs["vbar"]+"  ")
 	right := a.Context.DetailStatusHelp + " "
+	if restartBanner, hasRestart := a.autoRestartStatus(); hasRestart {
+		right = restartBanner.full + " | " + a.Context.DetailStatusHelp + " "
+		if displayWidth(right) > w {
+			right = restartBanner.short + " | " + a.Context.DetailStatusHelp + " "
+		}
+		if displayWidth(right) > w {
+			right = restartBanner.short + " "
+		}
+		if displayWidth(right) > w {
+			right = clipText(restartBanner.short, max(0, w-1)) + " "
+		}
+		gap := w - displayWidth(left) - displayWidth(right)
+		if gap < 1 {
+			left = clipText(left, max(0, w-displayWidth(right)-1))
+			gap = max(0, w-displayWidth(left)-displayWidth(right))
+		}
+		return styleFor("footer", p).Render(padLine(left+strings.Repeat(" ", gap)+right, w))
+	}
 	gap := w - displayWidth(left) - displayWidth(right)
 	if gap < 1 {
 		return styleFor("footer", p).Render(padLine(clipText(left, w), w))

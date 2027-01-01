@@ -129,15 +129,23 @@ const (
 	autoRestartOutcomeNone autoRestartProbeOutcome = iota
 	autoRestartOutcomeManual
 	autoRestartOutcomeReady
-	autoRestartOutcomeRetry
+	autoRestartOutcomeRetryInspect
+	autoRestartOutcomeRetryVerify
 )
 
+type cachedWorkerTarget struct {
+	Version    string
+	Executable string
+}
+
 type autoRestartProbeResult struct {
-	seq           uint64
-	outcome       autoRestartProbeOutcome
-	executable    string
-	targetVersion string
-	err           error
+	seq              uint64
+	outcome          autoRestartProbeOutcome
+	executable       string
+	targetVersion    string
+	workerVersion    string
+	workerExecutable string
+	err              error
 }
 
 type autoRestartController struct {
@@ -151,15 +159,18 @@ type autoRestartController struct {
 	jitter           func() time.Duration
 	writeState       func(home string, state tuiRestartState) (string, error)
 
-	lastPollAt    time.Time
-	lastStat      os.FileInfo
-	hasStat       bool
-	probeQueued   bool
-	probeSeq      uint64
-	probeInFlight uint64
-	probeCancel   context.CancelFunc
+	lastPollAt      time.Time
+	lastStat        os.FileInfo
+	hasStat         bool
+	probeQueued     bool
+	probeVerifyOnly bool
+	probeSeq        uint64
+	probeInFlight   uint64
+	probeCancel     context.CancelFunc
 
-	retryPending bool
+	cachedWorker *cachedWorkerTarget
+	retryInspect bool
+	retryVerify  bool
 	retryAttempt int
 	nextRetryAt  time.Time
 
@@ -364,6 +375,7 @@ func (a *App) cancelAutoRestart() {
 		c.probeCancel = nil
 	}
 	c.probeQueued = false
+	c.probeVerifyOnly = false
 	c.probeInFlight = 0
 	c.probeSeq++
 	c.draining = false
@@ -391,8 +403,7 @@ func (a *App) autoRestartTick() {
 
 	if c.ready != nil {
 		if c.hasStat && !c.draining && !c.probeQueued && c.probeInFlight == 0 &&
-			(c.lastPollAt.IsZero() || now.Sub(c.lastPollAt) >= autoRestartPollInterval) &&
-			(c.nextRetryAt.IsZero() || !now.Before(c.nextRetryAt)) {
+			(c.lastPollAt.IsZero() || now.Sub(c.lastPollAt) >= autoRestartPollInterval) {
 			c.lastPollAt = now
 			info, err := c.statWorkerRecord(c.cfg.ClientHome)
 			if err != nil {
@@ -400,26 +411,42 @@ func (a *App) autoRestartTick() {
 					c.hasStat = false
 					c.lastStat = nil
 					c.ready = nil
+					c.cachedWorker = nil
+					c.retryInspect = false
+					c.retryVerify = false
+					c.retryAttempt = 0
+					c.nextRetryAt = time.Time{}
 					c.manualVersion = c.stickyManualVersion
 					return
 				}
-			} else if !c.hasStat || !sameWorkerFileStat(c.lastStat, info) {
+			} else if !sameWorkerFileStat(c.lastStat, info) {
 				c.lastStat = info
 				c.hasStat = true
+				c.cachedWorker = nil
+				c.retryInspect = false
+				c.retryVerify = false
 				c.retryAttempt = 0
 				c.nextRetryAt = time.Time{}
-				c.retryPending = false
 				c.probeQueued = true
+				c.probeVerifyOnly = false
 				return
 			}
 		}
 
 		if c.probeQueued || c.probeInFlight != 0 {
+			c.ready.ReadyAt = time.Time{}
 			a.stopAutoRestartDrain()
 			return
 		}
-		if now.Before(c.ready.ReadyAt) || !a.isAutoRestartIdle() || (!c.stateWriteRetryAt.IsZero() && now.Before(c.stateWriteRetryAt)) {
+		if !a.isAutoRestartIdle() || (!c.stateWriteRetryAt.IsZero() && now.Before(c.stateWriteRetryAt)) {
+			c.ready.ReadyAt = time.Time{}
 			a.stopAutoRestartDrain()
+			return
+		}
+		if c.ready.ReadyAt.IsZero() {
+			c.ready.ReadyAt = now.Add(c.jitter())
+		}
+		if now.Before(c.ready.ReadyAt) {
 			return
 		}
 
@@ -442,6 +469,7 @@ func (a *App) autoRestartTick() {
 		stateFile, err := writeFn(c.cfg.ClientHome, snap)
 		if err != nil {
 			if a.chatDraft != "" {
+				c.ready.ReadyAt = time.Time{}
 				a.stopAutoRestartDrain()
 				delay := autoRestartBackoff(c.stateWriteAttempt)
 				c.stateWriteAttempt++
@@ -473,39 +501,52 @@ func (a *App) autoRestartTick() {
 	if c.probeQueued || c.probeInFlight != 0 || c.draining {
 		return
 	}
-	if !c.lastPollAt.IsZero() && now.Sub(c.lastPollAt) < autoRestartPollInterval {
-		return
-	}
-	if c.retryPending && now.Before(c.nextRetryAt) {
-		return
-	}
-	c.lastPollAt = now
 
-	info, err := c.statWorkerRecord(c.cfg.ClientHome)
-	if err != nil {
-		if os.IsNotExist(err) {
-			c.hasStat = false
-			c.lastStat = nil
-			c.retryPending = false
+	if c.lastPollAt.IsZero() || now.Sub(c.lastPollAt) >= autoRestartPollInterval {
+		c.lastPollAt = now
+		info, err := c.statWorkerRecord(c.cfg.ClientHome)
+		if err != nil {
+			if os.IsNotExist(err) {
+				c.hasStat = false
+				c.lastStat = nil
+				c.cachedWorker = nil
+				c.retryInspect = false
+				c.retryVerify = false
+				c.retryAttempt = 0
+				c.nextRetryAt = time.Time{}
+				c.manualVersion = c.stickyManualVersion
+			}
+			return
+		}
+		changed := !c.hasStat || !sameWorkerFileStat(c.lastStat, info)
+		if changed {
+			c.lastStat = info
+			c.hasStat = true
+			c.cachedWorker = nil
+			c.retryInspect = false
+			c.retryVerify = false
 			c.retryAttempt = 0
 			c.nextRetryAt = time.Time{}
-			c.manualVersion = c.stickyManualVersion
+			c.probeQueued = true
+			c.probeVerifyOnly = false
+			return
 		}
-		return
 	}
 
-	changed := !c.hasStat || !sameWorkerFileStat(c.lastStat, info)
-	if !changed && !c.retryPending {
+	if !c.hasStat {
 		return
 	}
-	c.lastStat = info
-	c.hasStat = true
-	if changed {
-		c.retryAttempt = 0
-		c.nextRetryAt = time.Time{}
+	if c.retryInspect && !now.Before(c.nextRetryAt) {
+		c.retryInspect = false
+		c.probeQueued = true
+		c.probeVerifyOnly = false
+		return
 	}
-	c.retryPending = false
-	c.probeQueued = true
+	if c.retryVerify && c.cachedWorker != nil && !now.Before(c.nextRetryAt) {
+		c.retryVerify = false
+		c.probeQueued = true
+		c.probeVerifyOnly = true
+	}
 }
 
 func (a *App) takeAutoRestart() tea.Cmd {
@@ -513,7 +554,14 @@ func (a *App) takeAutoRestart() tea.Cmd {
 	if c == nil || !c.probeQueued || c.probeInFlight != 0 || !a.Running {
 		return nil
 	}
+	verifyOnly := c.probeVerifyOnly
+	var cached *cachedWorkerTarget
+	if verifyOnly && c.cachedWorker != nil {
+		copied := *c.cachedWorker
+		cached = &copied
+	}
 	c.probeQueued = false
+	c.probeVerifyOnly = false
 	c.probeSeq++
 	seq := c.probeSeq
 	c.probeInFlight = seq
@@ -528,7 +576,7 @@ func (a *App) takeAutoRestart() tea.Cmd {
 
 	return func() tea.Msg {
 		defer cancel()
-		return workMsg{payload: runAutoRestartProbe(ctx, seq, cfg, inspectWorker, globalEntry, sameResolved, probeVersion)}
+		return workMsg{payload: runAutoRestartProbe(ctx, seq, cfg, cached, inspectWorker, globalEntry, sameResolved, probeVersion)}
 	}
 }
 
@@ -536,19 +584,27 @@ func runAutoRestartProbe(
 	ctx context.Context,
 	seq uint64,
 	cfg autoRestartConfig,
+	cached *cachedWorkerTarget,
 	inspectWorker func(string) (remote.WorkerStatus, error),
 	globalEntry func() (string, error),
 	sameResolved func(string, string) bool,
 	probeVersion func(context.Context, string) (string, error),
 ) autoRestartProbeResult {
-	status, err := inspectWorker(cfg.ClientHome)
-	if err != nil {
-		return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeRetry, err: err}
+	var workerVer, workerExe string
+	if cached != nil {
+		workerVer = cached.Version
+		workerExe = cached.Executable
+	} else {
+		status, err := inspectWorker(cfg.ClientHome)
+		if err != nil {
+			return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeRetryInspect, err: err}
+		}
+		if status.Run != remote.WorkerRunning || status.RecordState != remote.WorkerRecordRecorded {
+			return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeNone}
+		}
+		workerVer = strings.TrimSpace(status.Record.Version)
+		workerExe = strings.TrimSpace(status.Record.Executable)
 	}
-	if status.Run != remote.WorkerRunning || status.RecordState != remote.WorkerRecordRecorded {
-		return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeNone}
-	}
-	workerVer := strings.TrimSpace(status.Record.Version)
 	if workerVer == "" || !version.NeedsUpgrade(cfg.RunningVersion, workerVer) {
 		return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeNone}
 	}
@@ -564,19 +620,43 @@ func runAutoRestartProbe(
 		if err == nil {
 			err = errors.New("empty global entry")
 		}
-		return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeRetry, err: err}
+		return autoRestartProbeResult{
+			seq:              seq,
+			outcome:          autoRestartOutcomeRetryVerify,
+			workerVersion:    workerVer,
+			workerExecutable: workerExe,
+			err:              err,
+		}
 	}
-	if strings.TrimSpace(status.Record.Executable) == "" || !sameResolved(targetExe, status.Record.Executable) {
-		return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeRetry, err: errors.New("global entry does not match worker executable")}
+	if workerExe == "" || !sameResolved(targetExe, workerExe) {
+		return autoRestartProbeResult{
+			seq:              seq,
+			outcome:          autoRestartOutcomeRetryVerify,
+			workerVersion:    workerVer,
+			workerExecutable: workerExe,
+			err:              errors.New("global entry does not match worker executable"),
+		}
 	}
 
 	probedVer, err := probeVersion(ctx, targetExe)
 	if err != nil {
-		return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeRetry, err: err}
+		return autoRestartProbeResult{
+			seq:              seq,
+			outcome:          autoRestartOutcomeRetryVerify,
+			workerVersion:    workerVer,
+			workerExecutable: workerExe,
+			err:              err,
+		}
 	}
 	probedVer = strings.TrimSpace(probedVer)
 	if probedVer == "" || !version.NeedsUpgrade(cfg.RunningVersion, probedVer) || version.Compare(probedVer, workerVer) < 0 {
-		return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeRetry, err: fmt.Errorf("probed version %q does not satisfy worker version %q", probedVer, workerVer)}
+		return autoRestartProbeResult{
+			seq:              seq,
+			outcome:          autoRestartOutcomeRetryVerify,
+			workerVersion:    workerVer,
+			workerExecutable: workerExe,
+			err:              fmt.Errorf("probed version %q does not satisfy worker version %q", probedVer, workerVer),
+		}
 	}
 	if cfg.BlockedTarget != "" && probedVer == cfg.BlockedTarget {
 		return autoRestartProbeResult{seq: seq, outcome: autoRestartOutcomeManual, targetVersion: probedVer}
@@ -601,24 +681,30 @@ func (a *App) applyAutoRestartProbe(res autoRestartProbeResult) {
 	switch res.outcome {
 	case autoRestartOutcomeNone:
 		c.ready = nil
+		c.cachedWorker = nil
 		c.manualVersion = c.stickyManualVersion
-		c.retryPending = false
+		c.retryInspect = false
+		c.retryVerify = false
 		c.retryAttempt = 0
 		c.nextRetryAt = time.Time{}
 	case autoRestartOutcomeManual:
 		c.ready = nil
+		c.cachedWorker = nil
 		c.manualVersion = res.targetVersion
-		c.retryPending = false
+		c.retryInspect = false
+		c.retryVerify = false
 		c.retryAttempt = 0
 		c.nextRetryAt = time.Time{}
 	case autoRestartOutcomeReady:
 		c.manualVersion = ""
-		c.retryPending = false
+		c.cachedWorker = nil
+		c.retryInspect = false
+		c.retryVerify = false
 		c.retryAttempt = 0
 		c.nextRetryAt = time.Time{}
 		c.stateWriteAttempt = 0
 		c.stateWriteRetryAt = time.Time{}
-		readyAt := now.Add(c.jitter())
+		var readyAt time.Time
 		if c.ready != nil && c.ready.Executable == res.executable && c.ready.TargetVersion == res.targetVersion {
 			readyAt = c.ready.ReadyAt
 		}
@@ -627,11 +713,24 @@ func (a *App) applyAutoRestartProbe(res autoRestartProbeResult) {
 			TargetVersion: res.targetVersion,
 			ReadyAt:       readyAt,
 		}
-	case autoRestartOutcomeRetry:
+	case autoRestartOutcomeRetryInspect:
 		c.ready = nil
+		c.cachedWorker = nil
 		delay := autoRestartBackoff(c.retryAttempt)
 		c.retryAttempt++
-		c.retryPending = true
+		c.retryInspect = true
+		c.retryVerify = false
+		c.nextRetryAt = now.Add(delay)
+	case autoRestartOutcomeRetryVerify:
+		c.ready = nil
+		c.cachedWorker = &cachedWorkerTarget{
+			Version:    res.workerVersion,
+			Executable: res.workerExecutable,
+		}
+		delay := autoRestartBackoff(c.retryAttempt)
+		c.retryAttempt++
+		c.retryInspect = false
+		c.retryVerify = true
 		c.nextRetryAt = now.Add(delay)
 	}
 }

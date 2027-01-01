@@ -538,6 +538,9 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, totalRows, body
 		left := " " + st.notice
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
 	}
+	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
+		return footerStyle.Render(padLine(" "+clipText(a.displayNotice(), max(0, w-1)), w))
+	}
 	if st.hasSnapshot && st.err != "" {
 		left := " " + t("tui.overview_refresh_failed", st.err)
 		return renderOverviewFooterMessage(footerStyle, left, shortRight, w)
@@ -551,7 +554,21 @@ func (a *App) renderOverviewFooter(p palette, st *overviewState, totalRows, body
 	}
 	left := " " + strings.Join(segments, "  "+a.Glyphs["vbar"]+"  ")
 	right := t("tui.overview_footer_hint") + " "
-	if displayWidth(left)+displayWidth(right)+1 > w {
+	if restartBanner, hasRestart := a.autoRestartStatus(); hasRestart {
+		right = restartBanner.full + " | " + shortRight
+		if displayWidth(right) > w {
+			right = restartBanner.full + " "
+		}
+		if displayWidth(right) > w {
+			right = restartBanner.short + " | " + shortRight
+		}
+		if displayWidth(right) > w {
+			right = restartBanner.short + " "
+		}
+		if displayWidth(right) > w {
+			right = clipText(restartBanner.short, max(0, w-1)) + " "
+		}
+	} else if displayWidth(left)+displayWidth(right)+1 > w {
 		right = t("tui.overview_footer_hint_short") + " "
 	}
 	gap := w - displayWidth(left) - displayWidth(right)

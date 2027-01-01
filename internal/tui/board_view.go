@@ -184,6 +184,14 @@ func (a *App) renderStatusBar(p palette, w, visible int) string {
 	if displayWidth(right) > w && hasLeadingBanner {
 		entries[0].label = leadingShort
 		right = formatRight(entries)
+		if displayWidth(right) > w && hasRestartBanner {
+			for i := 1; i < len(entries); i++ {
+				if key, _, ok := strings.Cut(entries[i].label, " "); ok && key != "" {
+					entries[i].label = key
+				}
+			}
+			right = formatRight(entries)
+		}
 		if displayWidth(right) > w {
 			baseRight := formatRight(entries[1:])
 			budget := w - displayWidth(baseRight) - 3
