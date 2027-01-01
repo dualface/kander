@@ -148,14 +148,14 @@ func runReview(cfg *config.Config, options archiveOptions, args []string) (exitC
 		scale = combinedScale
 	}
 	if options.previousID != "" && len(options.tasks) > 0 {
-		var previousReviewer string
+		var previousReviewer board.ResolvedItem
 		rest, previousReviewer, err = hydrateIncremental(archiveRoot, options, rest, replay, stores...)
 		if err != nil {
 			userError(err.Error())
 			return 2
 		}
 		if agent == "" && settingsRole == combinedReviewRole {
-			agent = previousReviewer
+			agent, agentSource = previousReviewer.Value, previousReviewer.Source
 		}
 	}
 	if agent == "" {

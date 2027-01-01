@@ -37,6 +37,12 @@ func TestIncrementalReviewContinuesWithAdvance(t *testing.T) {
 }
 
 func TestCombinedIncrementalKeepsExplicitFirstReviewer(t *testing.T) {
+	t.Run("unpinned", func(t *testing.T) { checkCombinedIncrementalReviewer(t, "") })
+	t.Run("executor pinned", func(t *testing.T) { checkCombinedIncrementalReviewer(t, "- EXEC_AGENT: codex\n") })
+}
+
+func checkCombinedIncrementalReviewer(t *testing.T, pins string) {
+	t.Helper()
 	h, root, _ := archiveHarness(t)
 	t.Setenv("HOME", h.home)
 	t.Setenv("CLAUDE_REVIEW_BIN", filepath.Join(h.root, "unused-claude"))
@@ -49,7 +55,7 @@ func TestCombinedIncrementalKeepsExplicitFirstReviewer(t *testing.T) {
 	cfg.CombinedReview = map[string]map[string]string{"small": {"agent": "claude", "model": "other-model"}}
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 
-	id := incrementalPlan(t, h, root)[0]
+	id := incrementalPlanWithPins(t, h, root, pins)[0]
 	item := board.ReviewFinding{ID: "PMQA-001", Tier: "medium", Text: "Fix the fixture", Evidence: "b.txt:1"}
 	report := board.ReviewFindings{Findings: []board.ReviewFinding{item}, NonBlocking: []board.ReviewFinding{}}
 	t.Setenv("FAKE_CODEX_REPORT", "```kander-findings\n"+string(testkit.MarshalJSON(t, report))+"\n```")
@@ -73,13 +79,22 @@ func TestCombinedIncrementalKeepsExplicitFirstReviewer(t *testing.T) {
 	testassert.Eq(t, next.Role, "PMQA")
 	testassert.Eq(t, next.Model, first.Model)
 	testassert.Eq(t, next.ExecutionStatus, "ok")
+	if pins != "" {
+		testassert.Contains(t, first.Resolved, "agent=codex(cli)")
+		testassert.Contains(t, next.Resolved, "agent=codex(cli)")
+	}
 }
 
 func incrementalPlan(t *testing.T, h *reviewHarness, root string) []string {
 	t.Helper()
+	return incrementalPlanWithPins(t, h, root, "")
+}
+
+func incrementalPlanWithPins(t *testing.T, h *reviewHarness, root, pins string) []string {
+	t.Helper()
 	ids := []string{"20260907-archive-test-task"}
 	for _, id := range ids {
-		text := "# Lineage fixture\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- OWNER: codex\n- STARTED_AT: 2026-01-01 00:00\n- TASK_BRANCH: fixture\n\n## GOAL\n\nVerify lineage recovery.\n\n## SUMMARY\n\nFixture delivery verified.\n"
+		text := "# Lineage fixture\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- OWNER: codex\n- STARTED_AT: 2026-01-01 00:00\n- TASK_BRANCH: fixture\n" + pins + "\n## GOAL\n\nVerify lineage recovery.\n\n## SUMMARY\n\nFixture delivery verified.\n"
 		testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "working", text))
 	}
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: fixture"}

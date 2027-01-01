@@ -221,21 +221,21 @@ func fixCommitProblems(cwd string, claim board.ReviewFixCommitClaim) ([]string, 
 	return problems, nil
 }
 
-func hydrateIncremental(root string, options archiveOptions, arguments []string, replay bool, stores ...reviewStore) ([]string, string, error) {
+func hydrateIncremental(root string, options archiveOptions, arguments []string, replay bool, stores ...reviewStore) ([]string, board.ResolvedItem, error) {
 	store := selectedReviewStore(root, stores)
 	previous, err := store.Run(options.previousID)
 	if err != nil {
-		return nil, "", err
+		return nil, board.ResolvedItem{}, err
 	}
 	remaining, err := store.Remaining(previous.TaskIDs)
 	if err != nil {
-		return nil, "", err
+		return nil, board.ResolvedItem{}, err
 	}
 	if previous.BatchID != options.batchID || !replay && !slices.Equal(remaining, options.tasks) {
-		return nil, "", archiveError("incremental batch/members mismatch")
+		return nil, board.ResolvedItem{}, archiveError("incremental batch/members mismatch")
 	}
 	if len(arguments) == 7 && arguments[6] != "" && arguments[6] != previous.Commit {
-		return nil, "", archiveError("incremental commit mismatch")
+		return nil, board.ResolvedItem{}, archiveError("incremental commit mismatch")
 	}
 	supplement := ""
 	if len(arguments) >= 6 {
@@ -248,21 +248,25 @@ func hydrateIncremental(root string, options archiveOptions, arguments []string,
 		context, err = store.Incremental(options.previousID)
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, board.ResolvedItem{}, err
 	}
 	if replay {
 		_, frozen, e := board.SplitReviewContext(context)
 		if e != nil {
-			return nil, "", e
+			return nil, board.ResolvedItem{}, e
 		}
 		if frozen != supplement {
-			return nil, "", archiveError("incremental supplemental context replay mismatch")
+			return nil, board.ResolvedItem{}, archiveError("incremental supplemental context replay mismatch")
 		}
 	} else {
 		context = board.MergeReviewContext(context, supplement)
 	}
 	result := append([]string{}, arguments[:5]...)
-	return append(result, string(context), previous.Commit), previous.Reviewer, nil
+	reviewer := board.ResolvedItem{Value: previous.Reviewer}
+	if strings.HasPrefix(previous.Resolved, "agent="+previous.Reviewer+"("+board.PinSourceCLI+") ") {
+		reviewer.Source = board.PinSourceCLI
+	}
+	return append(result, string(context), previous.Commit), reviewer, nil
 }
 
 func canonicalEvidenceCWD(cwd string) string {
