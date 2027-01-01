@@ -180,6 +180,135 @@ func TestOverviewDialogDynamicHeightCapRefreshAndOverflowNav(t *testing.T) {
 	testassert.Contains(t, plainRight, "‹", "navigating right to review must show ‹ for hidden columns on the left")
 }
 
+func TestOverviewDialogNarrowTabStripOverflowArrowsAt70x14(t *testing.T) {
+	tasks := makeStateTasks(map[string]int{
+		"backlog": 6,
+		"todo":    6,
+		"working": 6,
+		"review":  6,
+	}, overviewDialogStates)
+	app := openDialogWithProject(t, 70, 14, OverviewProject{
+		ID:           "p-narrow-overflow",
+		Name:         "narrow-proj",
+		Current:      true,
+		BacklogCount: 6,
+		TodoCount:    6,
+		WorkingCount: 6,
+		ReviewCount:  6,
+		Tasks:        tasks,
+	})
+	app.Columns = 5
+	app.MinColumnWidth = 44
+	app.Compact = true
+
+	box, pane, ok := app.overviewDialogPane()
+	testassert.True(t, ok)
+	testassert.Eq(t, box.Width, 66)
+	testassert.Eq(t, pane.Rect.Width, 64)
+	testassert.True(t, pane.columnStripVisible())
+
+	app.Overview.dialog.model.FocusState("backlog")
+	_, popupBacklog := app.renderOverviewDialog(themePalette("dark"), app.Overview, app.Width, app.Height)
+	plainBacklog := ansi.Strip(popupBacklog)
+	testassert.Contains(t, plainBacklog, "›", "backlog focus at 70x14 must show › overflow arrow")
+	testassert.NotContains(t, plainBacklog, "‹", "backlog focus at 70x14 must not show ‹ overflow arrow")
+
+	app.HandleKey("right")
+	testassert.Eq(t, app.Overview.dialog.model.CurrentState(), "todo")
+	app.HandleKey("right")
+	testassert.Eq(t, app.Overview.dialog.model.CurrentState(), "working")
+	app.HandleKey("right")
+	testassert.Eq(t, app.Overview.dialog.model.CurrentState(), "review")
+	_, popupReview := app.renderOverviewDialog(themePalette("dark"), app.Overview, app.Width, app.Height)
+	plainReview := ansi.Strip(popupReview)
+	testassert.Contains(t, plainReview, "‹", "review focus at 70x14 must show ‹ overflow arrow")
+	testassert.NotContains(t, plainReview, "›", "review focus at 70x14 must not show › overflow arrow")
+}
+
+func TestOverviewDialogEnterOnEmptyColumnOfNonEmptyProjectDoesNotSwitch(t *testing.T) {
+	openCalls := 0
+	newSession := &remote.Session{
+		Info:      api.Project{ID: "p-beta", Name: "beta"},
+		ServerURL: "http://127.0.0.1:7979",
+	}
+	app := openDialogWithProject(t, 102, 24, OverviewProject{
+		ID:           "p-beta",
+		Name:         "beta",
+		LocalRoot:    "/tmp/beta",
+		WorkingCount: 1,
+		Tasks:        []Task{{TaskID: "w-only", Title: "Only Working Task", State: "working"}},
+	}, OverviewProject{ID: "p-cur", Name: "alpha", Current: true, LocalRoot: "/tmp/alpha"})
+	app.projectName = "alpha"
+	app.ChangeWorkDir = func(string) error { return nil }
+	app.OpenProjectSession = func(context.Context, string, string, string) (*remote.Session, []string, error) {
+		openCalls++
+		return newSession, nil, nil
+	}
+
+	testassert.Eq(t, app.Overview.dialog.model.CurrentState(), "working")
+	app.HandleKey("right")
+	testassert.Eq(t, app.Overview.dialog.model.CurrentState(), "review")
+	testassert.Nil(t, app.Overview.dialog.model.SelectedTask())
+
+	app.HandleKey("enter")
+	testassert.Eq(t, openCalls, 0, "Enter on empty column of non-empty project must not call opener")
+	testassert.Nil(t, app.pendingWork)
+	testassert.Nil(t, app.Overview.switching)
+	testassert.NotNil(t, app.Overview.dialog, "dialog must remain open when no task is selected")
+	testassert.Eq(t, app.projectName, "alpha")
+
+	app.HandleKey("left")
+	testassert.Eq(t, app.Overview.dialog.model.CurrentState(), "working")
+	app.HandleKey("enter")
+	m := program{app: app}
+	_, _ = m.Update(runSingleCmd(t, app.takePending()))
+	testassert.Eq(t, openCalls, 1)
+	testassert.Nil(t, app.Overview)
+	testassert.Eq(t, app.projectName, "beta")
+	testassert.Eq(t, app.pendingSwitchTaskID, "w-only")
+}
+
+func TestOverviewDialogFailedProjectLongErrorScrollsWithin44x8Cap(t *testing.T) {
+	longErr := `Get "http://kander.example.test:7979/api/v1/projects/p-cffbb4e915abc157/tasks?cursor=eyJvZmZzZXQiOjUwMH0": dial tcp 192.0.2.10:7979: connect: connection refused`
+	app := openDialogWithProject(t, 44, 8, OverviewProject{
+		ID:        "p-fail-long",
+		Name:      "broken",
+		LocalRoot: "/tmp/broken",
+		Err:       longErr,
+	})
+
+	box, popupTop := app.renderOverviewDialog(themePalette("dark"), app.Overview, app.Width, app.Height)
+	testassert.Eq(t, box.Height, 6, "44x8 terminal must cap dialog height at terminal height - 2")
+	plainTop := ansi.Strip(popupTop)
+	testassert.Contains(t, plainTop, "Get ")
+	testassert.Contains(t, plainTop, config.Text("tui.overview_dialog_failed_hint_short"))
+
+	joinBody := func(rendered string) string {
+		var b strings.Builder
+		lines := strings.Split(ansi.Strip(rendered), "\n")
+		for _, line := range lines[1 : len(lines)-1] {
+			b.WriteString(strings.TrimSpace(strings.Trim(line, borderVertical)))
+		}
+		return b.String()
+	}
+	testassert.Contains(t, joinBody(popupTop), `Get "http://kander.example.test:7979/api/v1`)
+
+	app.HandleKey("down")
+	app.HandleKey("down")
+	_, popupScrolled := app.renderOverviewDialog(themePalette("dark"), app.Overview, app.Width, app.Height)
+	plainScrolled := ansi.Strip(popupScrolled)
+	testassert.Contains(t, joinBody(popupScrolled), "connection refused", "scrolling failed dialog must reveal trailing connection refused")
+	testassert.Contains(t, plainScrolled, config.Text("tui.overview_dialog_failed_hint_short"), "scrolling must keep bottom action hint")
+
+	app.HandleKey("home")
+	testassert.Eq(t, app.Overview.dialog.bodyScroll, 0)
+	app.HandleMouse(box.X+2, box.Y+2, mouseBtn5Pressed)
+	testassert.True(t, app.Overview.dialog.bodyScroll > 0, "mouse wheel must scroll failed error body")
+	app.HandleKey("end")
+	_, popupEnd := app.renderOverviewDialog(themePalette("dark"), app.Overview, app.Width, app.Height)
+	testassert.Contains(t, joinBody(popupEnd), "connection refused")
+}
+
 func TestOverviewDialogAgentStatusServerOnlyIsolation(t *testing.T) {
 	proj := OverviewProject{
 		ID:           "p-remote",

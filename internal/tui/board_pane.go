@@ -414,13 +414,45 @@ func (p boardPane) renderColumnPanel(pal palette, col boardLayout, visibleStates
 	return strings.Join(lines, "\n")
 }
 
-func (p boardPane) columnTabCells() []columnTabCell {
+func (p boardPane) columnTabOverflow(layout []boardLayout) (bool, bool) {
+	if p.Model == nil || p.Rect.Width < 3 || len(layout) == 0 {
+		return false, false
+	}
+	states := p.states()
+	moreLeft := p.Model.ColumnOffset > 0
+	moreRight := p.Model.ColumnOffset+len(layout) < len(states)
+	if !moreLeft && !moreRight {
+		return false, false
+	}
+	leftPanel := slices.ContainsFunc(layout, func(panel boardLayout) bool {
+		return !panel.SkipTop && (p.Single || panel.FirstVisual)
+	})
+	rightPanel := slices.ContainsFunc(layout, func(panel boardLayout) bool {
+		return !panel.SkipTop && (p.Single || panel.LastVisual)
+	})
+	return moreLeft && !leftPanel, moreRight && !rightPanel
+}
+
+func (p boardPane) columnTabCellsWithOverflow(showLeft, showRight bool) []columnTabCell {
 	if p.Rect.Width < 1 || p.Model == nil {
 		return nil
 	}
 	states := p.states()
 	if len(states) == 0 {
 		return nil
+	}
+	leftW := 0
+	if showLeft {
+		leftW = displayWidth(p.glyph("left", "‹"))
+	}
+	rightW := 0
+	if showRight {
+		rightW = displayWidth(p.glyph("right", "›"))
+	}
+	availWidth := p.Rect.Width - leftW - rightW
+	if availWidth < 1 {
+		leftW, rightW = 0, 0
+		availWidth = p.Rect.Width
 	}
 	current := p.currentState(states)
 	labels := make([]string, len(states))
@@ -432,7 +464,7 @@ func (p boardPane) columnTabCells() []columnTabCell {
 		counts[i] = len(tasks)
 		badges[i] = p.countBadge(tasks)
 	}
-	for measureTabLabels(states, labels, current, counts, badges) > p.Rect.Width {
+	for measureTabLabels(states, labels, current, counts, badges) > availWidth {
 		idle := longestIdleLabel(states, labels, current)
 		if idle < 0 {
 			break
@@ -440,8 +472,8 @@ func (p boardPane) columnTabCells() []columnTabCell {
 		labels[idle] = trimLastRune(labels[idle])
 	}
 	cells := make([]columnTabCell, 0, len(states))
-	x := p.Rect.X
-	limit := p.Rect.X + p.Rect.Width
+	x := p.Rect.X + leftW
+	limit := x + availWidth
 	prevSelected := false
 	for i, state := range states {
 		selected := state == current
@@ -468,8 +500,29 @@ func (p boardPane) columnTabCells() []columnTabCell {
 	return cells
 }
 
-func (p boardPane) renderColumnTabs(pal palette) string {
-	cells := p.columnTabCells()
+func (p boardPane) columnTabCells() []columnTabCell {
+	showLeft, showRight := p.columnTabOverflow(p.layout())
+	return p.columnTabCellsWithOverflow(showLeft, showRight)
+}
+
+func (p boardPane) renderColumnTabs(pal palette, layout []boardLayout) string {
+	showLeft, showRight := p.columnTabOverflow(layout)
+	leftGlyph := p.glyph("left", "‹")
+	rightGlyph := p.glyph("right", "›")
+	leftW, rightW := 0, 0
+	if showLeft {
+		leftW = displayWidth(leftGlyph)
+	}
+	if showRight {
+		rightW = displayWidth(rightGlyph)
+	}
+	availWidth := p.Rect.Width - leftW - rightW
+	if availWidth < 1 {
+		showLeft, showRight = false, false
+		leftW, rightW = 0, 0
+		availWidth = p.Rect.Width
+	}
+	cells := p.columnTabCellsWithOverflow(showLeft, showRight)
 	parts := make([]string, 0, len(cells))
 	for _, cell := range cells {
 		if cell.selected {
@@ -478,10 +531,20 @@ func (p boardPane) renderColumnTabs(pal palette) string {
 		}
 		parts = append(parts, styleFor("dim", pal).Render(cell.text))
 	}
-	if len(parts) == 0 {
-		return pal.fillLine(p.Rect.Width)
+	middle := pal.fillLine(availWidth)
+	if len(parts) > 0 {
+		middle = padLineFill(strings.Join(parts, ""), availWidth, pal)
 	}
-	return padLineFill(strings.Join(parts, ""), p.Rect.Width, pal)
+	arrowStyle := panelBorderStyle(pal, p.currentState(p.states()), true)
+	var out strings.Builder
+	if showLeft {
+		out.WriteString(arrowStyle.Render(leftGlyph))
+	}
+	out.WriteString(middle)
+	if showRight {
+		out.WriteString(arrowStyle.Render(rightGlyph))
+	}
+	return out.String()
 }
 
 func (p boardPane) render(pal palette) (string, int) {
@@ -513,7 +576,7 @@ func (p boardPane) render(pal palette) (string, int) {
 	}
 	board := padBlock(lipgloss.JoinHorizontal(lipgloss.Top, blocks...), p.Rect.Width, columnHeight, pal)
 	if tabs {
-		return lipgloss.JoinVertical(lipgloss.Left, p.renderColumnTabs(pal), board), len(layout)
+		return lipgloss.JoinVertical(lipgloss.Left, p.renderColumnTabs(pal, layout), board), len(layout)
 	}
 	return board, len(layout)
 }

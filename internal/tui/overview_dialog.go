@@ -20,6 +20,7 @@ type overviewTaskDialog struct {
 	projectName string
 	projectErr  string
 	model       *BoardModel
+	bodyScroll  int
 	notice      string
 	noticeWarn  bool
 	mouseDown   bool
@@ -131,15 +132,25 @@ func (a *App) syncOverviewDialogOnRefresh() {
 		prevTaskID = selected.TaskID
 	}
 
+	prevErr := dlg.projectErr
 	dlg.projectName = proj.Name
 	dlg.projectErr = proj.Err
 	if proj.Err != "" {
+		if prevErr != proj.Err {
+			dlg.bodyScroll = 0
+		}
 		dlg.model.SetBoard(BoardPayload{})
 		return
+	}
+	if prevErr != "" {
+		dlg.bodyScroll = 0
 	}
 
 	dlg.model.SetBoard(BoardPayload{Tasks: proj.Tasks})
 	if len(dlg.model.Tasks) == 0 {
+		if hadTasks {
+			dlg.bodyScroll = 0
+		}
 		return
 	}
 	if !hadTasks {
@@ -326,12 +337,14 @@ func (a *App) renderOverviewDialog(p palette, st *overviewState, screenWidth, sc
 		}
 	} else {
 		rawLines, isWarn := a.overviewDialogBodyMessageLines(dlg, max(1, innerWidth))
+		maxScroll := max(0, len(rawLines)-innerHeight)
+		dlg.bodyScroll = min(max(dlg.bodyScroll, 0), maxScroll)
 		msgStyle := styleFor("dim", p)
 		if isWarn {
 			msgStyle = styleFor("popup-warn", p)
 		}
 		msgWidth := max(1, innerWidth-2)
-		for _, line := range rawLines {
+		for _, line := range rawLines[dlg.bodyScroll:] {
 			if len(bodyLines) >= innerHeight {
 				break
 			}
@@ -357,6 +370,29 @@ func (a *App) renderOverviewDialog(p palette, st *overviewState, screenWidth, sc
 	return box, withDefaultColors(strings.Join(lines, "\n"), p.ink(p.Base))
 }
 
+func (a *App) scrollOverviewDialogMessage(delta int) {
+	if a.Overview == nil || a.Overview.dialog == nil || a.Overview.dialog.hasTaskBoard() {
+		return
+	}
+	h, w := a.size()
+	dlg := a.Overview.dialog
+	box, _ := a.overviewDialogGeometry(dlg, w, h)
+	innerWidth := max(1, box.Width-2)
+	innerHeight := max(1, box.Height-2)
+	rawLines, _ := a.overviewDialogBodyMessageLines(dlg, innerWidth)
+	maxScroll := max(0, len(rawLines)-innerHeight)
+	dlg.bodyScroll = min(max(dlg.bodyScroll+delta, 0), maxScroll)
+}
+
+func (a *App) overviewDialogMessagePageStep() int {
+	if a.Overview == nil || a.Overview.dialog == nil {
+		return 1
+	}
+	h, w := a.size()
+	box, _ := a.overviewDialogGeometry(a.Overview.dialog, w, h)
+	return max(1, box.Height-3)
+}
+
 func (a *App) handleOverviewDialogEnter() {
 	st := a.Overview
 	if st == nil || st.dialog == nil {
@@ -368,9 +404,11 @@ func (a *App) handleOverviewDialogEnter() {
 	}
 	targetTaskID := ""
 	if st.dialog.hasTaskBoard() {
-		if selected := st.dialog.model.SelectedTask(); selected != nil {
-			targetTaskID = selected.TaskID
+		selected := st.dialog.model.SelectedTask()
+		if selected == nil || selected.TaskID == "" {
+			return
 		}
+		targetTaskID = selected.TaskID
 	}
 	a.switchOverviewProject(proj, targetTaskID)
 }
@@ -409,6 +447,23 @@ func (a *App) handleOverviewDialogKey(key string) {
 		return
 	}
 	if !dlg.hasTaskBoard() {
+		switch key {
+		case "up", "k", "K":
+			a.scrollOverviewDialogMessage(-1)
+		case "down", "j", "J":
+			a.scrollOverviewDialogMessage(1)
+		case "pgup", "ctrl-b":
+			a.scrollOverviewDialogMessage(-a.overviewDialogMessagePageStep())
+		case "pgdn", "ctrl-f":
+			a.scrollOverviewDialogMessage(a.overviewDialogMessagePageStep())
+		case "home":
+			dlg.bodyScroll = 0
+		case "end":
+			h, w := a.size()
+			box, _ := a.overviewDialogGeometry(dlg, w, h)
+			rawLines, _ := a.overviewDialogBodyMessageLines(dlg, max(1, box.Width-2))
+			dlg.bodyScroll = max(0, len(rawLines)-max(1, box.Height-2))
+		}
 		return
 	}
 	_, pane, ok := a.overviewDialogPane()
@@ -491,11 +546,13 @@ func (a *App) handleOverviewDialogMouse(x, y, bstate int) {
 	}
 	dlg := st.dialog
 	if delta := mouseWheelDelta(bstate); delta != 0 {
-		if dlg.hasTaskBoard() {
-			box, pane, ok := a.overviewDialogPane()
-			if ok && box.contains(x, y) {
+		box, pane, ok := a.overviewDialogPane()
+		if ok && box.contains(x, y) {
+			if dlg.hasTaskBoard() {
 				dlg.clearNotice()
 				pane.scrollAt(x, y, delta)
+			} else {
+				a.scrollOverviewDialogMessage(delta)
 			}
 		}
 		return
