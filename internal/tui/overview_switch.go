@@ -18,23 +18,25 @@ import (
 var overviewSwitchTimeout = 15 * time.Second
 
 type overviewSwitchState struct {
-	seq       uint64
-	projectID string
-	name      string
-	root      string
-	serverURL string
+	seq          uint64
+	projectID    string
+	name         string
+	root         string
+	serverURL    string
+	targetTaskID string
 }
 
 type overviewSwitchResult struct {
-	instance  uint64
-	seq       uint64
-	projectID string
-	name      string
-	root      string
-	serverURL string
-	session   *remote.Session
-	remarks   []string
-	err       error
+	instance     uint64
+	seq          uint64
+	projectID    string
+	name         string
+	root         string
+	serverURL    string
+	targetTaskID string
+	session      *remote.Session
+	remarks      []string
+	err          error
 }
 
 func resolveOverviewLocalRoot(projects []remote.ProjectRegistration, projectID, serverURL string, isDir func(string) bool) string {
@@ -191,28 +193,38 @@ func (a *App) cancelOverviewSwitch() {
 	a.overviewSwitchSeq++
 }
 
-func (a *App) handleOverviewEnter() {
+func (a *App) setOverviewSwitchNotice(msg string) {
+	if a.Overview == nil {
+		return
+	}
+	if a.Overview.dialog != nil {
+		a.Overview.dialog.setNotice(msg, true)
+		return
+	}
+	a.setOverviewNotice(msg, "")
+}
+
+func (a *App) switchOverviewProject(proj OverviewProject, targetTaskID string) {
 	st := a.Overview
 	if st == nil {
 		return
 	}
-	proj, ok := a.overviewSelectedProject()
-	if !ok {
-		return
-	}
 	if proj.Current {
 		a.closeOverview()
+		if targetTaskID != "" {
+			a.focusBoardTaskByID(targetTaskID, true)
+		}
 		return
 	}
 	if st.switching != nil {
 		return
 	}
 	if a.workInFlight > 0 || a.pendingWork != nil || a.focusRunning {
-		a.setOverviewNotice(t("tui.overview_switch_busy"), "")
+		a.setOverviewSwitchNotice(t("tui.overview_switch_busy"))
 		return
 	}
 	if proj.LocalRoot == "" {
-		a.setOverviewNotice(t("tui.overview_switch_unregistered", sanitizeOverviewText(proj.Name)), "")
+		a.setOverviewSwitchNotice(t("tui.overview_switch_unregistered", sanitizeOverviewText(proj.Name)))
 		return
 	}
 	a.overviewSwitchSeq++
@@ -229,37 +241,43 @@ func (a *App) handleOverviewEnter() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.overviewSwitchCancel = cancel
 	a.clearOverviewNotice()
+	if st.dialog != nil {
+		st.dialog.clearNotice()
+	}
 	st.switching = &overviewSwitchState{
-		seq:       seq,
-		projectID: projectID,
-		name:      name,
-		root:      root,
-		serverURL: expectedServerURL,
+		seq:          seq,
+		projectID:    projectID,
+		name:         name,
+		root:         root,
+		serverURL:    expectedServerURL,
+		targetTaskID: targetTaskID,
 	}
 	opener := a.OpenProjectSession
 	a.pendingWork = func() any {
 		if opener == nil {
 			return overviewSwitchResult{
-				instance:  inst,
-				seq:       seq,
-				projectID: projectID,
-				name:      name,
-				root:      root,
-				serverURL: expectedServerURL,
-				err:       errors.New(t("tui.overview_unavailable")),
+				instance:     inst,
+				seq:          seq,
+				projectID:    projectID,
+				name:         name,
+				root:         root,
+				serverURL:    expectedServerURL,
+				targetTaskID: targetTaskID,
+				err:          errors.New(t("tui.overview_unavailable")),
 			}
 		}
 		session, remarks, err := opener(ctx, root, projectID, expectedServerURL)
 		return overviewSwitchResult{
-			instance:  inst,
-			seq:       seq,
-			projectID: projectID,
-			name:      name,
-			root:      root,
-			serverURL: expectedServerURL,
-			session:   session,
-			remarks:   remarks,
-			err:       err,
+			instance:     inst,
+			seq:          seq,
+			projectID:    projectID,
+			name:         name,
+			root:         root,
+			serverURL:    expectedServerURL,
+			targetTaskID: targetTaskID,
+			session:      session,
+			remarks:      remarks,
+			err:          err,
 		}
 	}
 }
@@ -288,15 +306,15 @@ func (a *App) applyOverviewSwitch(result overviewSwitchResult) {
 	}
 
 	if result.err != nil {
-		a.setOverviewNotice(formatOverviewSwitchFailure(result.err, cleanRemarks), "")
+		a.setOverviewSwitchNotice(formatOverviewSwitchFailure(result.err, cleanRemarks))
 		return
 	}
 	if result.session == nil || result.session.Info.ID != result.projectID {
-		a.setOverviewNotice(formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_id_mismatch")), cleanRemarks), "")
+		a.setOverviewSwitchNotice(formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_id_mismatch")), cleanRemarks))
 		return
 	}
 	if result.serverURL != "" && config.PolicyOrigin(result.session.ServerURL) != config.PolicyOrigin(result.serverURL) {
-		a.setOverviewNotice(formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_server_mismatch")), cleanRemarks), "")
+		a.setOverviewSwitchNotice(formatOverviewSwitchFailure(errors.New(t("tui.overview_switch_server_mismatch")), cleanRemarks))
 		return
 	}
 
@@ -314,13 +332,14 @@ func (a *App) applyOverviewSwitch(result overviewSwitchResult) {
 			if prevSession != nil {
 				attachRemoteBoard(a, prevSession)
 			}
-			a.setOverviewNotice(formatOverviewSwitchFailure(err, cleanRemarks), "")
+			a.setOverviewSwitchNotice(formatOverviewSwitchFailure(err, cleanRemarks))
 			return
 		}
 	}
 
 	attachRemoteBoard(a, result.session)
 	a.resetBoardForProjectSwitch()
+	a.pendingSwitchTaskID = result.targetTaskID
 	a.closeOverview()
 	a.requestBoardRefresh(true)
 	if len(cleanRemarks) > 0 {
@@ -329,6 +348,8 @@ func (a *App) applyOverviewSwitch(result overviewSwitchResult) {
 }
 
 func (a *App) resetBoardForProjectSwitch() {
+	a.boardSessionGen++
+	a.pendingSwitchTaskID = ""
 	single := false
 	if a.Model != nil {
 		single = a.Model.Single

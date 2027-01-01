@@ -63,17 +63,7 @@ func (a *App) applyRestartState(state *tuiRestartState) {
 		a.Model.FocusState(state.ColumnState)
 	}
 	if state.SelectedTaskID != "" {
-		curState := a.Model.CurrentState()
-		if idx := slices.IndexFunc(a.Model.TasksFor(curState), func(task Task) bool { return task.TaskID == state.SelectedTaskID }); idx >= 0 {
-			a.Model.SelectTaskIndex(curState, idx)
-		} else {
-			for _, st := range a.Model.States() {
-				if idx := slices.IndexFunc(a.Model.TasksFor(st), func(task Task) bool { return task.TaskID == state.SelectedTaskID }); idx >= 0 {
-					a.Model.SelectTaskIndex(st, idx)
-					break
-				}
-			}
-		}
+		a.Model.selectTaskByID(state.SelectedTaskID, a.Model.CurrentState())
 	}
 	a.Model.Normalize()
 
@@ -99,6 +89,29 @@ func (a *App) applyRestartState(state *tuiRestartState) {
 			a.Overview.selectedID = state.OverviewProjectID
 		}
 	}
+}
+
+func (a *App) focusBoardTaskByID(taskID string, clearFilterIfHidden bool) bool {
+	if a.Model == nil || taskID == "" {
+		return false
+	}
+	if a.Model.selectTaskByID(taskID, "") {
+		a.Model.Normalize()
+		return true
+	}
+	idx := slices.IndexFunc(a.Model.Tasks, func(task Task) bool { return task.TaskID == taskID })
+	if idx < 0 {
+		return false
+	}
+	task := a.Model.Tasks[idx]
+	if clearFilterIfHidden && a.Model.Query != "" && !taskMatches(task, a.Model.Query) {
+		a.Model.Query = ""
+	}
+	if !slices.Contains(a.Model.States(), task.State) && knownState(task.State) && !a.Model.ShowArchived {
+		a.Model.ShowArchived = true
+	}
+	a.Model.Normalize()
+	return a.Model.selectTaskByID(taskID, task.State)
 }
 
 func randomRestartHex(byteLen int) string {

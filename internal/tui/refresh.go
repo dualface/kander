@@ -9,9 +9,10 @@ import (
 )
 
 type boardReadResult struct {
-	seq     uint64
-	payload BoardPayload
-	err     error
+	seq        uint64
+	sessionGen uint64
+	payload    BoardPayload
+	err        error
 }
 
 type detailReadResult struct {
@@ -118,13 +119,14 @@ func (a *App) takeBoardRead() tea.Cmd {
 	a.boardReadQueued = false
 	a.boardReadSeq++
 	seq := a.boardReadSeq
+	sessionGen := a.boardSessionGen
 	a.boardInFlightSeq = seq
 	ctx, cancel := context.WithCancel(context.Background())
 	a.boardReadCancel = cancel
 	get, getCtx := a.GetBoard, a.GetBoardCtx
 	return func() tea.Msg {
 		payload, err := runBoardRead(ctx, get, getCtx)
-		return workMsg{payload: boardReadResult{seq: seq, payload: payload, err: err}}
+		return workMsg{payload: boardReadResult{seq: seq, sessionGen: sessionGen, payload: payload, err: err}}
 	}
 }
 
@@ -167,7 +169,7 @@ func runTaskRead(ctx context.Context, id string, get func(string) (Task, error),
 }
 
 func (a *App) applyBoardRead(result boardReadResult) {
-	if result.seq != a.boardInFlightSeq {
+	if result.seq != a.boardInFlightSeq || result.sessionGen != a.boardSessionGen {
 		return
 	}
 	a.boardInFlightSeq = 0
@@ -187,6 +189,13 @@ func (a *App) applyBoardPayload(payload BoardPayload, err error) bool {
 		return a.Model.RefreshError != previous
 	}
 	changed := a.Model.SetBoard(payload)
+	if a.pendingSwitchTaskID != "" {
+		targetID := a.pendingSwitchTaskID
+		a.pendingSwitchTaskID = ""
+		if a.focusBoardTaskByID(targetID, false) {
+			changed = true
+		}
+	}
 	a.Model.RefreshError = ""
 	a.showJournalWarnings(payload.Warnings)
 	if a.Detail != nil && a.Detail.TaskID != "" {

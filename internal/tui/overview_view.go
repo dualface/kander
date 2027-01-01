@@ -144,11 +144,16 @@ func (a *App) renderOverviewView() string {
 		case st.notice != "":
 			footerText = st.notice
 		}
-		return lipgloss.JoinVertical(lipgloss.Left,
+		base := lipgloss.JoinVertical(lipgloss.Left,
 			header,
 			padBlock(body, w, max(1, h-2), p),
 			styleFor("footer", p).Render(padLine(" "+clipText(footerText, max(0, w-1)), w)),
 		)
+		if st.dialog != nil {
+			box, popup := a.renderOverviewDialog(p, st, w, h)
+			base = overlay(base, popup, box.X, box.Y, p)
+		}
+		return base
 	}
 
 	bodyHeight := a.overviewBodyHeight()
@@ -161,13 +166,18 @@ func (a *App) renderOverviewView() string {
 	sortLine := a.renderOverviewSortBar(p, w)
 	bodyLines := a.renderOverviewBody(p, st, grid, w, bodyHeight)
 
-	return lipgloss.JoinVertical(lipgloss.Left,
+	base := lipgloss.JoinVertical(lipgloss.Left,
 		header,
 		summaryLine,
 		sortLine,
 		strings.Join(bodyLines, "\n"),
 		a.renderOverviewFooter(p, st, grid, bodyHeight, w),
 	)
+	if st.dialog != nil {
+		box, popup := a.renderOverviewDialog(p, st, w, h)
+		base = overlay(base, popup, box.X, box.Y, p)
+	}
+	return base
 }
 
 func (a *App) renderOverviewHeader(p palette, st *overviewState, w int) string {

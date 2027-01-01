@@ -11,7 +11,7 @@
   "whatsnew.item_handoff_label": "自動接力",
   "whatsnew.item_multi_host_desc": "多台主機共用同一看板服務，啟動任務時可指定執行主機。",
   "whatsnew.item_multi_host_label": "多機執行",
-  "whatsnew.item_overview_desc": "按 p 查看所有專案的任務數量卡片，支援排序與固定，按 Enter 直接切換。",
+  "whatsnew.item_overview_desc": "按 p 查看所有專案的任務數量卡片，支援排序與固定，按 Enter 開啟任務彈框，選取任務再按 Enter 切換並定位。",
   "whatsnew.item_overview_label": "跨專案總覽",
   "whatsnew.item_token_desc": "按任務難度分配模型，支援合併審查與執行 Agent 自審，降低 token 消耗。",
   "whatsnew.item_token_label": "模型路由與審查",

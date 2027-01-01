@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Terminal — Replaced the `p` in-flight overview with a sortable, pinnable project card grid showing `backlog`, `todo`, `working`, and `review` counts (with server-reported blocked counts next to `working`). Press `Space` to pin or unpin a project into a top `Pinned` group, `s` (or click a sort label) to switch between In flight, Unstarted, Recent, and Name sorting, and arrow keys/`hjkl`/`Tab` or mouse clicks to navigate; sort and pin preferences persist in `<client-home>/tui-projects.json`.
+- Terminal — Pressing `Enter` on a project card in the `p` overview now opens a floating compact task dialog showing that project's `backlog`, `todo`, `working`, and `review` columns using your board layout settings. Select a task and press `Enter` again to switch to that project (or jump directly on the current project) and focus the chosen task; press `Esc` to step back from the task dialog to project cards and then to the board.
 
 ## v2.1.2 — 2027-01-01
 

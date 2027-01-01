@@ -193,7 +193,9 @@ func TestOverviewEnterOnCurrentProjectClosesWithoutOpening(t *testing.T) {
 	}
 
 	app.HandleKey("enter")
-	testassert.Nil(t, app.Overview, "Enter on current project must close overview")
+	testassert.NotNil(t, app.Overview.dialog, "first Enter must open task dialog")
+	app.HandleKey("enter")
+	testassert.Nil(t, app.Overview, "Enter in current project dialog must close overview")
 	testassert.Eq(t, openCalls, 0, "Enter on current project must not open a session")
 	testassert.Eq(t, chdirCalls, 0, "Enter on current project must not change workdir")
 	testassert.Nil(t, app.pendingWork, "Enter on current project must not queue pendingWork")
@@ -219,6 +221,8 @@ func TestOverviewEnterSwitchRunsAsyncAndIgnoresDuplicateEnter(t *testing.T) {
 	}
 
 	app.HandleKey("tab")
+	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog, "first Enter must open task dialog")
 	app.HandleKey("enter")
 	testassert.Eq(t, openCalls.Load(), int32(0), "HandleKey(enter) must not run opener synchronously")
 	testassert.NotNil(t, app.Overview.switching)
@@ -327,6 +331,8 @@ func TestOverviewSwitchSuccessResetsBoardReattachesAndPreservesChatDraft(t *test
 	}
 
 	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog)
+	app.HandleKey("enter")
 	switchMsg := runSingleCmd(t, app.takePending())
 	_, nextCmd := m.Update(switchMsg)
 
@@ -380,6 +386,8 @@ func TestOverviewSwitchOnFailedReadRegisteredProject(t *testing.T) {
 	}
 
 	app.HandleKey("tab")
+	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog)
 	app.HandleKey("enter")
 	msg := runSingleCmd(t, app.takePending())
 	m := program{app: app}
@@ -447,12 +455,15 @@ func TestOverviewSwitchFailureTimeoutAndIDMismatchPreserveOldSession(t *testing.
 
 			app.HandleKey("tab")
 			app.HandleKey("enter")
+			testassert.NotNil(t, app.Overview.dialog)
+			app.HandleKey("enter")
 			msg := runSingleCmd(t, app.takePending())
 			m := program{app: app}
 			_, _ = m.Update(msg)
 
 			testassert.Eq(t, chdirCalls, 0, "workdir must not change on failure")
 			testassert.NotNil(t, app.Overview, "overview must stay open on failure")
+			testassert.NotNil(t, app.Overview.dialog, "task dialog must stay open on failure")
 			testassert.Nil(t, app.Overview.switching, "switching state must clear on failure")
 			testassert.Eq(t, app.projectName, "alpha", "projectName must stay on old project")
 			testassert.Eq(t, app.remoteSession, oldSession, "session must stay on old project")
@@ -508,10 +519,13 @@ func TestOverviewSwitchChdirFailureRestoresOldSessionAndEvents(t *testing.T) {
 
 	app.HandleKey("tab")
 	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog)
+	app.HandleKey("enter")
 	msg := runSingleCmd(t, app.takePending())
 	_, _ = m.Update(msg)
 
 	testassert.NotNil(t, app.Overview, "overview must remain open on chdir failure")
+	testassert.NotNil(t, app.Overview.dialog, "task dialog must remain open on chdir failure")
 	testassert.Contains(t, ansi.Strip(app.View()), "permission denied")
 	testassert.Eq(t, app.remoteSession, sessionA, "remoteSession must remain on old session")
 	testassert.Eq(t, app.projectName, projA.Name)
@@ -552,6 +566,8 @@ func TestOverviewSwitchEscCancelsAndDiscardsLateResult(t *testing.T) {
 
 	app.HandleKey("tab")
 	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog)
+	app.HandleKey("enter")
 	cmd := app.takePending()
 	testassert.Eq(t, app.workInFlight, 1)
 
@@ -560,7 +576,9 @@ func TestOverviewSwitchEscCancelsAndDiscardsLateResult(t *testing.T) {
 	<-started
 
 	app.HandleKey("esc")
-	testassert.Nil(t, app.Overview, "Esc must close overview immediately")
+	testassert.NotNil(t, app.Overview, "Esc during switch must stay in overview")
+	testassert.NotNil(t, app.Overview.dialog, "Esc during switch must stay in task dialog")
+	testassert.Nil(t, app.Overview.switching, "Esc during switch must clear switching state")
 	select {
 	case <-ctxCanceled:
 	case <-time.After(2 * time.Second):
@@ -594,10 +612,13 @@ func TestOverviewEnterUnregisteredShowsHintWithoutOpening(t *testing.T) {
 
 	app.HandleKey("tab")
 	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog)
+	app.HandleKey("enter")
 
 	testassert.Eq(t, openCalls, 0, "unregistered project must not invoke opener")
 	testassert.Nil(t, app.pendingWork)
 	testassert.NotNil(t, app.Overview, "overview must stay open")
+	testassert.NotNil(t, app.Overview.dialog, "dialog must stay open for unregistered project")
 	testassert.Contains(t, ansi.Strip(app.View()), config.Text("tui.overview_switch_unregistered", "remote-only"))
 }
 
@@ -625,6 +646,8 @@ func TestOverviewSwitchBlockedByWorkInFlightAndFocusRunning(t *testing.T) {
 
 		app.HandleKey("tab")
 		app.HandleKey("enter")
+		testassert.NotNil(t, app.Overview.dialog)
+		app.HandleKey("enter")
 		testassert.Eq(t, openCalls, 0, "workInFlight > 0 must prevent switch")
 		testassert.Nil(t, app.pendingWork)
 		testassert.Contains(t, ansi.Strip(app.View()), config.Text("tui.overview_switch_busy"))
@@ -648,6 +671,8 @@ func TestOverviewSwitchBlockedByWorkInFlightAndFocusRunning(t *testing.T) {
 		app.focusRunning = true
 
 		app.HandleKey("tab")
+		app.HandleKey("enter")
+		testassert.NotNil(t, app.Overview.dialog)
 		app.HandleKey("enter")
 		testassert.Eq(t, openCalls, 0, "focusRunning must prevent switch")
 		testassert.Nil(t, app.pendingWork)
@@ -761,6 +786,8 @@ func TestOverviewSwitchCapturesRemoteRemarksWithoutStderr(t *testing.T) {
 	app.ChangeWorkDir = func(string) error { return nil }
 
 	app.HandleKey("tab")
+	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog)
 	app.HandleKey("enter")
 	msg := runSingleCmd(t, app.takePending())
 	m := program{app: app}

@@ -101,6 +101,8 @@ func TestOverviewSwitchRejectsDifferentServerOriginSameProjectName(t *testing.T)
 	testassert.Eq(t, sel.LocalRoot, reboundDir)
 
 	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog)
+	app.HandleKey("enter")
 	_, _ = m.Update(runSingleCmd(t, app.takePending()))
 
 	testassert.Eq(t, serverBHits.Load(), int32(0), "opener must reject different server origin before contacting server B")
@@ -114,6 +116,8 @@ func TestOverviewSwitchRejectsDifferentServerOriginSameProjectName(t *testing.T)
 	app.OpenProjectSession = func(context.Context, string, string, string) (*remote.Session, []string, error) {
 		return sessionB, nil, nil
 	}
+	app.HandleKey("enter")
+	testassert.NotNil(t, app.Overview.dialog)
 	app.HandleKey("enter")
 	_, _ = m.Update(runSingleCmd(t, app.takePending()))
 
@@ -359,6 +363,8 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 
 		app.HandleKey("tab")
 		app.HandleKey("enter")
+		testassert.NotNil(t, app.Overview.dialog)
+		app.HandleKey("enter")
 		cmd := app.takePending()
 		testassert.Eq(t, app.workInFlight, 1)
 
@@ -385,10 +391,12 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		testassert.Eq(t, chdirCalls, 0, "workdir must not change on timeout")
 		testassert.Eq(t, app.remoteSession, oldSession)
 		testassert.NotNil(t, app.Overview)
+		testassert.NotNil(t, app.Overview.dialog)
 		testassert.Contains(t, ansi.Strip(app.View()), context.DeadlineExceeded.Error())
 
 		time.Sleep(100 * time.Millisecond)
 		testassert.False(t, starterCanceled.Load(), "timeout must not cancel the standalone local server startup context")
+		app.HandleKey("esc")
 		app.HandleKey("esc")
 		time.Sleep(50 * time.Millisecond)
 		testassert.False(t, starterCanceled.Load(), "Esc after timeout must not kill the background local server startup")
@@ -430,6 +438,8 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 
 		app.HandleKey("tab")
 		app.HandleKey("enter")
+		testassert.NotNil(t, app.Overview.dialog)
+		app.HandleKey("enter")
 		cmd := app.takePending()
 		testassert.Eq(t, app.workInFlight, 1)
 
@@ -443,7 +453,9 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		}
 
 		app.HandleKey("esc")
-		testassert.Nil(t, app.Overview)
+		testassert.NotNil(t, app.Overview)
+		testassert.NotNil(t, app.Overview.dialog)
+		testassert.Nil(t, app.Overview.switching)
 
 		select {
 		case <-canceled:
@@ -612,6 +624,8 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 
 		app.HandleKey("tab")
 		app.HandleKey("enter")
+		testassert.NotNil(t, app.Overview.dialog)
+		app.HandleKey("enter")
 		cmd := app.takePending()
 		testassert.Eq(t, app.workInFlight, 1)
 
@@ -769,6 +783,8 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 
 			app.HandleKey("tab")
 			app.HandleKey("enter")
+			testassert.NotNil(t, app.Overview.dialog)
+			app.HandleKey("enter")
 			cmd := app.takePending()
 			cmdWG.Go(func() {
 				defer cmdExited.Store(true)
@@ -850,6 +866,8 @@ func TestOverviewSwitchBudgetCancelsLocalServerStartupWaitAndReleasesWorkInFligh
 		}
 
 		app.HandleKey("tab")
+		app.HandleKey("enter")
+		testassert.NotNil(t, app.Overview.dialog)
 		app.HandleKey("enter")
 		cmd := app.takePending()
 		testassert.Eq(t, app.workInFlight, 1)

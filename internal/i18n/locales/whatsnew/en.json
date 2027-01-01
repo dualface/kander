@@ -11,7 +11,7 @@
   "whatsnew.item_handoff_label": "Automatic handoff",
   "whatsnew.item_multi_host_desc": "Share one server across machines and pick which host runs each task.",
   "whatsnew.item_multi_host_label": "Multi-host runs",
-  "whatsnew.item_overview_desc": "Press p to see project cards with task counts across all projects, sort or pin them, and press Enter to switch.",
+  "whatsnew.item_overview_desc": "Press p to see project cards with task counts across all projects, sort or pin them, press Enter to browse a project's tasks, and press Enter again to switch.",
   "whatsnew.item_overview_label": "Cross-project view",
   "whatsnew.item_token_desc": "Route models by task difficulty, and use combined or self-review modes to lower token usage.",
   "whatsnew.item_token_label": "Routing & reviews",

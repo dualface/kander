@@ -203,14 +203,16 @@ type App struct {
 	pendingCmd        tea.Cmd
 	pendingGitWarning string
 
-	boardReadSeq      uint64
-	boardInFlightSeq  uint64
-	boardReadQueued   bool
-	boardReadCancel   context.CancelFunc
-	detailReadSeq     uint64
-	detailInFlightSeq uint64
-	detailQueuedID    string
-	detailReadCancel  context.CancelFunc
+	boardReadSeq        uint64
+	boardInFlightSeq    uint64
+	boardReadQueued     bool
+	boardReadCancel     context.CancelFunc
+	boardSessionGen     uint64
+	pendingSwitchTaskID string
+	detailReadSeq       uint64
+	detailInFlightSeq   uint64
+	detailQueuedID      string
+	detailReadCancel    context.CancelFunc
 
 	Overview             *overviewState
 	overviewPrefs        overviewPrefs

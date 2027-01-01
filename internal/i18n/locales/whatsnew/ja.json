@@ -11,7 +11,7 @@
   "whatsnew.item_handoff_label": "自動リレー",
   "whatsnew.item_multi_host_desc": "1つのサーバーを複数マシンで共有し、実行ホストを指定できます。",
   "whatsnew.item_multi_host_label": "複数ホスト実行",
-  "whatsnew.item_overview_desc": "p で全プロジェクトのタスク数カードを表示し、並び替えやピン留め、Enter での切り替えができます。",
+  "whatsnew.item_overview_desc": "p で全プロジェクトのタスク数カードを表示し、並び替えやピン留め、Enter でタスク一覧を開いて再度 Enter で切り替えとフォーカスができます。",
   "whatsnew.item_overview_label": "プロジェクト横断",
   "whatsnew.item_token_desc": "難易度ごとにモデルを割り当て、統合レビューや自己レビューで消費を抑えます。",
   "whatsnew.item_token_label": "モデルとレビュー",

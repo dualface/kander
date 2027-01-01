@@ -332,6 +332,9 @@ func (a *App) isAutoRestartIdle() bool {
 	if a.importInspectPending() || a.importRunCancel != nil || a.overviewSwitchCancel != nil {
 		return false
 	}
+	if a.Overview != nil && a.Overview.dialog != nil {
+		return false
+	}
 	if a.Chat != nil || a.Options != nil || a.TaskActions != nil || a.StartConfirmation != nil ||
 		a.Takeover != nil || a.ImportPrompt != nil || a.Issues != nil ||
 		a.UpgradeDialog != nil || a.RulesStatusDialog != nil || a.WhatsNew != nil || a.Help {

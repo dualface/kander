@@ -181,7 +181,7 @@ func sanitizeAgentDetail(detail string) string {
 	return strings.Join(strings.Fields(plain), " ")
 }
 
-func (a *App) agentStatusFor(task Task) (agentStatus, bool) {
+func serverAgentStatusFor(task Task) (agentStatus, bool) {
 	if task.State != "working" && task.State != "review" {
 		return agentStatus{}, false
 	}
@@ -195,6 +195,16 @@ func (a *App) agentStatusFor(task Task) (agentStatus, bool) {
 	if agent := task.AgentObservation; agent != nil {
 		observed, _ := time.Parse(time.RFC3339Nano, agent.ObservedAt)
 		return agentStatus{class: agentClassOf(liveness.Report{Status: agent.Status, RuntimeState: agent.RuntimeState}), window: task.Window, detail: sanitizeAgentDetail(agent.Reason), observed: observed}, true
+	}
+	return agentStatus{}, false
+}
+
+func (a *App) agentStatusFor(task Task) (agentStatus, bool) {
+	if status, ok := serverAgentStatusFor(task); ok {
+		return status, true
+	}
+	if task.State != "working" && task.State != "review" {
+		return agentStatus{}, false
 	}
 
 	status, ok := a.agents.statuses[task.TaskID]

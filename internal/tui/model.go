@@ -140,6 +140,23 @@ func (m *BoardModel) SelectTaskIndex(state string, index int) bool {
 	return true
 }
 
+func (m *BoardModel) selectTaskByID(taskID, preferredState string) bool {
+	if m == nil || taskID == "" {
+		return false
+	}
+	if preferredState != "" {
+		if idx := slices.IndexFunc(m.TasksFor(preferredState), func(task Task) bool { return task.TaskID == taskID }); idx >= 0 {
+			return m.SelectTaskIndex(preferredState, idx)
+		}
+	}
+	for _, st := range m.States() {
+		if idx := slices.IndexFunc(m.TasksFor(st), func(task Task) bool { return task.TaskID == taskID }); idx >= 0 {
+			return m.SelectTaskIndex(st, idx)
+		}
+	}
+	return false
+}
+
 func (m *BoardModel) EnsureColumnVisible(visibleCount int) {
 	states := m.States()
 	if len(states) == 0 {

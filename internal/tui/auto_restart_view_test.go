@@ -314,6 +314,8 @@ func TestAutoRestartSearchAndOverviewSwitchFooters(t *testing.T) {
 		app.Overview.selectedID = "p-2"
 
 		app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		testassert.NotNil(t, app.Overview.dialog)
+		app.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		testassert.NotNil(t, app.Overview.switching)
 		testassert.NotNil(t, app.overviewSwitchCancel)
 		defer app.cancelOverviewSwitch()

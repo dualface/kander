@@ -63,6 +63,7 @@ type overviewState struct {
 	loading     bool
 	err         string
 	switching   *overviewSwitchState
+	dialog      *overviewTaskDialog
 	notice      string
 	noticeShort string
 	lastRefresh time.Time
@@ -491,6 +492,7 @@ func (a *App) applyOverviewRead(result overviewReadResult) {
 	} else {
 		a.overviewRestoreSelection(prevID, prevIdx)
 	}
+	a.syncOverviewDialogOnRefresh()
 }
 
 func (a *App) currentOverviewGrid() overviewGrid {
@@ -825,6 +827,10 @@ func (a *App) selectOverviewAt(x, y int) {
 }
 
 func (a *App) handleOverviewKey(key string) {
+	if a.Overview != nil && a.Overview.dialog != nil {
+		a.handleOverviewDialogKey(key)
+		return
+	}
 	switch key {
 	case "p", "P", "esc":
 		a.closeOverview()
@@ -871,7 +877,7 @@ func (a *App) handleOverviewKey(key string) {
 			}
 		}
 	case "enter":
-		a.handleOverviewEnter()
+		a.openOverviewDialog()
 	case "r", "R":
 		a.clearOverviewNotice()
 		a.requestOverviewRefresh(true)
@@ -882,6 +888,10 @@ func (a *App) handleOverviewKey(key string) {
 
 func (a *App) handleOverviewMouse(x, y, bstate int) {
 	if a.Overview == nil {
+		return
+	}
+	if a.Overview.dialog != nil {
+		a.handleOverviewDialogMouse(x, y, bstate)
 		return
 	}
 	if delta := mouseWheelDelta(bstate); delta != 0 {

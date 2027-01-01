@@ -152,9 +152,22 @@ func TestServerInFlightOverviewSwitchOnPTY(t *testing.T) {
 		Type: "feature", Slug: "alpha-item", Title: "Alpha Board Task", Language: "en", Difficulty: "standard", Risk: "low", Scale: "S",
 	})
 	testassert.NoErr(t, err)
-	createdB, err := conn.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
-		Type: "feature", Slug: "beta-item", Title: "Beta Board Task", Language: "en", Difficulty: "standard", Risk: "low", Scale: "S",
+	_, err = conn.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "beta-backlog", Title: "Beta Backlog Task", Language: "en", Difficulty: "standard", Risk: "low", Scale: "S",
 	})
+	testassert.NoErr(t, err)
+	createdB, err := conn.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "beta-target", Title: "Beta Target Todo", Language: "en", Difficulty: "standard", Risk: "low", Scale: "S",
+	})
+	testassert.NoErr(t, err)
+	bodyB := strings.ReplaceAll(createdB.Text, "<FILL_IN>", "Complete contract")
+	bodyB = strings.Replace(bodyB, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: pass\n", 1)
+	updatedB, err := conn.Project(projB.ID).PutDocument(t.Context(), client.NewKey(), createdB.TaskID, api.Document{
+		Path: "spec.md", Text: bodyB, ExpectedRevision: createdB.Revision,
+	}, nil)
+	testassert.NoErr(t, err)
+	revB := updatedB.Revision
+	_, err = conn.Project(projB.ID).Move(t.Context(), client.NewKey(), createdB.TaskID, api.Move{State: "todo", ExpectedRevision: &revB}, nil)
 	testassert.NoErr(t, err)
 
 	overlayA := `{"server":{"url":"` + httpServer.URL + `"},"project":{"name":"` + projA.Name + `"}}`
@@ -189,24 +202,43 @@ func TestServerInFlightOverviewSwitchOnPTY(t *testing.T) {
 	session.mustWaitFrom(overviewOffset, projB.Name, true, 8*time.Second, "beta panel missing")
 	session.mustWaitFrom(overviewOffset, "[Unregistered]", true, 8*time.Second, "unregistered badge missing")
 
-	unregOffset := session.size()
-	session.send("l")
-	time.Sleep(50 * time.Millisecond)
+	unregDialogOffset := session.size()
 	session.send("l")
 	time.Sleep(50 * time.Millisecond)
 	session.send("\r")
-	session.mustWaitFrom(unregOffset, "No local checkout registered for pty-switch-unreg", true, 8*time.Second, "unregistered hint missing on Enter")
+	session.mustWaitFrom(unregDialogOffset, "pty-switch-unreg · Tasks", true, 8*time.Second, "unregistered project dialog did not open")
+	unregHintOffset := session.size()
+	session.send("\r")
+	session.mustWaitFrom(unregHintOffset, "No local checkout registered for pty-switch-unreg", true, 8*time.Second, "unregistered hint missing on Enter in dialog")
 
-	switchOffset := session.size()
+	backToCardsOffset := session.size()
+	session.send("\x1b")
+	time.Sleep(100 * time.Millisecond)
+	session.send("h")
+	session.mustWaitFrom(backToCardsOffset, projA.Name, true, 8*time.Second, "Esc did not return from dialog to project cards")
+
+	backToBoardOffset := session.size()
+	session.send("\x1b")
+	session.mustWaitFrom(backToBoardOffset, "Alpha Board Task", true, 8*time.Second, "second Esc did not return to alpha board")
+
+	reopenOffset := session.size()
+	session.send("p")
+	session.mustWaitFrom(reopenOffset, "Project Overview", true, 8*time.Second, "reopening overview failed")
+	betaDialogOffset := session.size()
 	session.send("h")
 	time.Sleep(50 * time.Millisecond)
 	session.send("\r")
-	session.mustWaitFrom(switchOffset, "Beta Board Task", true, 12*time.Second, "Enter did not switch to beta project board")
+	session.mustWaitFrom(betaDialogOffset, projB.Name+" · Tasks", true, 8*time.Second, "beta task dialog did not open")
+	session.mustWaitFrom(betaDialogOffset, "Beta Target Todo", true, 8*time.Second, "beta target task missing in dialog")
+
+	switchOffset := session.size()
+	session.send("\r")
+	session.mustWaitFrom(switchOffset, "Beta Target Todo", true, 12*time.Second, "Enter in dialog did not switch to beta project board")
 	session.mustWaitFrom(switchOffset, projB.Name, true, 8*time.Second, "beta project name missing in header after switch")
 
 	detailOffset := session.size()
 	session.send("\r")
-	session.mustWaitFrom(detailOffset, createdB.TaskID, true, 8*time.Second, "Enter on switched board did not open beta card detail")
+	session.mustWaitFrom(detailOffset, createdB.TaskID, true, 8*time.Second, "Enter on switched board did not open focused beta target task detail")
 
 	session.send("q")
 	session.quit(1)
