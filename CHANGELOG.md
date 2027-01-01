@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## v2.1.3 — 2027-01-01
 
-- Terminal — Replaced the `p` in-flight overview with a sortable, pinnable project card grid showing `backlog`, `todo`, `working`, and `review` counts (with server-reported blocked counts next to `working`). Press `Space` to pin or unpin a project into a top `Pinned` group, `s` (or click a sort label) to switch between In flight, Unstarted, Recent, and Name sorting, and arrow keys/`hjkl`/`Tab` or mouse clicks to navigate; sort and pin preferences persist in `<client-home>/tui-projects.json`.
-- Terminal — Pressing `Enter` on a project card in the `p` overview now opens a floating compact task dialog showing that project's `backlog`, `todo`, `working`, and `review` columns using your board layout settings. Select a task and press `Enter` again to switch to that project (or jump directly on the current project) and focus the chosen task; press `Esc` to step back from the task dialog to project cards and then to the board.
+- Project overview — Press `p` on the board to see every open project as a card with its backlog, todo, working and review counts. Blocked tasks are marked next to the working count. The cards replace the list of in-flight tasks.
+- Sorting and pinning — Press `s` or click a label to sort projects by tasks in flight, tasks not started, recent activity or name. Press `Space` to pin a project to the top. Kander remembers the order and the pinned projects on each computer.
+- Project tasks — Press `Enter` on a card to browse that project's tasks without leaving your current project. The dialog uses the same columns and layout settings as the board. Press `Enter` on a task to switch to its project with that task selected, or `Esc` to go back one step.
 
 ## v2.1.2 — 2027-01-01
 
